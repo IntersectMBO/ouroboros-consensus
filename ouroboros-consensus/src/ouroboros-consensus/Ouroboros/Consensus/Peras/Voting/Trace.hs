@@ -15,6 +15,7 @@ import Ouroboros.Consensus.Block
   ( PerasCert
   , PerasRoundNo
   , PerasVote
+  , SlotNo
   , StandardHash
   , ValidatedPerasVote
   )
@@ -23,6 +24,7 @@ import Ouroboros.Consensus.Peras.Voting.Rules (PerasVotingRulesDecision)
 import Ouroboros.Consensus.Storage.ChainDB
   ( AddPerasCertChainSelOutcome
   , AddPerasVoteResult
+  , PerasVotingViewError
   )
 
 -- | Peras vote forging events.
@@ -61,8 +63,20 @@ data TracePerasVoteForgingEvent blk
       PerasRoundNo
       -- | The result of adding the certificate to the chain
       AddPerasCertChainSelOutcome
+  | -- | An error occurred while trying to evaluate the voting rules
+    TracePerasVotingViewError
+      -- | The current round number
+      PerasRoundNo
+      -- | The error that occurred while trying to evaluate the voting rules
+      PerasVotingViewError
   | -- | TODO: get rid of this when we no longer read stuff from env variables
     TracePerasVotingCantReadEnv String
+  | -- | Peras is not enabled for the era containing the current slot
+    TracePerasVotingPerasNotEnabledInEraAtSlot
+      -- | The current slot number
+      SlotNo
+  | -- The Peras is disabled through "PerasEnabled = false" configuration flag
+    TracePerasVotingPerasNotEnabledByNode
 
 deriving instance
   ( StandardHash blk
