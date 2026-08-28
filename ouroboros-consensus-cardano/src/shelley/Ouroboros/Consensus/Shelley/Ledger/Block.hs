@@ -16,6 +16,8 @@ module Ouroboros.Consensus.Shelley.Ledger.Block
   ( GetHeader (..)
   , Header (..)
   , IsShelleyBlock
+  , ShelleyPerasCertCompatibleWithLedger (..)
+  , LedgerPerasCertError
   , NestedCtxt_ (..)
   , ShelleyBasedEra
   , ShelleyBlock (..)
@@ -158,6 +160,7 @@ class
     EncodeDisk (ShelleyBlock proto era) (PerasCert (ShelleyBlock proto era))
   , DecodeDisk (ShelleyBlock proto era) (PerasCert (ShelleyBlock proto era))
   , MaybeEraIndexedEpochToPerasRoundInfo (ShelleyBlock proto era) ~ EpochToPerasRoundInfo
+  , ShelleyPerasCertCompatibleWithLedger proto era
   ) =>
   ShelleyCompatible proto era
   where
@@ -298,6 +301,32 @@ instance ShelleyCompatible proto era => HasAnnTip (ShelleyBlock proto era)
 -- The 'ValidateEnvelope' instance lives in the
 -- "Ouroboros.Consensus.Shelley.Ledger.Ledger" module because of the
 -- dependency on the 'LedgerConfig'.
+
+{-------------------------------------------------------------------------------
+  Conversion between Peras certificates type between Ledger and Consensus
+-------------------------------------------------------------------------------}
+
+-- | Error type for Ledger <=> Consensus Peras certificate conversions.
+--
+-- NOTE: this will disappear once we have a proper type for Peras certificates
+-- in the Ledger.
+type LedgerPerasCertError = String
+
+-- | Bridge between the Peras certificates types between Consensus and Ledger
+--
+-- NOTE: this will disappear once we have a proper type for Peras certificates
+-- in the Ledger.
+class ShelleyPerasCertCompatibleWithLedger proto era where
+  -- | Extract a Peras certificate from a Shelley block body, if present
+  extractPerasCertFromShelleyBlockBody ::
+    SL.BlockBody era ->
+    Either LedgerPerasCertError (Maybe (PerasCert (ShelleyBlock proto era)))
+
+  -- | Inject a Peras certificate into a Shelley block body
+  injectPerasCertIntoShelleyBlockBody ::
+    PerasCert (ShelleyBlock proto era) ->
+    SL.BlockBody era ->
+    SL.BlockBody era
 
 {-------------------------------------------------------------------------------
   Conversions
