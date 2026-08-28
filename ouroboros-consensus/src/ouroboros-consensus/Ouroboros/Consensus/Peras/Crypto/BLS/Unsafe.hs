@@ -32,7 +32,7 @@ import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafePerformIO)
 
 keyScope :: BLS.KeyScope
-keyScope = "TESTNET"
+keyScope = "PERAS"
 
 -- | Extend a given 'PoolDistr' with the corresponding BLS public keys for each
 -- pool retrieved from the JSON file specified in the environment variable

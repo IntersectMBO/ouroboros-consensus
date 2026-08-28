@@ -23,6 +23,7 @@ module Ouroboros.Consensus.Block.SupportsPeras
   , PerasEpochContext (..)
 
     -- * BlockSupportsPeras class
+  , PerasVoteForgeResult (..)
   , BlockSupportsPeras (..)
   , defaultForgePerasVoteIfEligible
   , defaultVerifyPerasVote
@@ -64,6 +65,7 @@ module Ouroboros.Consensus.Block.SupportsPeras
   ) where
 
 import Cardano.Binary (FromCBOR (..), ToCBOR (..), decodeListLenOf, encodeListLen)
+import Cardano.Crypto.Leios (LeiosSigningKey)
 import Control.Exception (assert)
 import Control.Exception.Base (Exception)
 import Control.Monad.Error.Class (MonadError (..))
@@ -73,7 +75,6 @@ import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.NonEmpty as NEMap
 import Data.Map.Strict (Map)
-import Data.Traversable (for)
 import Data.Typeable (Typeable)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks)
@@ -86,7 +87,11 @@ import Ouroboros.Consensus.Committee.Class
   , unsafeUniqueVotesWithSameTarget
   )
 import qualified Ouroboros.Consensus.Committee.Class as Committee
-import Ouroboros.Consensus.Committee.Crypto (ElectionId, PrivateKey, VoteCandidate)
+import Ouroboros.Consensus.Committee.Crypto
+  ( ElectionId
+  , PrivateKey
+  , VoteCandidate
+  )
 import Ouroboros.Consensus.Committee.Types (PoolId (..))
 import Ouroboros.Consensus.Ledger.SupportsMempool (HasSizeForBlockBodyInclusion, TxLimits (..))
 import Ouroboros.Consensus.Peras.Cert.Class
@@ -168,6 +173,11 @@ deriving instance
 deriving instance
   Generic (PerasEpochContext blk)
 
+-- | Result of attempting to forge a vote.
+data PerasVoteForgeResult a
+  = PerasVoteForgeNotEligible
+  | PerasVoteForgeForgedVote !a
+
 -- * BlockSupportsPeras class
 
 class
@@ -242,6 +252,13 @@ class
   -- Used to dispatch a block type to a its corresponding voting crypto scheme.
   type PerasCrypto blk :: Type
 
+  -- | Convert a Leios signing key to this block type's Peras private-key
+  -- representation.
+  perasPrivateKeyFromLeiosSigningKey ::
+    proxy blk ->
+    LeiosSigningKey ->
+    PrivateKey (PerasCrypto blk)
+
   -- | The voting committee scheme used for Peras.
   --
   -- Used to dispatch a block type to a its corresponding voting committee scheme.
@@ -254,7 +271,7 @@ class
     PrivateKey (PerasCrypto blk) ->
     PerasRoundNo ->
     Point blk ->
-    Either (PerasError blk) (Maybe (ValidatedPerasVote blk))
+    Either (PerasError blk) (PerasVoteForgeResult (ValidatedPerasVote blk))
 
   -- | Verify a Peras vote and return its weight if valid.
   verifyPerasVote ::
@@ -297,24 +314,26 @@ defaultForgePerasVoteIfEligible ::
   PrivateKey (PerasCrypto blk) ->
   PerasRoundNo ->
   Point blk ->
-  Either (PerasError blk) (Maybe (ValidatedPerasVote blk))
+  Either (PerasError blk) (PerasVoteForgeResult (ValidatedPerasVote blk))
 defaultForgePerasVoteIfEligible context ourId ourPrivateKey roundNo point = do
   let committee = pecCommittee context
-  mbWitness <-
-    bimap injectVotingCommitteeError id $
-      Committee.checkShouldVote committee ourId ourPrivateKey roundNo
-  for mbWitness $ \witness -> do
-    let voteWeight = eligiblePartyVoteWeight committee witness
-    let boostedBlock = pointToBoostedBlock point
-    let abstractVote = Committee.forgeVote witness ourPrivateKey roundNo boostedBlock
-    concreteVote <-
-      bimap injectConversionError id $
-        toPerasVote @(PerasVote blk) abstractVote
-    pure $
-      ValidatedPerasVote
-        { vpvVote = concreteVote
-        , vpvVoteWeight = voteWeight
-        }
+  case Committee.checkShouldVote committee ourId ourPrivateKey roundNo of
+    Left err ->
+      Left (injectVotingCommitteeError err)
+    Right Nothing ->
+      Right PerasVoteForgeNotEligible
+    Right (Just witness) -> do
+      let abstractVote =
+            Committee.forgeVote witness ourPrivateKey roundNo (pointToBoostedBlock point)
+          voteWeight = Committee.eligiblePartyVoteWeight committee witness
+      concreteVote <-
+        bimap injectConversionError id $
+          toPerasVote @(PerasVote blk) abstractVote
+      pure . PerasVoteForgeForgedVote $
+        ValidatedPerasVote
+          { vpvVote = concreteVote
+          , vpvVoteWeight = voteWeight
+          }
 
 -- | Verify a Peras vote and return its weight if valid.
 defaultVerifyPerasVote ::

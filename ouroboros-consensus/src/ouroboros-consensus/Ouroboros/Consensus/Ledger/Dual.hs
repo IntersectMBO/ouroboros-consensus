@@ -1273,6 +1273,7 @@ instance
   type PerasError (DualBlock m a) = VoidPerasError (DualBlock m a)
   type PerasCrypto (DualBlock m a) = VoidPerasCrypto (DualBlock m a)
   type PerasVotingCommitteeScheme (DualBlock m a) = VoidPerasVotingCommitteeScheme
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert

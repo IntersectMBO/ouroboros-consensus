@@ -4,6 +4,7 @@
 {-# LANGUAGE EmptyDataDeriving #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -16,6 +17,7 @@ module Ouroboros.Consensus.Peras.Crypto.BLS
   , ElectionId
   , VoteCandidate
   , PerasPrivateKey (..)
+  , perasPrivateKeyFromLeiosSigningKey
   , PerasPublicKey (..)
   , VoteSignature (..)
   , VRFElectionInput (..)
@@ -34,15 +36,17 @@ import Cardano.Binary
   , decodeListLenOf
   , encodeListLen
   )
-import Cardano.Crypto.DSIGN (BLS12381MinSigDSIGN, DSIGNAlgorithm (..))
+import Cardano.Crypto.DSIGN (BLS12381MinSigDSIGN, DSIGNAlgorithm (..), SignKeyDSIGN)
 import Cardano.Crypto.Hash (Hash)
 import qualified Cardano.Crypto.Hash as Hash
+import Cardano.Crypto.Leios (LeiosSigningKey)
 import Cardano.Ledger.BaseTypes (Nonce (..), SlotNo (..))
 import Cardano.Ledger.Binary (runByteBuilder)
 import Cardano.Ledger.Hashes (HASH)
 import qualified Data.ByteString.Builder as BS
 import qualified Data.ByteString.Builder.Extra as BS
 import qualified Data.ByteString.Short as BS
+import Data.Coerce (coerce)
 import GHC.Base (Any)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks)
@@ -84,6 +88,18 @@ newtype PerasPrivateKey
   = PerasPrivateKey (BLS.PrivateKey Any)
   deriving stock Generic
   deriving anyclass NoThunks
+
+-- | Wrap a Leios signing key as a Peras key without serialising its shared
+-- BLS12-381 minimal-signature material.
+--
+-- These keys have the "PERAS" scope.
+perasPrivateKeyFromLeiosSigningKey ::
+  LeiosSigningKey ->
+  PerasPrivateKey
+perasPrivateKeyFromLeiosSigningKey =
+  PerasPrivateKey
+    . BLS.privateKeyFromSignKeyDSIGN "PERAS"
+    . coerce @LeiosSigningKey @(SignKeyDSIGN BLS12381MinSigDSIGN)
 
 type instance PrivateKey PerasBLSCrypto = PerasPrivateKey
 
@@ -193,7 +209,6 @@ instance CryptoSupportsVoteSigning PerasBLSCrypto where
     BLS.coercePrivateKey @SIGN sk
   getVoteVerificationKey _ (PerasPublicKey pk) =
     BLS.coercePublicKey @SIGN pk
-
   signVote sk roundNo boostedBlock =
     PerasBLSCryptoVoteSignature
       . BLS.signWithRole @SIGN sk

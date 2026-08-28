@@ -375,6 +375,7 @@ instance BlockSupportsPeras BlockA where
   type PerasVote BlockA = MockPerasVote BlockA
   type PerasCert BlockA = MockPerasCert BlockA
   type PerasError BlockA = MockPerasError BlockA
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert

@@ -476,7 +476,7 @@ instance CanHardFork xs => LeiosProtocol (HardForkProtocol xs) where
       forall blk.
       SingleEraBlock blk =>
       (Maybe :.: WrapCanBeLeader) blk ->
-      K [LeiosSigningKey] blk
+      K [(Maybe (KeyHash StakePool), LeiosSigningKey)] blk
     getOne (Comp mCanBeLeader) =
       K $ foldMap (getLeiosKeys (Proxy @(BlockProtocol blk)) . unwrapCanBeLeader) mCanBeLeader
   validateLeiosAnnouncement = validateAnnouncement
