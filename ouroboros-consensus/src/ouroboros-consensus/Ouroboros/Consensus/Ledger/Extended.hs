@@ -87,8 +87,8 @@ import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextNotFoundForRound (..)
   , PerasEpochContextResolver (..)
   , StateSupportsPerasEpochContext (..)
-  , tickPerasEpochContextResolver
   , initPerasEpochContextResolverFromUntickedState
+  , tickPerasEpochContextResolver
   , unsafeResolveRoundNo
   )
 import Ouroboros.Consensus.Protocol.Abstract
