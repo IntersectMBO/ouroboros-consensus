@@ -39,7 +39,11 @@ import qualified Data.Strict.Either as Strict
 import GHC.Generics (Generic)
 import Lens.Micro ((^.))
 import NoThunks.Class (NoThunks)
-import Ouroboros.Consensus.Leios.Protocol (LeiosLedgerView (..), LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Protocol
+  ( LeiosLedgerView (..)
+  , LeiosProtocol (..)
+  , poolIdFromBlockIssuerVKey
+  )
 import Ouroboros.Consensus.Peras.Protocol (PerasLedgerView (..), PerasProtocol (..))
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Protocol.PolyPraos
@@ -56,6 +60,7 @@ import Ouroboros.Consensus.Protocol.PolyPraos
 import Ouroboros.Consensus.Protocol.Praos
 import Ouroboros.Consensus.Protocol.Praos.Common
   ( HasMaxMajorProtVer (..)
+  , PraosCanBeLeader (praosCanBeLeaderColdVerKey)
   , PraosProtocolSupportsNode (..)
   , PraosTiebreakerView
   , ShelleyProtocolHeader
@@ -159,7 +164,15 @@ instance LeiosCrypto c => LeiosProtocol (Praos2 c) where
   getLeiosAnnouncement _proxy = getLeiosAnnouncementPolyPraos
   getContainsLeiosCert _proxy = getContainsLeiosCertPolyPraos
   getCertifiableLeiosAnnouncement _proxy = getCertifiableLeiosAnnouncementPolyPraos
-  getLeiosKeys _proxy = fold . polyPraosCanBeLeaderBLSKeys
+  getLeiosKeys _proxy canBeLeader =
+    fmap (\key -> (Just poolId, key)) $
+      fold (polyPraosCanBeLeaderBLSKeys canBeLeader)
+   where
+    poolId =
+      poolIdFromBlockIssuerVKey
+        . praosCanBeLeaderColdVerKey
+        . polyPraosCanBeLeaderPraos
+        $ canBeLeader
   validateLeiosAnnouncement (LeiosConfig (PraosConfig prms _ei)) b _slot =
     validateLeiosAnnouncementPolyPraos prms b
   leiosAnnouncementToCertify (LeiosConfig (PraosConfig _prms ei)) slot st =

@@ -55,6 +55,7 @@ instance
   type PerasError (SimpleBlock c ext) = VoidPerasError (SimpleBlock c ext)
   type PerasCrypto (SimpleBlock c ext) = VoidPerasCrypto (SimpleBlock c ext)
   type PerasVotingCommitteeScheme (SimpleBlock c ext) = VoidPerasVotingCommitteeScheme
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert

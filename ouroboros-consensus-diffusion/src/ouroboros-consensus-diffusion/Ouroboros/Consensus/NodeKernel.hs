@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
@@ -46,6 +47,7 @@ import qualified Control.Concurrent.Class.MonadSTM.Strict as StrictSTM
 import Control.DeepSeq (force)
 import Control.Monad
 import qualified Control.Monad.Class.MonadTimer.SI as SI
+import Control.Monad.Writer (MonadWriter (..), WriterT (..), lift)
 import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
@@ -60,6 +62,7 @@ import Data.Hashable (Hashable)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (catMaybes)
 import Data.Maybe.Strict (StrictMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -69,6 +72,7 @@ import Data.Void (Void)
 import Data.Word (Word64)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import Ouroboros.Consensus.BlockchainTime
+import Ouroboros.Consensus.Committee.Types (PoolId)
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Genesis.Governor (gddWatcher)
 import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory)
@@ -168,7 +172,11 @@ import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.NodeKernel.Forge (PreparationLeadSlots (..), runForge)
 import Ouroboros.Consensus.Peras.Cert.Inclusion (PerasCertInclusionRulesDecision (..))
-import Ouroboros.Consensus.Peras.Context (runQueryWithContextHandle)
+import Ouroboros.Consensus.Peras.Context
+  ( forgePerasVoteIfEligibleWithHandle
+  , runQueryWithContextHandle
+  )
+import Ouroboros.Consensus.Peras.Voting.Rules (PerasVotingRulesDecision (..))
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -376,6 +384,7 @@ initNodeKernel
   args@NodeKernelArgs
     { registry
     , cfg
+    , featureFlags
     , tracers
     , chainDB
     , leiosDB
@@ -667,7 +676,7 @@ initNodeKernel
     votingKeys <- newTVarIO []
     void $
       forkLinkedThread registry "NodeKernel.leiosVoting" $
-        runLeiosVoting votingEnv (concat <$> readTVar votingKeys)
+        runLeiosVoting votingEnv (concatMap (map snd) <$> readTVar votingKeys)
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController
@@ -687,6 +696,25 @@ initNodeKernel
           txCountersVar
           sharedTxStateVar
           peerTxRegistry
+
+    void $
+      ensurePerasFlagEnabled
+        featureFlags
+        (traceWith (perasVoteForgingTracer tracers) TracePerasVotingPerasNotEnabledByNode)
+        ( forkLinkedWatcher registry "NodeKernel.perasVoteForging" $
+            knownSlotWatcher btime $ \currentSlot _onset ->
+              void $
+                ensurePerasEnabledInSlot
+                  chainDB
+                  currentSlot
+                  (traceWith (perasVoteForgingTracer tracers) (TracePerasVotingPerasNotEnabledInEraAtSlot currentSlot))
+                  ( perasVoteForgingController
+                      (perasVoteForgingTracer tracers)
+                      chainDB
+                      systemTime
+                      (readTVar votingKeys)
+                  )
+        )
 
     return
       NodeKernel
@@ -723,7 +751,7 @@ initNodeKernel
       InternalState m remotePeer localPeer blk ->
       (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
       VoteState m blk ->
-      StrictTVar m [[LeiosSigningKey]] ->
+      StrictTVar m [[(Maybe PoolId, LeiosSigningKey)]] ->
       STM m [MkBlockForging m blk] ->
       m Void
     blockForgingController st onForgedEb voteState votingKeys getBlockForging = go []
@@ -892,8 +920,7 @@ forkBlockForging ::
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
   -- | Where preparing a block looks up the certificate the node aggregated
   VoteState m blk ->
-  -- | Where the credentials' BLS keys go, for the node's voter
-  StrictTVar m [[LeiosSigningKey]] ->
+  StrictTVar m [[(Maybe PoolId, LeiosSigningKey)]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
 forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
@@ -1161,6 +1188,34 @@ ensurePerasFlagEnabled featureFlags actionIfDisabled actionIfEnabled =
       actionIfDisabled
       pure Nothing
 
+-- | Execute the first action `m ()` if Peras is disabled in a given slot, or
+-- executes the second action `((PerasRoundNo, Word64) -> m a)` if Peras is
+-- enabled.
+--
+-- The second action receives the Peras round number corresponding to
+-- the given slot, as well as the slot offset within that round.
+ensurePerasEnabledInSlot ::
+  ( IOLike m
+  , HasHardForkHistory blk
+  ) =>
+  ChainDB m blk ->
+  SlotNo ->
+  m () ->
+  ((PerasRoundNo, Word64) -> m a) ->
+  m (Maybe a)
+ensurePerasEnabledInSlot chainDB currentSlot actionIfDisabled f = do
+  getPerasRoundInfoForSlot >>= \case
+    PerasEnabled roundInfo -> Just <$> f roundInfo
+    NoPerasEnabled -> actionIfDisabled >> pure Nothing
+ where
+  getPerasRoundInfoForSlot =
+    atomically
+      ( runQueryWithContextHandle
+          (ChainDB.getTimeResolutionContextHandle chainDB)
+          (slotToPerasRoundNo' currentSlot)
+      )
+      >>= either throwIO pure
+
 -- | Decide if we need to include a Peras certificate in the block we are
 -- forging in the current slot.
 perasCertInclusionCheck ::
@@ -1204,3 +1259,85 @@ perasCertInclusionCheck certInclusionTracer chainDB currentSlot = do
 
   traceWith certInclusionTracer traceEvent
   pure mbPerasCert
+
+-- | Forge a Peras vote if we are eligible to do so in the current round.
+perasVoteForgingController ::
+  forall m blk.
+  ( IOLike m
+  , BlockSupportsPeras blk
+  ) =>
+  Tracer m (TracePerasVoteForgingEvent blk) ->
+  ChainDB m blk ->
+  SystemTime m ->
+  STM m [[(Maybe PoolId, LeiosSigningKey)]] ->
+  (PerasRoundNo, Word64) ->
+  m ()
+perasVoteForgingController
+  perasVoteForgingTracer
+  chainDB
+  systemTime
+  votingKeysM
+  (roundNo, slotInRound)
+    | slotInRound /= 0 =
+        -- The controller is only active in the first slot of each round.
+        traceVoteForging $ TracePerasVotingNoVoteAfterFirstSlotInRound roundNo slotInRound
+    | otherwise = do
+        -- Check if we are supposed to forge votes in this round and traverse the
+        -- available vote-forging credentials to produce votes and traceable events.
+        (votes, voteForgingEvents) <- runWriterT $ atomically $ do
+          votingDecision <-
+            lift $
+              ChainDB.isPerasVotingAllowedWithHandle
+                (ChainDB.getPerasVotingViewHandle chainDB)
+                roundNo
+          case votingDecision of
+            Left err -> do
+              tell [TracePerasVotingViewError roundNo err]
+              pure []
+            Right decision@(NoVote _evidence) -> do
+              tell [TracePerasVotingRulesDecision roundNo decision]
+              pure []
+            Right decision@(Vote _evidence candidateBlock) -> do
+              tell [TracePerasVotingRulesDecision roundNo decision]
+              -- Retrieve the up-to-date voting credentials for Leios/Peras
+              votingKeys <- lift votingKeysM
+              case concat votingKeys of
+                [] -> do
+                  tell [TracePerasVotingNoForgingCredentials roundNo]
+                  pure []
+                keys -> forM keys $ \case
+                  (Nothing, _) ->
+                    -- TODO: decide if we want to emit a trace here
+                    pure Nothing
+                  (Just poolId, privateKey) -> do
+                    voteForgingResult <-
+                      lift $
+                        forgePerasVoteIfEligibleWithHandle
+                          (ChainDB.getPerasEpochContextResolverHandle chainDB)
+                          poolId
+                          (perasPrivateKeyFromLeiosSigningKey (Proxy @blk) privateKey)
+                          roundNo
+                          candidateBlock
+                    case voteForgingResult of
+                      Left err -> do
+                        tell [TracePerasVotingForgeError roundNo poolId err]
+                        pure Nothing
+                      Right PerasVoteForgeNotEligible -> do
+                        tell [TracePerasVotingNotAVoterInRound roundNo poolId]
+                        pure Nothing
+                      Right (PerasVoteForgeForgedVote vote) -> do
+                        tell [TracePerasVotingForgedVote roundNo poolId vote]
+                        pure (Just vote)
+
+        -- Trace all the collected vote-forging events
+        traverse_ traceVoteForging voteForgingEvents
+
+        -- Emit all the collected votes
+        forM_ (catMaybes votes) $ \vote -> do
+          tickedVote <- addArrivalTime systemTime vote
+          (addVoteResult, mbChainSelOutcome) <- ChainDB.addPerasVoteSync chainDB tickedVote
+          traceVoteForging $ TracePerasVotingAddVoteResult roundNo addVoteResult
+          traverse_ traceVoteForging (TracePerasVotingAddCertChainSelOutcome roundNo <$> mbChainSelOutcome)
+   where
+    traceVoteForging :: TracePerasVoteForgingEvent blk -> m ()
+    traceVoteForging = traceWith perasVoteForgingTracer

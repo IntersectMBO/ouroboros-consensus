@@ -37,6 +37,7 @@ instance TxLimits ByronBlock => BlockSupportsPeras ByronBlock where
   type PerasError ByronBlock = VoidPerasError ByronBlock
   type PerasCrypto ByronBlock = VoidPerasCrypto ByronBlock
   type PerasVotingCommitteeScheme ByronBlock = VoidPerasVotingCommitteeScheme
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert
