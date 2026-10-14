@@ -43,12 +43,38 @@ if os (windows)
 constraints:
   tasty <1.5.4,
 
--- Points to https://github.com/IntersectMBO/cardano-ledger/pull/6304
+-- master past PR #695: proofs of possession use the IETF BLS_POP_ DST and the BLS
+-- DSTs take no signing context, as in the Leios prototype nodes.
+source-repository-package
+  type: git
+  location: https://github.com/IntersectMBO/cardano-base
+  tag: 196a0a2910696bfd2b7487a3cc6ae00e7a225c05
+  --sha256: sha256-L6XM6BrO2gP+JhzUt/pGeFxZshhBWmYoeyBALmeBsyg=
+  subdir:
+    cardano-base
+    cardano-binary
+    cardano-crypto-class
+    cardano-crypto-leios
+    cardano-crypto-praos
+    cardano-slotting
+    cardano-strict-containers
+
+-- Branch leios-main-compat: built against the cardano-base and cardano-ledger here.
+source-repository-package
+  type: git
+  location: https://github.com/IntersectMBO/cardano-keys
+  tag: a549816eca553796229df017980ea945cfda3d29
+  --sha256: sha256-UFi8gv6+WtpjeAUaY+dkOiAWUeQTjT9XqpFhQjq9FFA=
+  subdir:
+    cardano-keys
+
+-- cardano-ledger leios-main-compat: master with the endorser block re-builder exposed and the
+-- prototype's formats.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-BvpBA58zj3163M7029aKKQBS9GD5CBDZt/CdJVSoIAo=
-  tag: ca17b2aa18b72dca2364701672771de7c12b9ce2
+  tag: 2db0397616435f9d91462243b5fc52424fdf50db
+  --sha256: sha256-e7wUScSCM4LlWugyVhVtVSaC1Y0Wk3mD9ihV2BD5PjU=
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
@@ -71,6 +97,8 @@ source-repository-package
     eras/dijkstra/impl
 
 allow-newer:
+    , cardano-config:cardano-ledger-conway
+    , cardano-config:cardano-ledger-core
+    , cardano-config:cardano-ledger-dijkstra
+    , cardano-config:cardano-ledger-shelley
     , cardano-keys:cardano-ledger-core
-    , cardano-keys:cardano-ledger-shelley
-    , cardano-keys:cardano-protocol
