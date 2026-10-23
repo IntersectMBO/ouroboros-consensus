@@ -103,7 +103,6 @@ import Ouroboros.Consensus.Ledger.Inspect
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras)
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Leios.Types (LeiosTx (..), hashLeiosTx)
 import Ouroboros.Consensus.Mock.Ledger.Address
@@ -523,10 +522,6 @@ instance MockProtocolSpecific c ext => CommonProtocolParams (SimpleBlock c ext) 
 
 instance LedgerSupportsPeerSelection (SimpleBlock c ext) where
   getPeers = const []
-
-instance LedgerStateSupportsPeras (LedgerState (SimpleBlock c ext))
-
-instance LedgerStateSupportsPeras (Ticked LedgerState (SimpleBlock c ext))
 
 {-------------------------------------------------------------------------------
   LedgerTables
