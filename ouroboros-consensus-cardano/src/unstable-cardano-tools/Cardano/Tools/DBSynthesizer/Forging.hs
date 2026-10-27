@@ -193,6 +193,7 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
                 currentSlot
                 isLeader
                 Nothing
+                (\_ -> pure Nothing)
         )
         blockForging
     pure $ any isJust results
