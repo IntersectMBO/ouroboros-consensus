@@ -339,6 +339,7 @@ preparedFromFullMempool = withNode $ \node -> do
       1
       ()
       prepared
+      (\_ -> pure Nothing)
   readTVarIO forged >>= maybe (error "forge forged no block") pure
 
 -- | A forging that leads in every slot, and records the transactions of the
@@ -538,6 +539,7 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       slotAfterTip
       ()
       prepared
+      (\_ -> pure Nothing)
   forgeEvents <- reverse <$> readTVarIO events
   certRequests <- reverse <$> readTVarIO requests
   pure
