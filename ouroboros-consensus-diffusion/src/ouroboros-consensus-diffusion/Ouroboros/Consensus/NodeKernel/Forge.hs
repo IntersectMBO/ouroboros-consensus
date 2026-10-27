@@ -143,9 +143,12 @@ runForge ::
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in.
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
+  (SlotNo -> m (Maybe (PerasCert blk))) ->
   BlockForging m blk ->
+  -- | Check whether a Peras cert should be included. This is called only
+  -- when we are actually forging a block.
   m Void
-runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadTime getLeiosCert onForgedEb blockForging = do
+runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadTime getLeiosCert onForgedEb includePerasCert blockForging = do
   current <-
     atomically $
       getCurrentSlot btime >>= \case
@@ -200,6 +203,7 @@ runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leio
         slot
         isLeader
         prepared
+        includePerasCert
 
 -- | Forge a block in the slot that the node leads, and add it to the ChainDB.
 --
@@ -235,8 +239,11 @@ forge ::
   IsLeader (BlockProtocol blk) ->
   -- | The block that 'prepareBlock' prepared for the slot, if any.
   Maybe (PreparedBlock blk) ->
+  -- | Check whether a Peras cert should be included. This is called only
+  -- when we are actually forging a block.
+  (SlotNo -> m (Maybe (PerasCert blk))) ->
   WithEarlyExit m ()
-forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onForgedLeiosEb currentSlot isLeader mPrepared = do
+forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onForgedLeiosEb currentSlot isLeader mPrepared includePerasCert = do
   let trace :: TraceForgeEvent blk -> WithEarlyExit m ()
       trace =
         lift
@@ -376,13 +383,16 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
           )
       )
 
+  -- Check if we must also include a Peras certificate in this block
+  mbPerasCert <- lift $ includePerasCert currentSlot
+
   -- TODO: DRY fields PreparedBlock and TransactionsToForge
   let fbArgs =
         Block.ForgeBlockArgs
           { Block.fbConfig = cfg
           , Block.fbCurrentBlockNo = bcBlockNo
           , Block.fbCurrentSlotNo = currentSlot
-          , Block.fbPerasCert = Nothing -- No PerasCert for now
+          , Block.fbPerasCert = mbPerasCert
           , Block.fbCurrentTickedLedgerState = preparedLedgerState
           , Block.fbTxs = rankingBlockTxs preparedTxs
           , Block.fbEbTxs = endorserBlockTxs preparedTxs
