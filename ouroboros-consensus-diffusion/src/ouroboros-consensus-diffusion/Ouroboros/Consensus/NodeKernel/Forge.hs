@@ -88,9 +88,12 @@ forge ::
   -- block, the Leios part of the ledger view at its slot, and the endorser
   -- block that it announces.
   (Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
+  -- | Check whether a Peras cert should be included. This is called only
+  -- when we are actually forging a block.
+  (SlotNo -> m (Maybe (PerasCert blk))) ->
   SlotNo ->
   WithEarlyExit m ()
-forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging getLeiosCert onForgedLeiosEb currentSlot = do
+forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging getLeiosCert onForgedLeiosEb includePerasCert currentSlot = do
   let trace :: TraceForgeEvent blk -> WithEarlyExit m ()
       trace =
         lift
@@ -142,6 +145,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
               fmap (\cert -> (cert, (announcingPoint, announcement)))
                 <$> lift (getLeiosCert announcingPoint announcement)
         let leiosCert = fst <$> leiosCertified
+        mbPerasCert <- lift $ includePerasCert currentSlot
 
         selectedTxs <- case leiosCert of
           -- A certifying block carries no transactions of its own, and it
@@ -157,13 +161,13 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
               currentSlot
               tickedLedgerState
               forker
-              Nothing -- NOTE: no Peras cert to include for now
+              mbPerasCert
         let fbArgs =
               Block.ForgeBlockArgs
                 { Block.fbConfig = cfg
                 , Block.fbCurrentBlockNo = bcBlockNo
                 , Block.fbCurrentSlotNo = currentSlot
-                , Block.fbPerasCert = Nothing -- No PerasCert for now
+                , Block.fbPerasCert = mbPerasCert
                 , Block.fbCurrentTickedLedgerState = forgetLedgerTables tickedLedgerState
                 , Block.fbTxs = rankingBlockTxs selectedTxs
                 , Block.fbEbTxs = endorserBlockTxs selectedTxs
