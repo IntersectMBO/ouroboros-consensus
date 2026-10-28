@@ -499,6 +499,7 @@ library tracing
     Ouroboros.Consensus.Tracing.KESInfo
     Ouroboros.Consensus.Tracing.LeiosDB
     Ouroboros.Consensus.Tracing.LeiosFetch
+    Ouroboros.Consensus.Tracing.LeiosNotify
     Ouroboros.Consensus.Tracing.LeiosVoting
     Ouroboros.Consensus.Tracing.Peras
 
