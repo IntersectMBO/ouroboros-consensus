@@ -29,11 +29,13 @@ import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Time.Clock (UTCTime)
+import Network.TypedProtocol.Codec (AnyMessage)
 import Ouroboros.Consensus.Block (Header)
 import Ouroboros.Consensus.Block.SupportsSanityCheck (SanityCheckIssue)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Util (TraceBlockchainTimeEvent)
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
+import Ouroboros.Consensus.Leios.Types (EndorserBlock, LeiosPoint, LeiosTx, LeiosVote)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server (TraceBlockFetchServerEvent)
@@ -44,6 +46,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( TraceLeiosFetchClientEvent
   , TraceLeiosFetchServerEvent
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch)
+import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type (LeiosNotify)
 import Ouroboros.Consensus.MiniProtocol.LocalTxSubmission.Server
   ( TraceLocalTxSubmissionServerEvent
   )
@@ -70,7 +74,7 @@ import Ouroboros.Consensus.Tracing
   , ConsensusStartupException
   , ReplayBlockStats
   )
-import Ouroboros.Network.Block (Tip)
+import Ouroboros.Network.Block (Serialised, Tip)
 import qualified Ouroboros.Network.BlockFetch.ClientState as BlockFetch
 import Ouroboros.Network.BlockFetch.Decision.Trace (TraceDecisionEvent)
 import Test.Tasty
@@ -138,6 +142,10 @@ tests =
         , metaTrace @TraceLeiosFetchServerEvent "TraceLeiosFetchServerEvent"
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
         , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
+        , metaTrace @(AnyMessage (LeiosNotify LeiosPoint (Header Blk) LeiosVote))
+            "AnyMessage LeiosNotify"
+        , metaTrace @(AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx))
+            "AnyMessage LeiosFetch"
         ]
     ]
 
