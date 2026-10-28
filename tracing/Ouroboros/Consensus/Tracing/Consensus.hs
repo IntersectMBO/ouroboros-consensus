@@ -3157,6 +3157,11 @@ instance
   LogFormatting (TracePerasVoteForgingEvent blk)
   where
   forMachine _dtal = \case
+    TracePerasVotingNoForgingCredentials roundNo ->
+      mconcat
+        [ "kind" .= String "TracePerasVotingNoForgingCredentials"
+        , "round" .= unPerasRoundNo roundNo
+        ]
     TracePerasVotingNoVoteAfterFirstSlotInRound roundNo slotInRound ->
       mconcat
         [ "kind" .= String "TracePerasVotingNoVoteAfterFirstSlotInRound"
@@ -3214,6 +3219,10 @@ instance
         ]
 
   forHuman = \case
+    TracePerasVotingNoForgingCredentials roundNo ->
+      "Not voting in Peras round "
+        <> showT (unPerasRoundNo roundNo)
+        <> ": vote forging credentials are not currently installed in the node"
     TracePerasVotingNoVoteAfterFirstSlotInRound roundNo slotInRound ->
       "Not voting in Peras round "
         <> showT (unPerasRoundNo roundNo)
@@ -3255,6 +3264,8 @@ instance
       "Peras is not enabled by this node"
 
 instance MetaTrace (TracePerasVoteForgingEvent blk) where
+  namespaceFor TracePerasVotingNoForgingCredentials{} =
+    Namespace [] ["NoForgingCredentials"]
   namespaceFor TracePerasVotingNoVoteAfterFirstSlotInRound{} =
     Namespace [] ["NoVoteAfterFirstSlotInRound"]
   namespaceFor TracePerasVotingNotAVoterInRound{} =
@@ -3276,6 +3287,7 @@ instance MetaTrace (TracePerasVoteForgingEvent blk) where
   namespaceFor TracePerasVotingPerasNotEnabledByNode{} =
     Namespace [] ["PerasNotEnabledByNode"]
 
+  severityFor (Namespace _ ["NoForgingCredentials"]) _ = Just Info
   severityFor (Namespace _ ["NoVoteAfterFirstSlotInRound"]) _ = Just Debug
   severityFor (Namespace _ ["NotAVoterInRound"]) _ = Just Debug
   severityFor (Namespace _ ["RulesDecision"]) _ = Just Info
@@ -3288,6 +3300,9 @@ instance MetaTrace (TracePerasVoteForgingEvent blk) where
   severityFor (Namespace _ ["PerasNotEnabledByNode"]) _ = Just Info
   severityFor _ _ = Nothing
 
+  documentFor (Namespace _ ["NoForgingCredentials"]) =
+    Just
+      "This node has no credentials to forge a Peras vote in the current round."
   documentFor (Namespace _ ["NoVoteAfterFirstSlotInRound"]) =
     Just
       "Votes are only cast in the first slot of a Peras round, and this slot is not it."
@@ -3321,7 +3336,8 @@ instance MetaTrace (TracePerasVoteForgingEvent blk) where
   documentFor _ = Nothing
 
   allNamespaces =
-    [ Namespace [] ["NoVoteAfterFirstSlotInRound"]
+    [ Namespace [] ["NoForgingCredentials"]
+    , Namespace [] ["NoVoteAfterFirstSlotInRound"]
     , Namespace [] ["NotAVoterInRound"]
     , Namespace [] ["RulesDecision"]
     , Namespace [] ["ForgedVote"]

@@ -19,7 +19,6 @@ import Ouroboros.Consensus.Block
   , StandardHash
   , ValidatedPerasVote
   )
-import Ouroboros.Consensus.BlockchainTime (WithArrivalTime)
 import Ouroboros.Consensus.Peras.Voting.Rules (PerasVotingRulesDecision)
 import Ouroboros.Consensus.Storage.ChainDB
   ( AddPerasCertChainSelOutcome
@@ -29,7 +28,15 @@ import Ouroboros.Consensus.Storage.ChainDB
 
 -- | Peras vote forging events.
 data TracePerasVoteForgingEvent blk
-  = -- | We do nothing unless we are on the first slot of a round
+  = -- | We currently don't have a 'PerasVoteForging' installed in the node.
+    --
+    -- This is not a fatal error, but means that we will not forge any votes
+    -- until the node operator provides the appropriate private keys for Peras
+    -- and sends a SIGHUP signal to ask the node to reload its configuration.
+    TracePerasVotingNoForgingCredentials
+      -- | The current round number
+      PerasRoundNo
+  | -- | We do nothing unless we are on the first slot of a round
     TracePerasVotingNoVoteAfterFirstSlotInRound
       -- | The current round number
       PerasRoundNo
@@ -50,7 +57,7 @@ data TracePerasVoteForgingEvent blk
       -- | The current round number
       PerasRoundNo
       -- | The forged vote
-      (WithArrivalTime (ValidatedPerasVote blk))
+      (ValidatedPerasVote blk)
   | -- | The result of adding the vote to the PerasVoteDB
     TracePerasVotingAddVoteResult
       -- | The current round number
