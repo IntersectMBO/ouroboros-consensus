@@ -451,7 +451,9 @@ open ::
   ChainDbArgs Identity m blk -> m (ChainDBState m blk)
 open args = do
   (chainDB, internal) <- openDBInternal args False
-  addBlockAsync <- async (intAddBlockRunner internal)
+  addBlockAsync <- async $ do
+    labelThisThread "ChainDB.addBlockRunner"
+    intAddBlockRunner internal
   link addBlockAsync
   return ChainDBState{chainDB, internal, addBlockAsync}
 
