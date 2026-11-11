@@ -26,7 +26,7 @@ module Ouroboros.Consensus.Leios.Voting
   ) where
 
 import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
-import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId, leiosSignContext)
+import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId)
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Control.Applicative (empty, (<|>))
 import qualified Control.Concurrent.Class.MonadSTM as LazySTM
@@ -549,7 +549,7 @@ signVote key seat rbHash =
   MkLeiosVote
     { voteAnnouncingRbHash = rbHash
     , voteSeatId = seat
-    , voteSignature = signDSIGN leiosSignContext rbHash key
+    , voteSignature = signDSIGN () rbHash key
     }
 
 -- | The value, or stop with the reason.
