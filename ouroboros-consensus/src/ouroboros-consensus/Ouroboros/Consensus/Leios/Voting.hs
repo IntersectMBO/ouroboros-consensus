@@ -31,7 +31,7 @@ module Ouroboros.Consensus.Leios.Voting
   ) where
 
 import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
-import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId, leiosSignContext)
+import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId)
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Cardano.Prelude (whenM)
 import Control.Applicative (empty, (<|>))
@@ -655,7 +655,7 @@ signVote key seat rbHash =
   MkLeiosVote
     { voteAnnouncingRbHash = rbHash
     , voteSeatId = seat
-    , voteSignature = signDSIGN leiosSignContext rbHash key
+    , voteSignature = signDSIGN () rbHash key
     }
 
 -- | A vote of the node in the election of an endorser block, as the vote state
