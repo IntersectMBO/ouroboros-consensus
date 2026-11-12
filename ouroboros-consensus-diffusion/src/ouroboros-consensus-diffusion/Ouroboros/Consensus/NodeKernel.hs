@@ -21,6 +21,8 @@ module Ouroboros.Consensus.NodeKernel
   , initNodeKernel
   , leiosDeadlinePruner
   , leiosDeadlinePrunerInterval
+  , NodeLeiosTxCache
+  , newNodeLeiosTxCache
   , toConsensusMode
   ) where
 
@@ -89,7 +91,9 @@ import Ouroboros.Consensus.Leios.NotifyLog
   )
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosLedgerView)
 import Ouroboros.Consensus.Leios.TxCache
-  ( defaultLeiosTxCacheShift
+  ( LeiosTxCache
+  , PackedEndorserBlock
+  , defaultLeiosTxCacheShift
   , newHashTableLeiosTxCache
   , worstCaseCacheTxCount
   )
@@ -303,11 +307,10 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- one; see 'Ouroboros.Consensus.Leios.NewValidClaims.NewLeiosValidClaims'.
   -- The node kernel is its only consumer.
   , leiosFetchRng :: StdGen
-  -- ^ Seeds the LeiosFetch decision loop's PRNG.
-  , leiosTxCacheSalt :: (Word64, Word64)
-  -- ^ Secret salt for the cache's SipHash, independent of the decision-loop
-  -- PRNG. The standard IO node arguments obtain it from OS entropy; tests
-  -- supply it explicitly so simulations remain deterministic.
+  -- ^ Root whose left split seeds the LeiosFetch decision loop.
+  , leiosTxCache :: NodeLeiosTxCache m
+  -- ^ Shared cache, allocated before opening ChainDB and wired to retirement
+  -- before database GC can run.
   , leiosAnnouncementAgeLimits :: LeiosAnnouncementAgeLimits
   -- ^ How old an announcement the node relays or accepts.
   , initChainDB :: StorageConfig blk -> InitChainDB m blk -> m ()
@@ -334,6 +337,26 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , getDiffusionPipeliningSupport :: DiffusionPipeliningSupport
   }
 
+-- | Cache shared by forging, fetching, validation and database GC.
+type NodeLeiosTxCache m = LeiosTxCache m () VersionWord16 PackedEndorserBlock
+
+-- | Allocate before opening ChainDB so no background GC can predate cache
+-- retirement. The standard IO startup supplies an independent, OS-generated
+-- 128-bit secret; simulations supply an explicit deterministic salt pair.
+-- Peers choose the keys, so keep the salted mutable table.
+newNodeLeiosTxCache :: IOLike m => (Word64, Word64) -> m (NodeLeiosTxCache m)
+newNodeLeiosTxCache (salt0, salt1) = do
+  -- At the default shift of 22, entries take 160 MiB and the occupancy bitset
+  -- another 0.5 MiB. Keep a bucket free for backward-shift deletion. Check the
+  -- production configuration here; tests deliberately use smaller tables.
+  when
+    ( defaultLeiosTxCacheShift < 6
+        || defaultLeiosTxCacheShift > finiteBitSize (0 :: Int) - 7
+        || toInteger worstCaseCacheTxCount >= 2 ^ defaultLeiosTxCacheShift
+    )
+    $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
+  newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
+
 initNodeKernel ::
   forall m addrNTN addrNTC blk.
   ( IOLike m
@@ -352,10 +375,10 @@ initNodeKernel
     , tracers
     , chainDB
     , leiosDB
+    , leiosTxCache
     , leiosAcquisitions
     , nextNewLeiosValidClaims
     , leiosFetchRng
-    , leiosTxCacheSalt
     , leiosAnnouncementAgeLimits
     , initChainDB
     , blockFetchConfiguration
@@ -500,22 +523,8 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.leiosDeadlinePruner" $
         leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState
 
-    -- Keep the decision-loop generator separate from the independently
-    -- supplied secret salt: peers choose the cache's keys and can observe
-    -- outputs of other protocol PRNGs.
+    -- Keep the existing decision stream independent of the cache secret.
     let (leiosFetchPrng, _) = splitGen leiosFetchRng
-        (salt0, salt1) = leiosTxCacheSalt
-    -- Preallocate the cache's backing arrays here: at the default shift of 22,
-    -- entries take 160 MiB and the occupancy bitset another 0.5 MiB.
-    -- Keep at least one bucket free for backward-shift deletion. Check the
-    -- production configuration here; tests deliberately use smaller tables.
-    when
-      ( defaultLeiosTxCacheShift < 6
-          || defaultLeiosTxCacheShift > finiteBitSize (0 :: Int) - 7
-          || toInteger worstCaseCacheTxCount >= 2 ^ defaultLeiosTxCacheShift
-      )
-      $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
-    leiosTxCache <- newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
     leiosWriter <- allocateWriter registry leiosDB
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
@@ -565,11 +574,12 @@ initNodeKernel
     -- Most of that work is done by this worker, so that neither LeiosFetch nor
     -- the LeiosDB can delay the forge adding the ranking block, and so that
     -- cancelling the forge, as when the forging credentials change, cannot
-    -- interrupt it: the worker stops only with the node. The forge only accepts
-    -- the announcement and queues the endorser block for the worker, in one
-    -- transaction. That is merely nice to have: a cancelled forge then never
-    -- leaves the node relaying an announcement whose endorser block it does not
-    -- take in, which only makes Leios throughput a bit more reliable.
+    -- interrupt it: the worker stops only with the node. A point the worker has
+    -- marked 'ReceivingFromForge' is fetched from no peer until the worker
+    -- settles it, and the honest chain can need that point: another ranking
+    -- block in the same slot can announce the same endorser block. The forge
+    -- only accepts the announcement and queues the endorser block for the
+    -- worker, in one transaction, as 'onValidAnnouncement' asks.
     --
     -- An endorser block still queued when the node stops is never fully
     -- written, though its ranking block may already be in the ChainDB. That
@@ -870,9 +880,11 @@ leiosTxsInMempool mempool hashes = do
   Leios pruning
 -------------------------------------------------------------------------------}
 
--- | Prune what the node holds only until the immutable tip passes it, each time
--- the immutable tip's slot advances: every LeiosNotify client's state, the
--- 'AnnounceState', the 'VoteState''s certificates, and the LeiosFetch state.
+-- | Retire node metadata at each advancing immutable slot: LeiosNotify client
+-- state, accepted announcements and certificates in one transaction, then fetch
+-- state and cache metadata at that same slot. Storage promotion independently
+-- fences the cache through its wrapped handle; this loop does not perform GC.
+-- See @docs/fetch-policy/leiosfetch-improved.md#immutable-tip-pruning@.
 leiosImmutableTipPruner ::
   (IOLike m, RunNode blk) =>
   ChainDB m blk ->
