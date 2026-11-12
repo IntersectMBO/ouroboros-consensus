@@ -141,6 +141,7 @@ import Ouroboros.Consensus.NodeKernel
   , NodeKernelArgs (..)
   , PreparationLeadSlots (..)
   , initNodeKernel
+  , newNodeLeiosTxCache
   )
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
@@ -148,6 +149,7 @@ import Ouroboros.Consensus.Storage.ChainDB.API.Types.InvalidBlockPunishment (noP
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory (mkInMemoryArgs)
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, newLeiosDBInMemory)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Network.ConnectionId (ConnectionId)
 import qualified Ouroboros.Network.Diffusion.Policies as Diffusion
@@ -322,12 +324,14 @@ withNodeUnderTest ::
   LeiosDbHandle (IOSim s) ->
   (NodeUnderTest (IOSim s) -> IOSim s a) ->
   IOSim s a
-withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
-  -- Genesis is off, as it is by default, but some tests enable ChainSync
-  -- jumping ('nodeConfigCsj').
+withNodeUnderTest cfg tracers nodeDBs rawLeiosDB body = do
+  let seeds = configSeeds cfg
+  leiosTxCache <- newNodeLeiosTxCache (0, 1) -- Deterministic simulation fixture.
+  let leiosDB = withCacheRetirement leiosTxCache rawLeiosDB
+  -- What a node with Genesis disabled, the default, runs with, but for
+  -- ChainSync jumping, which the test chooses.
   let genesisConfig = disableGenesisConfig{gcCSJConfig = nodeConfigCsj cfg}
   (genesisArgs, updateChainDbArgs) <- mkGenesisNodeKernelArgs genesisConfig
-  let seeds = configSeeds cfg
   hasBeenCaughtUp <- GSM.newHasBeenCaughtUp
   leiosAcquisitions <- newLeiosAcquisitions
   newLeiosValidClaims <- mkNewLeiosValidClaims
@@ -369,7 +373,6 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
             <$> mkNodeKernelArgs
               kernelRegistry
               (mkUnsafeSalt (fst (random (seedBlockFetchSalt seeds))))
-              (0, 1) -- Deterministic cache salt for the simulation.
               (seedGsmAntiThunderingHerd seeds)
               (seedKeepAliveAndPeerSharing seeds)
               (topLevelConfigOf cfg)
@@ -382,6 +385,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               (\_getGsmState -> HistoricityCheck.noCheck)
               chainDB
               leiosDB
+              leiosTxCache
               leiosAcquisitions
               (consumeNewLeiosValidClaims newLeiosValidClaims)
               -- How long the node stays caught up at least, which does not
