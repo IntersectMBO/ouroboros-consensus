@@ -130,7 +130,7 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   , SomeHeaderInFutureCheck
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (LeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
   , LeiosPeerLifetimeId (..)
@@ -152,7 +152,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   ( LeiosNotifyPeerState
   , pruneLeiosNotifyPeerVotes
   )
-import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
 import Ouroboros.Consensus.Node.GSM (GsmNodeKernelArgs (..))
 import qualified Ouroboros.Consensus.Node.GSM as GSM
@@ -325,6 +324,8 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , leiosTxCache :: NodeLeiosTxCache m
   -- ^ Shared cache, allocated before opening ChainDB and wired to retirement
   -- before database GC can run.
+  , leiosFetchConfig :: LeiosFetchStaticEnv
+  -- ^ Validated ordinary fetch credit and patience settings.
   , leiosAnnouncementAgeLimits :: LeiosAnnouncementAgeLimits
   -- ^ How old an announcement the node relays or accepts.
   , initChainDB :: StorageConfig blk -> InitChainDB m blk -> m ()
@@ -399,6 +400,7 @@ initNodeKernel
     , nextNewLeiosValidClaims
     , leiosFetchRng
     , leiosAnnouncementAgeLimits
+    , leiosFetchConfig
     , initChainDB
     , blockFetchConfiguration
     , btime
@@ -560,12 +562,12 @@ initNodeKernel
       newLeiosFetchKernel
         chainDB
         leiosDB
-        (defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes))
+        leiosFetchConfig
         (Receipts.receiptClosing receiptTasks)
         leiosFetchPrng
         $ \outstanding ready runtime ->
           MkLeiosFetchClientContext
-            { lfcStaticEnv = defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes)
+            { lfcStaticEnv = leiosFetchConfig
             , lfcOutstanding = outstanding
             , lfcReady = ready
             , lfcRuntime = runtime

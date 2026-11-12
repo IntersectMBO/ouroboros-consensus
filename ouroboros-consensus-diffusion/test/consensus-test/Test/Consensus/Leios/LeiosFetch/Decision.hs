@@ -253,7 +253,7 @@ test_focusPromotion = do
   p = point 10 'a'
   elId = ElectionId (SlotNo 10) fixtureElectee
   announced =
-    acquireEbBody p (newLeiosJobPool (defaultLeiosFetchStaticEnv maxBound) (IntMap.singleton 0 (txHashOf 0, 100))) $
+    acquireEbBody p (newLeiosJobPool defaultLeiosFetchStaticEnv (IntMap.singleton 0 (txHashOf 0, 100))) $
       focusElectionIfUnfocused elId (eb 'a') $
         recordReferencedPoint p SNothing (emptyLeiosOutstanding (mkStdGen 0) (SlotNo 0))
   certified = focusCertifiedEb elId (eb 'a') announced
