@@ -521,7 +521,7 @@ withTxHeads action = withClient $ \rt client -> do
           , elFocus =
               Map.union
                 ( Map.fromList
-                    [ (ElectionId (pointSlotNo other) issuer, pointEbHash other)
+                    [ (ElectionId (pointSlotNo other) issuer, AnnouncedFocus (pointEbHash other))
                     | (ElectionId _ issuer, _) <- Map.toList (elFocus original)
                     ]
                 )
