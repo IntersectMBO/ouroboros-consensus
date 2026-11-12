@@ -164,6 +164,7 @@ import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.Args
 import Ouroboros.Consensus.Storage.LedgerDB.Snapshots
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, withLeiosDBSQLite)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
@@ -570,6 +571,8 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
 
           -- Where the node emits what it acquires, to the ChainDB among
           -- others.
+          leiosTxCache <- newNodeLeiosTxCache llrnLeiosTxCacheSalt
+          let cacheGuardedLeiosDB = withCacheRetirement leiosTxCache leiosDB
           leiosAcquisitions <- newLeiosAcquisitions
           -- Where the ChainDB passes the claim of each new Leios certification
           -- it validates, for the node kernel, its only consumer.
@@ -583,7 +586,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
               llrnMkVolatileHasFS
               snapshotDelayRng
               llrnLdbFlavorArgs
-              leiosDB
+              cacheGuardedLeiosDB
               leiosAcquisitions
               (recordNewLeiosValidClaim newLeiosValidClaims)
               llrnChainDbArgsDefaults
@@ -630,7 +633,6 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                 mkNodeKernelArgs
                   registry
                   llrnBfcSalt
-                  llrnLeiosTxCacheSalt
                   gsmAntiThunderingHerd
                   keepAliveRng
                   cfg
@@ -641,7 +643,8 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   llrnMaxClockSkew
                   historicityCheck
                   chainDB
-                  leiosDB
+                  cacheGuardedLeiosDB
+                  leiosTxCache
                   leiosAcquisitions
                   (consumeNewLeiosValidClaims newLeiosValidClaims)
                   llrnMaxCaughtUpAge
@@ -1065,8 +1068,6 @@ mkNodeKernelArgs ::
   (RunNode blk, IOLike m) =>
   ResourceRegistry m ->
   Diffusion.Salt ->
-  -- | Secret Leios transaction-cache salt, independent of the PRNGs below.
-  (Word64, Word64) ->
   StdGen ->
   StdGen ->
   TopLevelConfig blk ->
@@ -1078,6 +1079,7 @@ mkNodeKernelArgs ::
   (m GSM.GsmState -> HistoricityCheck m blk) ->
   ChainDB m blk ->
   LeiosDbHandle m ->
+  NodeLeiosTxCache m ->
   LeiosAcquisitions m ->
   STM m (NonEmpty (LeiosClaim, LeiosAnnouncement)) ->
   NominalDiffTime ->
@@ -1096,7 +1098,6 @@ mkNodeKernelArgs ::
 mkNodeKernelArgs
   registry
   bfcSalt
-  leiosTxCacheSalt
   gsmAntiThunderingHerd
   rng
   cfg
@@ -1108,6 +1109,7 @@ mkNodeKernelArgs
   chainSyncHistoricityCheck
   chainDB
   leiosDB
+  leiosTxCache
   leiosAcquisitions
   nextNewLeiosValidClaims
   maxCaughtUpAge
@@ -1138,6 +1140,7 @@ mkNodeKernelArgs
           , systemTime
           , chainDB
           , leiosDB
+          , leiosTxCache
           , initChainDB = nodeInitChainDB
           , chainSyncFutureCheck =
               InFutureCheck.realHeaderInFutureCheck maxClockSkew systemTime
@@ -1163,7 +1166,6 @@ mkNodeKernelArgs
           , leiosAcquisitions
           , nextNewLeiosValidClaims
           , leiosFetchRng = lfRng
-          , leiosTxCacheSalt
           , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
           , publicPeerSelectionStateVar
           , genesisArgs

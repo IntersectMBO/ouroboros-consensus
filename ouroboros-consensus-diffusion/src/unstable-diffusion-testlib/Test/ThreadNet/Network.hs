@@ -125,6 +125,7 @@ import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import Ouroboros.Consensus.Storage.LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, newLeiosDBInMemory)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import qualified Ouroboros.Consensus.Storage.VolatileDB as VolatileDB
 import Ouroboros.Consensus.Util.Assert
 import Ouroboros.Consensus.Util.Condense
@@ -884,7 +885,15 @@ runThreadNetwork
           selTracer = wrapTracer $ nodeEventsSelects nodeInfoEvents
           headerAddTracer = wrapTracer $ nodeEventsHeaderAdds nodeInfoEvents
           pipeliningTracer = nodeEventsPipelining nodeInfoEvents
-      leiosDB <- newLeiosDBInMemory
+      let rng = case seed of
+            Seed s -> mkStdGen s
+          (kaRng, rng') = splitGen rng
+          (gsmRng, rng'') = splitGen rng'
+          (psRng, rng''') = splitGen rng''
+          (lfRng, chainSyncRng) = splitGen rng'''
+      rawLeiosDB <- newLeiosDBInMemory
+      leiosTxCache <- newNodeLeiosTxCache (0, 1) -- Deterministic simulation fixture.
+      let leiosDB = withCacheRetirement leiosTxCache rawLeiosDB
       leiosAcquisitions <- newLeiosAcquisitions
       newLeiosValidClaims <- mkNewLeiosValidClaims
       let chainDbArgs =
@@ -1060,12 +1069,6 @@ runThreadNetwork
             , hfbtMaxClockRewind = secondsToNominalDiffTime 0
             }
 
-      let rng = case seed of
-            Seed s -> mkStdGen s
-          (kaRng, rng') = splitGen rng
-          (gsmRng, rng'') = splitGen rng'
-          (psRng, rng''') = splitGen rng''
-          (lfRng, chainSyncRng) = splitGen rng'''
       publicPeerSelectionStateVar <- makePublicPeerSelectionStateVar
       -- Only recorded: the ChainDB is not given it, so it always delays
       -- snapshots, as by default.
@@ -1080,6 +1083,7 @@ runThreadNetwork
               , systemTime
               , chainDB
               , leiosDB
+              , leiosTxCache
               , initChainDB = nodeInitChainDB
               , chainSyncFutureCheck =
                   InFutureCheck.realHeaderInFutureCheck
@@ -1095,7 +1099,6 @@ runThreadNetwork
               , leiosAcquisitions
               , nextNewLeiosValidClaims = consumeNewLeiosValidClaims newLeiosValidClaims
               , leiosFetchRng = lfRng
-              , leiosTxCacheSalt = (0, 1) -- Deterministic simulation fixture.
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
               , miniProtocolParameters =
                   mkDefaultMiniProtocolParameters txLogicVersion defaultNodeTxSubmissionConfig
