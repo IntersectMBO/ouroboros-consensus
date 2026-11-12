@@ -26,7 +26,6 @@ module Ouroboros.Consensus.NodeKernel
   , toConsensusMode
   ) where
 
-import Cardano.Base.Bytes (byteArrayToByteString)
 import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Network.ConsensusMode (ConsensusMode (..))
@@ -51,7 +50,6 @@ import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
 import Data.Bits (finiteBitSize)
-import Data.ByteString (ByteString)
 import Data.Data (Typeable)
 import Data.Either (partitionEithers)
 import Data.Foldable (for_, traverse_)
@@ -100,8 +98,6 @@ import Ouroboros.Consensus.Leios.TxCache
 import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
-  , LeiosMempoolTxs (..)
-  , TxHash
   , toRankingBlockHash
   )
 import Ouroboros.Consensus.Leios.VoteState (VoteState, getCertificate, newVoteState, pruneVotes)
@@ -132,6 +128,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   , onForgedLeiosEb
   , pruneLeiosFetchToImmTip
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.LocalReuse (mempoolLocalSource, newLocalReuse)
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.ReceiptTasks as Receipts
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , ValidAnnouncement (..)
@@ -525,7 +523,10 @@ initNodeKernel
 
     -- Keep the existing decision stream independent of the cache secret.
     let (leiosFetchPrng, _) = splitGen leiosFetchRng
+    receiptTasks <- Receipts.newReceiptTasks
     leiosWriter <- allocateWriter registry leiosDB
+    localReuse <-
+      newLocalReuse (Receipts.receiptClosing receiptTasks) (mempoolLocalSource mempool) leiosWriter
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
         MkLeiosFetchClientContext
@@ -533,10 +534,11 @@ initNodeKernel
           , lfcOutstanding = outstanding
           , lfcReady = ready
           , lfcTxCache = leiosTxCache
+          , lfcReceiptTasks = receiptTasks
+          , lfcLocalReuse = localReuse
           , lfcWriter = leiosWriter
           , lfcNotify = emitLeiosAcquisition leiosAcquisitions
           , lfcSystemTime = systemTime
-          , lfcMempoolTxs = leiosTxsInMempool mempool
           , -- Each trace names the connection, not which of its registrations.
             lfcTracer =
               contramap
@@ -604,9 +606,10 @@ initNodeKernel
     let onForgedEb onset hdr leiosView forged = do
           mbValid <- validHeaderAnnouncement systemTime cfg hdr onset leiosView
           -- A forged header announces the endorser block forged with it.
-          for_ mbValid $ \valid -> atomically $ do
-            void $ onValidAnnouncement leiosAnnounceState valid
-            writeTQueue forgedEbs (announcingHeader valid, forged)
+          for_ mbValid $ \valid -> do
+            -- Never inherit an uninterruptible region across writer admission.
+            void $ atomically $ onValidAnnouncement leiosAnnounceState valid
+            onForgedLeiosEb leiosFetchKernel (announcingHeader valid) forged
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController st onForgedEb leiosVoteState (LazySTM.takeTMVar blockForgingVar)
@@ -861,20 +864,6 @@ getLeiosCertToForge tracer voteState announcingPoint _announcement = do
     Just cert -> pure $ Just cert
  where
   RealPoint _ announcingHash = announcingPoint
-
--- | For the subset of these txs the Mempool currently holds, their bytes as an
--- endorser block references them; and the major protocol version the Mempool
--- validated them all under.
-leiosTxsInMempool ::
-  IOLike m =>
-  Mempool m blk ->
-  Set TxHash ->
-  m (LeiosMempoolTxs ByteString)
-leiosTxsInMempool mempool hashes = do
-  MkLeiosMempoolTxs indexed protVer <- atomically $ getLeiosTxIndex mempool
-  -- Converted here, so that the peer's thread copies only the requested txs' bytes.
-  pure $!
-    MkLeiosMempoolTxs (Map.map byteArrayToByteString (Map.restrictKeys indexed hashes)) protVer
 
 {-------------------------------------------------------------------------------
   Leios pruning

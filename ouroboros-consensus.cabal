@@ -235,6 +235,8 @@ library
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs
+    Ouroboros.Consensus.MiniProtocol.LeiosFetch.LocalReuse
+    Ouroboros.Consensus.MiniProtocol.LeiosFetch.ReceiptTasks
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
@@ -415,6 +417,7 @@ library
     bimap >=0.4 && <0.6,
     binary >=0.8 && <0.11,
     bytestring >=0.10 && <0.13,
+    cardano-base,
     cardano-binary,
     cardano-crypto-class ^>=2.6,
     cardano-crypto-leios,
@@ -1609,6 +1612,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.LeiosFetch.Client
     Test.Consensus.Leios.LeiosFetch.Codec
     Test.Consensus.Leios.LeiosFetch.Decision
+    Test.Consensus.Leios.LeiosFetch.LocalReuse
     Test.Consensus.Leios.LeiosFetch.Node
     Test.Consensus.Leios.LeiosFetch.Replies
     Test.Consensus.Leios.LeiosNotify
