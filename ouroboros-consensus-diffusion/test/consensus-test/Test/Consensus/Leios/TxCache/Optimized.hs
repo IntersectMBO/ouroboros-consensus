@@ -47,6 +47,7 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , endorserBlockReferences
   , mkEndorserBlock
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchArrivalBytes)
@@ -60,7 +61,7 @@ import Test.Consensus.Leios.TxCache.Optimized.MutableHashTable
   , salt1
   )
 import Test.Tasty (TestTree, adjustOption, testGroup)
-import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck
   ( Gen
   , Property
@@ -92,6 +93,12 @@ tests =
         testProperty "hash-table handle == pure handle" prop_equiv
     , adjustOption (\(QuickCheckTests n) -> QuickCheckTests (n * 10)) $
         testProperty "hash-table handle == pure handle, with evictOlderThan" prop_equivEvict
+    , testGroup
+        "packed body reference geometry"
+        [ testCase name (testPackedReferences makeCache)
+        | (name, makeCache) <-
+            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
+        ]
     , testCase
         "validation survives replacing and clearing locations"
         validationSurvivesLocationChanges
@@ -307,3 +314,27 @@ validationSurvivesLocationChanges =
     checkState (SJust validated)
     void $ evictOlderThan h (SlotNo 4)
     checkState SNothing
+
+-- Exercise internal hash packing through the public cache interface. The ledger
+-- constructor canonicalizes repeated hashes; a second body must locate each
+-- reference at the corresponding offset of the first body, including boundaries.
+-- Sizes exercise metadata geometry rather than ledger transaction validity.
+testPackedReferences :: IO (LeiosTxCache IO () VersionWord16) -> Assertion
+testPackedReferences makeCache =
+  forM_ [([], []), (take 1 refs, take 1 refs), (refs ++ take 1 refs, refs)] $ \(input, expected) -> do
+    cache <- makeCache
+    let point = pointAt 1 1
+        following = pointAt 2 2
+        body = mkEndorserBlock input
+    endorserBlockReferences body @?= expected
+    (_, empty) <- insertBody cache point body
+    empty @?= Map.empty
+    void $
+      insertLandedTxs
+        cache
+        point
+        [MkLandedTx off h size (TxInserted ()) | (off, (h, size)) <- zip [0 ..] expected]
+    (_, located) <- insertBody cache following body
+    located @?= Map.fromList [(off, MkTxLocation point off) | (off, _) <- zip [0 ..] expected]
+ where
+  refs = [(txhOf 3, 360), (txhOf 1, 65536), (txhOf 4, maxBound), (txhOf 2, 0)]
