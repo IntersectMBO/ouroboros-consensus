@@ -31,8 +31,11 @@ import Ouroboros.Consensus.Leios.TxCache
   ( LandedTx (..)
   , LeiosTxCache (..)
   , LeiosTxCacheInsertBodySummary
+  , PackedEndorserBlock
+  , ReferencesTxsByHash (..)
   , TxState (..)
   , newPureLeiosTxCache
+  , packEndorserBlock
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized
   ( ExnLeiosTxCacheConfig (..)
@@ -47,6 +50,7 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , endorserBlockReferences
   , mkEndorserBlock
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchArrivalBytes)
@@ -60,7 +64,7 @@ import Test.Consensus.Leios.TxCache.Optimized.MutableHashTable
   , salt1
   )
 import Test.Tasty (TestTree, adjustOption, testGroup)
-import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck
   ( Gen
   , Property
@@ -92,6 +96,12 @@ tests =
         testProperty "hash-table handle == pure handle" prop_equiv
     , adjustOption (\(QuickCheckTests n) -> QuickCheckTests (n * 10)) $
         testProperty "hash-table handle == pure handle, with evictOlderThan" prop_equivEvict
+    , testGroup
+        "packed body reference geometry"
+        [ testCase name (testPackedReferences makeCache)
+        | (name, makeCache) <-
+            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
+        ]
     , testCase
         "validation survives replacing and clearing locations"
         validationSurvivesLocationChanges
@@ -307,3 +317,66 @@ validationSurvivesLocationChanges =
     checkState (SJust validated)
     void $ evictOlderThan h (SlotNo 4)
     checkState SNothing
+
+-- | The txs land at one point, and then a peer thread taking in a body that
+-- lists them at a younger point is killed halfway through, as when the node
+-- disconnects the peer. Both points are then evicted. How many txs the cache
+-- still holds; it must hold none.
+--
+-- TODO Interrupting 'evictOlderThanFoldl'' halfway through its fold is not
+-- tested, though its callback could pause there as this test's does; nor is
+-- interrupting 'insertBodyAndFoldl'' during the eviction before its fold, which
+-- has no callback to pause in. They mask asynchronous exceptions the same way.
+--
+-- Halfway through the body, the inserting thread signals and yields, so that
+-- the killing thread runs then: nothing in an insertion itself would let it.
+-- Neither blocks, so neither lets an exception through a mask.
+killedInsertLeaks :: IO Int
+killedInsertLeaks = do
+  h <- newHashTableLeiosTxCache 13 salt0 salt1 :: IO H
+  void $ insertBody h older (TestBody txs)
+  _ <-
+    insertLandedTxs
+      h
+      older
+      [MkLandedTx off t 1 (TxInserted ()) | (off, t) <- zip [0 ..] txs]
+  halfway <- newEmptyMVar
+  let signalHalfway w off
+        | off == fromIntegral (length txs `div` 2) =
+            unsafePerformIO (tryPutMVar halfway () >> yield) `seq` w
+        | otherwise = w
+  inserter <-
+    forkIO $
+      void $
+        insertBodyAndFoldl' h younger (TestBody txs) () (\w off _ _ _ -> signalHalfway w off)
+  takeMVar halfway
+  killThread inserter
+  evictOlderThan h (SlotNo 3)
+  withLookupTx h $ \look -> length . filter isSJust <$> mapM look txs
+ where
+  older = MkLeiosPoint (SlotNo 1) (ebhOf 1)
+  younger = MkLeiosPoint (SlotNo 2) (ebhOf 2)
+  txs = map txhOfInt [0 .. 2 ^ (12 :: Int) - 1]
+  txhOfInt :: Int -> TxHash
+  txhOfInt n =
+    UnsafeHash $ SBS.pack ([fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]] ++ replicate 28 0)
+
+-- Exercise the real packed representation, rather than TestBody. These size
+-- boundaries test reference metadata, not the validity of ledger transactions.
+-- The ledger constructor canonicalizes repeated hashes before packing. Compare
+-- against the expected canonical sequence, including its assigned offsets.
+-- Empty and singleton vectors also exercise the ends of the hash blob.
+testPackedReferences :: IO (LeiosTxCache IO () VersionWord16 PackedEndorserBlock) -> Assertion
+testPackedReferences makeCache =
+  forM_ [([], []), (take 1 refs, take 1 refs), (refs ++ take 1 refs, refs)] $ \(input, expected) -> do
+    cache <- makeCache
+    let point = pointAt 1 1
+        body = mkEndorserBlock input
+        packed = packEndorserBlock body
+    endorserBlockReferences body @?= expected
+    reverse (foldTxReferences (\acc h size -> (h, size) : acc) [] packed) @?= expected
+    (_, located) <-
+      insertBodyAndFoldl' cache point packed [] (\acc off h size loc -> (off, h, size, loc) : acc)
+    reverse located @?= [(off, h, size, Nothing) | (off, (h, size)) <- zip [0 ..] expected]
+ where
+  refs = [(txhOf 3, 360), (txhOf 1, 65536), (txhOf 4, maxBound), (txhOf 2, 0)]
