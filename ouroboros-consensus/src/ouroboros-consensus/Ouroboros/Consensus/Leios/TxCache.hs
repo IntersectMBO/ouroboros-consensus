@@ -76,8 +76,10 @@ newPureLeiosTxCache nshift = do
             -- reads them, which would retain this snapshot of the index until
             -- then.
             mapM_ evaluate summary
-            _ <- evaluate located
-            pure (idx', (summary, located))
+            _ <- evaluate w
+            pure (idx', (summary, w))
+      , classifyTxs = \point txs ->
+          MVar.withMVar var $ \idx -> evaluate $ Pure.classifyTxs point txs idx
       , insertLandedTxs = \point landed ->
           MVar.modifyMVar var $ \idx -> do
             let step (!idx', !fab) (MkLandedTx off txh sz st) =
@@ -100,8 +102,10 @@ newPureLeiosTxCache nshift = do
 nullLeiosTxCache :: Monad m => LeiosTxCache m a v
 nullLeiosTxCache =
   LeiosTxCache
-    { evictOlderThan = \_boundary -> pure Set.empty
-    , insertBody = \_point _b -> pure (Nothing, Map.empty)
+    { evictOlderThanFoldl' = \_boundary nil _snoc -> pure (Set.empty, nil)
+    , insertBodyAndFoldl' = \_point _b nil _snoc -> pure (Nothing, nil)
+    , classifyTxs = \_point txs ->
+        pure $! Foldable.foldl' (\acc (_txh, size) -> acc <> bucketTxArrival TxEvicted size) mempty txs
     , insertLandedTxs = \_point landed ->
         pure (foldMap (bucketTxArrival TxEvicted . ltSize) landed)
     , withLookupTx = \k -> k (\_txh -> pure SNothing)
