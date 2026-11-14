@@ -304,7 +304,7 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- ^ Root whose left split seeds the LeiosFetch decision loop.
   , leiosTxCache :: NodeLeiosTxCache m
   -- ^ Shared cache, allocated before opening ChainDB and wired to retirement
-  -- before database GC can run.
+  -- before database promotion can run.
   , leiosFetchConfig :: LeiosFetchStaticEnv
   -- ^ Validated ordinary fetch credit and patience settings.
   , leiosAnnouncementAgeLimits :: LeiosAnnouncementAgeLimits
@@ -333,10 +333,10 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , getDiffusionPipeliningSupport :: DiffusionPipeliningSupport
   }
 
--- | Cache shared by forging, fetching, validation and database GC.
+-- | Cache shared by forging, fetching, validation and database retirement.
 type NodeLeiosTxCache m = LeiosTxCache m () VersionWord16 PackedEndorserBlock
 
--- | Allocate before opening ChainDB so no background GC can predate cache
+-- | Allocate before opening ChainDB so no background promotion can predate cache
 -- retirement. The standard IO startup supplies an independent, OS-generated
 -- 128-bit secret; simulations supply an explicit deterministic salt pair.
 -- Peers choose the keys, so keep the salted mutable table.
@@ -524,8 +524,7 @@ initNodeKernel
     let (leiosFetchPrng, _) = splitGen leiosFetchRng
     receiptTasks <- Receipts.newReceiptTasks
     leiosWriter <- allocateWriter registry leiosDB
-    localReuse <-
-      newLocalReuse (Receipts.receiptClosing receiptTasks) (mempoolLocalSource mempool) leiosWriter
+    let localReuse = newLocalReuse (mempoolLocalSource mempool)
     leiosFetchKernel <-
       newLeiosFetchKernel
         chainDB
@@ -533,7 +532,7 @@ initNodeKernel
         leiosFetchConfig
         (Receipts.receiptClosing receiptTasks)
         leiosFetchPrng
-        $ \outstanding ready runtime ->
+        $ \outstanding ready runtime bodies retired ->
           MkLeiosFetchClientContext
             { lfcStaticEnv = leiosFetchConfig
             , lfcOutstanding = outstanding
@@ -542,6 +541,8 @@ initNodeKernel
             , lfcTxCache = leiosTxCache
             , lfcReceiptTasks = receiptTasks
             , lfcLocalReuse = localReuse
+            , lfcBodyWork = bodies
+            , lfcBodyRetired = retired
             , lfcWriter = leiosWriter
             , lfcNotify = emitLeiosAcquisition leiosAcquisitions
             , lfcSystemTime = systemTime
