@@ -1,13 +1,19 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- | The node's LeiosFetch codec against the CDDL.
 module Test.Consensus.Cardano.LeiosFetch (tests) where
 
+import Cardano.Base.Bytes (byteArrayToByteString)
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
-import Cardano.Ledger.Core (bodyTxL, certsTxBodyL)
+import Cardano.Ledger.Conway (ConwayEra)
+import Cardano.Ledger.Core (bodyTxL, certsTxBodyL, originalBytes)
+import Cardano.Ledger.Dijkstra (DijkstraEra)
 import Cardano.Ledger.Dijkstra.TxBody (subTransactionsTxBodyL)
-import Cardano.Ledger.Hashes (originalBytes)
+import Cardano.Ledger.MempoolTx (MempoolTx, unwrapMempoolTx)
+import Cardano.Protocol.Crypto (StandardCrypto)
 import Codec.CBOR.Read (DeserialiseFailure)
 import Control.Monad.Except (runExcept)
 import Data.ByteString.Lazy (ByteString, toStrict)
@@ -19,6 +25,11 @@ import qualified Data.Vector.Strict as V
 import Lens.Micro ((&), (.~))
 import Network.TypedProtocol.Codec (AnyMessage (..), Codec, CodecF (..))
 import Ouroboros.Consensus.Block (SlotNo (..))
+import Ouroboros.Consensus.Cardano.Block (CardanoBlock, pattern GenTxConway, pattern GenTxDijkstra)
+import Ouroboros.Consensus.Cardano.Node ()
+import Ouroboros.Consensus.Ledger.SupportsMempool
+  ( LedgerSupportsMempool (txLeiosMemoizedHashAndBytes)
+  )
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
   , LeiosPoint (..)
@@ -35,6 +46,10 @@ import Ouroboros.Consensus.Leios.Types
   , serialiseEndorserBlock
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
+import Ouroboros.Consensus.Shelley.Ledger.Mempool (mkShelleyTx)
+import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
+import Test.Cardano.Ledger.Conway.Arbitrary ()
+import Test.Cardano.Ledger.Dijkstra.Arbitrary ()
 import Test.Cardano.Ledger.Dijkstra.Examples (exampleDijkstraTx)
 import Test.Tasty
 import Test.Tasty.QuickCheck
@@ -43,10 +58,15 @@ import Test.Util.Serialisation.CDDL (cddlTest, isCDDLCDisabled)
 tests :: TestTree
 tests =
   testGroup "LeiosFetch" $
-    [ testProperty "the node's codec encodes each message as the CDDL specifies" $
-        prop_nodeCodecMatchesCDDL
-    | not isCDDLCDisabled
+    [ testProperty
+        "hard-fork projection preserves exact whole Leios bytes"
+        (withNumTests 10 prop_exactLocalProjection)
+    , testProperty "hard-fork projection stays inert for Conway" (withNumTests 10 prop_noConwayProjection)
     ]
+      <> [ testProperty "the node's codec encodes each message as the CDDL specifies" $
+             prop_nodeCodecMatchesCDDL
+         | not isCDDLCDisabled
+         ]
 
 prop_nodeCodecMatchesCDDL :: Property
 prop_nodeCodecMatchesCDDL =
@@ -109,3 +129,17 @@ prop_nodeCodecMatchesCDDL =
         & bodyTxL . subTransactionsTxBodyL .~ mempty
 
   genHash = UnsafeHash . SBS.pack <$> vectorOf 32 arbitrary
+
+prop_exactLocalProjection :: MempoolTx DijkstraEra -> Property
+prop_exactLocalProjection tx =
+  ( byteArrayToByteString . snd
+      <$> txLeiosMemoizedHashAndBytes @(CardanoBlock StandardCrypto) (GenTxDijkstra (mkShelleyTx tx))
+  )
+    === Just (originalBytes (unwrapMempoolTx tx))
+
+prop_noConwayProjection :: MempoolTx ConwayEra -> Property
+prop_noConwayProjection tx =
+  ( byteArrayToByteString . snd
+      <$> txLeiosMemoizedHashAndBytes @(CardanoBlock StandardCrypto) (GenTxConway (mkShelleyTx tx))
+  )
+    === Nothing
