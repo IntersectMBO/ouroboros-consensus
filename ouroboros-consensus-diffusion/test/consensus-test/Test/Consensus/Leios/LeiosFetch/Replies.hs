@@ -591,11 +591,12 @@ test_forgedAgain = do
         submitFixtureForge ctx point (forgeLeiosEb minBound (fmap leiosTxBytes fixtureTxs))
         Timeout.timeout 5000000 (atomically (W.awaitReadiness (lfcReady ctx)))
           >>= maybe (assertFailure "timed out waiting for the forge's writes to settle") pure
-  forgeAndSettle
-  reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
-  forgeAndSettle
-  reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
-  readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+  withBodyWorkers ctx $ do
+    forgeAndSettle
+    reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
+    forgeAndSettle
+    reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
+    readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
 
 assertNoBody :: LeiosPoint -> LeiosOutstanding peer -> Assertion
 assertNoBody point outstanding = case Map.lookup point (ebState outstanding) of
@@ -782,60 +783,6 @@ test_txsForPrunedPoint = do
     events <- readTVarIO traces
     [(p, pt, bytes) | TraceLeiosFetchClientTxsArrived p pt bytes <- events]
       @?= [(peer, point, fetchArrivalEvicted closure)]
-
--- | An endorser block at a newer point than the 'fixture''s, referencing the
--- 'fixture''s second transaction and one of its own.
-sharing :: (LeiosPoint, EndorserBlock, LeiosTx, LeiosTx)
-sharing = (MkLeiosPoint (SlotNo 6) (endorserBlockHash eb), eb, shared, own)
- where
-  shared = MkLeiosTx (BS8.pack "tx one")
-  own = MkLeiosTx (BS8.pack "tx two")
-  eb = endorserBlockFromTxBytes (fmap leiosTxBytes (shared :| [own]))
-
--- | The client acquires the 'fixture''s closure, then this runs, then the
--- client takes in the body of 'sharing' and fetches its closure, which a peer
--- serves with these transactions. The notifications, oldest first.
-acquireSharing :: (LeiosFetchClientContext IO Int -> IO ()) -> [LeiosTx] -> IO [Acquired]
-acquireSharing between sent = do
-  let (point, eb, txs) = fixture
-      (pointB, ebB, _shared, _own) = sharing
-  (ctx, notes) <- newContext
-  withBodyWorkers ctx $ do
-    modifyMVar_ (lfcOutstanding ctx) $
-      pure
-        . focusElectionIfUnfocused (fixtureElection pointB) (pointEbHash pointB)
-        . recordReferencedPoint pointB SNothing
-    processLeiosBlock
-      ctx
-      peer
-      (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
-      eb
-    _ <- awaitNotes notes 1
-    closureRequest ctx point >>= \req -> processLeiosBlockTxs ctx peer req (V.fromList txs)
-    _ <- awaitNotes notes 2
-    between ctx
-    processLeiosBlock
-      ctx
-      peer
-      (MkLeiosBlockRequest pointB (encodeEndorserBlockSize ebB) maxBound)
-      ebB
-    _ <- awaitNotes notes 3
-    closureRequest ctx pointB >>= \req -> processLeiosBlockTxs ctx peer req (V.fromList sent)
-    awaitNotes notes 4
-
-test_fillsFromAnotherPoint :: Assertion
-test_fillsFromAnotherPoint = do
-  let (point, _eb, _txs) = fixture
-      (pointB, _ebB, _shared, own) = sharing
-  acquireSharing (\_ctx -> pure ()) [own]
-    >>= (@?= [AcquiredBody point, AcquiredClosure point, AcquiredBody pointB, AcquiredClosure pointB])
-
-test_noFillsFromPrunedPoint :: Assertion
-test_noFillsFromPrunedPoint = do
-  let (point, _eb, _txs) = fixture
-      (pointB, _ebB, shared, own) = sharing
-  acquireSharing (\ctx -> void $ evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
-    >>= (@?= [AcquiredBody point, AcquiredClosure point, AcquiredBody pointB, AcquiredClosure pointB])
 
 -- | The context, its notifications, and its traces, newest first.
 withTraces ::
@@ -1216,7 +1163,7 @@ test_noFillsFromPrunedPoint :: Assertion
 test_noFillsFromPrunedPoint = do
   let (point, _eb, _txs) = fixture
       (pointB, _ebB, shared, own) = sharing
-  acquireSharing (\ctx -> evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
+  acquireSharing (\ctx -> void $ evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
     >>= (@?= [AcquiredBody point, AcquiredClosure point, AcquiredBody pointB, AcquiredClosure pointB])
 
 -- The ledger reference map canonicalizes repeated hashes. The batch cache API
