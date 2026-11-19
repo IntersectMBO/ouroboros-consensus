@@ -1310,7 +1310,6 @@ generator loe genBlock genPerasBlock m@Model{..} =
     let roundNo = case Model.roundNoOfLatestCertSeen dbModel of
           Nothing -> PerasRoundNo 0
           Just (PerasRoundNo r) -> PerasRoundNo (r + 1)
-    -- Generate an almost-always-valid boost, i.e., below the maximum rollback
     let k = unPerasWeight (maxRollbackWeight secParam)
     boost <-
       PerasWeight
@@ -1671,10 +1670,20 @@ postcondition cfg model cmd resp =
     -- When we wipe the VolatileDB (and haven't persisted all immutable blocks),
     -- the immutable tip can recede.
     WipeVolatileDB -> Top
-    _ ->
+    -- When we add a Peras cert, a vote, or a block on a cert-boosted branch,
+    -- the immutable tip can recede if a block has been added since the last GC call.
+    AddPerasCert _ _ -> monotonicTestWhenGCed
+    AddPerasVote _ _ -> monotonicTestWhenGCed
+    AddBlock _ _ -> monotonicTestWhenGCed
+    _ -> monotonicTest
+   where
+    monotonicTestWhenGCed =
+      if (Model.isGCed $ dbModel $ eventBefore ev)
+        then monotonicTest
+        else Top
+    monotonicTest =
       Annotate ("Immutable tip non-monotonicity: " <> show before <> " > " <> show after) $
         Boolean (before <= after)
-   where
     before = immTipBlockNo $ eventBefore ev
     after = immTipBlockNo $ eventAfter ev
     immTipBlockNo =
@@ -1791,6 +1800,7 @@ data Tag
   | TagChainSelReprocessChangedSelection
   | TagChainSelReprocessKeptSelection
   | TagSwitchedToShorterChain
+  | TagReceivedPerasCertAfterGC
   deriving (Show, Eq)
 
 -- | Predicate on events
@@ -1818,6 +1828,7 @@ tag =
     , tagChainSelReprocess TagChainSelReprocessChangedSelection (/=)
     , tagChainSelReprocess TagChainSelReprocessKeptSelection (==)
     , tagSwitchedToShorterChain
+    , tagReceivedPerasCertAfterGC
     ]
  where
   tagGetIsValidJust :: EventPred m
@@ -1862,6 +1873,14 @@ tag =
       | otherwise -> Right tagSwitchedToShorterChain
    where
     curChainLength = Chain.length . Model.currentChain . dbModel
+
+  tagReceivedPerasCertAfterGC :: EventPred m
+  tagReceivedPerasCertAfterGC = C.predicate $ \case
+    ev
+      | AddPerasCert{} <- unAt $ eventCmd ev
+      , Model.isGCed $ dbModel $ eventBefore ev ->
+          Left TagReceivedPerasCertAfterGC
+      | otherwise -> Right tagReceivedPerasCertAfterGC
 
 -- | Whether a block at the given point is connected to genesis, i.e., it
 -- appears on at least one chain built from the known blocks.

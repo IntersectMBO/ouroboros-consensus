@@ -18,6 +18,7 @@
 -- chain DB, we always pick the most preferred chain.
 module Test.Ouroboros.Storage.ChainDB.Model.Test (tests) where
 
+import Cardano.Ledger.BaseTypes (unNonZero)
 import GHC.Stack
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config
@@ -99,7 +100,7 @@ prop_alwaysPickPreferredChain bt p =
 
   preferCandidate' candidate =
     shouldSwitch (AF.preferAnchoredCandidate bcfg weights curFragment candFragment)
-      && AF.forksAtMostKWeight weights (maxRollbackWeight k) curFragment candFragment
+      && AF.forksAtMostKLength maxRollbackLength curFragment candFragment
    where
     candFragment = Chain.toAnchoredFragment (getHeader <$> candidate)
 
@@ -107,6 +108,9 @@ prop_alwaysPickPreferredChain bt p =
     -- see https://github.com/tweag/cardano-peras/issues/123
     weights :: PerasWeightSnapshot TestBlock
     weights = emptyPerasWeightSnapshot
+
+    maxRollbackLength :: Int
+    maxRollbackLength = fromIntegral $ unNonZero $ maxRollbacks k
 
 -- TODO add properties about forks too
 prop_between_currentChain :: LoE () -> BlockTree -> Property
