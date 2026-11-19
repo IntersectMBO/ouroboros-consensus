@@ -9,7 +9,7 @@ module Ouroboros.Consensus.Util.AnchoredFragment
   ( compareAnchoredFragments
   , compareHeadBlockNo
   , cross
-  , forksAtMostKWeight
+  , forksAtMostKLength
   , preferAnchoredCandidate
   , stripCommonPrefix
   , ReasonForSwitch'
@@ -62,31 +62,26 @@ compareHeadBlockNo ::
 compareHeadBlockNo = compare `on` AF.headBlockNo
 
 -- | Check that we can switch from @ours@ to @theirs@ by rolling back our chain
--- by at most @k@ weight.
+-- by at most @k@ length.
 --
 -- If @ours@ and @cand@ do not intersect, this returns 'False'. If they do
 -- intersect, then we check that the suffix of @ours@ after the intersection has
--- total weight at most @k@.
-forksAtMostKWeight ::
-  ( StandardHash blk
-  , HasHeader b
-  , HeaderHash blk ~ HeaderHash b
-  ) =>
-  PerasWeightSnapshot blk ->
-  -- | By how much weight can we roll back our chain at most?
-  PerasWeight ->
+-- total length at most @k@.
+forksAtMostKLength ::
+  HasHeader b =>
+  -- | By how much blocks can we roll back our chain at most?
+  Int ->
   -- | Our chain @ours@.
   AnchoredFragment b ->
   -- | Their chain @theirs@.
   AnchoredFragment b ->
   -- | Indicates whether their chain forks at most the given the amount of
-  -- weight. Returns 'False' if the two fragments do not intersect.
+  -- length. Returns 'False' if the two fragments do not intersect.
   Bool
-forksAtMostKWeight weights maxWeight ours theirs =
+forksAtMostKLength maxRollback ours theirs =
   case ours `AF.intersect` theirs of
     Nothing -> False
-    Just (_, _, ourSuffix, _) ->
-      totalWeightOfFragment weights ourSuffix <= maxWeight
+    Just (_, _, ourSuffix, _) -> AF.length ourSuffix <= maxRollback
 
 -- | Compare two (potentially empty!) 'AnchoredFragment's.
 --
