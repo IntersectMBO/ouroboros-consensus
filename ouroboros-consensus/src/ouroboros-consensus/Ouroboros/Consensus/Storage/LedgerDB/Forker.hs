@@ -62,13 +62,14 @@ import Control.Monad.Except
 import Data.Kind
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
+import Data.Maybe.Strict (StrictMaybe (SNothing))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Word
 import GHC.Generics
 import NoThunks.Class
 import Ouroboros.Consensus.Block
-import Ouroboros.Consensus.Config (configBlock, configLedger)
+import Ouroboros.Consensus.Config (configLedger)
 import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (hardForkSummary))
 import qualified Ouroboros.Consensus.HardFork.History.Qry as Qry
 import Ouroboros.Consensus.HeaderValidation
@@ -76,14 +77,10 @@ import Ouroboros.Consensus.HeaderValidation
   , HeaderState (..)
   , HeaderWithTime (..)
   , annTipHash
-  , certRbInfo
   )
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
-import Ouroboros.Consensus.Ledger.SupportsProtocol
-  ( LedgerSupportsProtocol
-  , leiosLedgerViewAtTip
-  )
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import Ouroboros.Consensus.Ledger.Tables.Utils
   ( emptyLedgerTables
   , forgetLedgerTables
@@ -588,19 +585,17 @@ applyThenPushMany ::
   m (Either (AnnLedgerError ExtLedgerState blk) (AnchoredFragment (HeaderWithTime blk)))
 applyThenPushMany trace tracePushed evs cfg aps fo doResolveBlock doResolveEb = do
   start <- atomically $ forkerGetLedgerState fo
-  pushAndTrace (AF.Empty (anchorOf start)) (chainDepOf start) aps
+  pushAndTrace (AF.Empty (anchorOf start)) aps
  where
   lcfg = configLedger (getExtLedgerCfg cfg)
-
-  chainDepOf st = headerStateChainDep (headerState st)
 
   anchorOf st = case headerStateTip (headerState st) of
     Origin -> AF.AnchorGenesis
     NotOrigin annTip ->
       AF.Anchor (annTipSlotNo annTip) (annTipHash annTip) (annTipBlockNo annTip)
 
-  pushAndTrace acc _predChainDep [] = pure $ Right acc
-  pushAndTrace acc predChainDep ((hdr, ap) : aps') = do
+  pushAndTrace acc [] = pure $ Right acc
+  pushAndTrace acc ((hdr, ap) : aps') = do
     trace $ Pushing . toRealPoint $ ap
     res <- applyThenPush evs cfg ap fo doResolveBlock doResolveEb
     case res of
@@ -608,8 +603,7 @@ applyThenPushMany trace tracePushed evs cfg aps fo doResolveBlock doResolveEb = 
       Right (st, totals) -> do
         tracePushed (toRealPoint ap) totals
         -- The state the block produced can translate the block's slot, which
-        -- is that state's tip slot, and gives the ledger view at that slot,
-        -- since the view is a property of the slot.
+        -- is that state's tip slot.
         let !hwt =
               HeaderWithTime
                 { hwtHeader = hdr
@@ -618,15 +612,10 @@ applyThenPushMany trace tracePushed evs cfg aps fo doResolveBlock doResolveEb = 
                       Qry.runQueryPure
                         (Qry.slotToWallclock (blockSlot hdr))
                         (hardForkSummary lcfg (ledgerState st))
-                , hwtCertRbInfo =
-                    certRbInfo
-                      (configBlock (getExtLedgerCfg cfg))
-                      hdr
-                      (AF.headSlot acc)
-                      (leiosLedgerViewAtTip lcfg (ledgerState st))
-                      predChainDep
+                , -- The block is valid, so its certificate needs no checking.
+                  hwtCertRbInfo = SNothing
                 }
-        pushAndTrace (acc AF.:> hwt) (chainDepOf st) aps'
+        pushAndTrace (acc AF.:> hwt) aps'
 
 {-------------------------------------------------------------------------------
   Finding blocks
