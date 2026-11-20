@@ -410,13 +410,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
 
   -- What checking the block's Leios certificate takes, if it contains one, as
   -- for a block from a peer.
-  let certRb =
-        certRbInfo
-          (configBlock cfg)
-          (getHeader newBlock)
-          (pointSlot bcPrevPoint)
-          leiosView
-          (headerStateChainDep preparedHeaderState)
+  let certRb = certRbInfo leiosView preparedHeaderState
 
   whenJust (Block.endorserBlock forgeRes) $ \eb -> do
     trace $
@@ -433,7 +427,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
       bcPrevPoint
       newBlock
       (rankingBlockMeasure preparedTxs)
-      (announcementEbHash . crbCertifiedAnnouncement <$> strictMaybeToMaybe certRb)
+      (announcementEbHash . crbCertifiedAnnouncement <$> (strictMaybeToMaybe certRb <* preparedCert))
 
   -- Add the block to the chain DB
   let txs = fbTxs fbArgs

@@ -82,7 +82,7 @@ import qualified Data.Set as Set
 import qualified Network.Mux as Mux
 import Network.TypedProtocol.Codec (AnyMessage)
 import qualified Network.TypedProtocol.Stateful.Codec as Stateful
-import Ouroboros.Consensus.Block (Point, SlotNo (..), WithOrigin (..), blockSlot, getHeader)
+import Ouroboros.Consensus.Block (Point, SlotNo (..), WithOrigin (..), getHeader)
 import Ouroboros.Consensus.BlockchainTime
   ( BackoffDelay (..)
   , BlockchainTime
@@ -97,12 +97,11 @@ import Ouroboros.Consensus.Config
   ( DiffusionPipeliningSupport (..)
   , SecurityParam (..)
   , TopLevelConfig
-  , configBlock
   , configLedger
   )
 import Ouroboros.Consensus.Config.SupportsNode (getNetworkMagic, getSystemStart)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
-import Ouroboros.Consensus.HeaderValidation (certRbInfo)
+import Ouroboros.Consensus.HeaderValidation (HeaderState (..), certRbInfo, getAnnTip)
 import Ouroboros.Consensus.Ledger.Extended (ledgerState)
 import Ouroboros.Consensus.Ledger.Query (Query)
 import Ouroboros.Consensus.Ledger.SupportsMempool (ApplyTxErr, GenTxId, LocalTxMonitorTx)
@@ -269,27 +268,17 @@ addBlocksAfter :: IOLike m => NodeUnderTest m -> WithOrigin Blk -> [Blk] -> m ()
 addBlocksAfter node predecessor blks =
   sequence_ $
     zipWith
-      ( \prev blk ->
-          ChainDB.addBlock_
-            (nodeChainDB node)
-            noPunishment
-            (certRb prev blk)
-            blk
-      )
+      (ChainDB.addBlock_ (nodeChainDB node) noPunishment . certRb)
       (predecessor : map NotOrigin blks)
       blks
  where
-  cfg = nodeTopLevelConfig node
-  leiosView = SJust (ltlcLeios (configLedger cfg))
-  certRb prev blk = case prev of
+  leiosView = SJust (ltlcLeios (configLedger (nodeTopLevelConfig node)))
+  certRb prev = case prev of
     Origin -> SNothing
     NotOrigin p ->
       certRbInfo
-        (configBlock cfg)
-        (getHeader blk)
-        (NotOrigin (blockSlot p))
         leiosView
-        (latestAnnouncement (getHeader p))
+        (HeaderState (NotOrigin (getAnnTip (getHeader p))) (latestAnnouncement (getHeader p)))
 
 -- | The node's node-to-node applications, at every mini-protocol's bytes.
 type NodeApps m =
