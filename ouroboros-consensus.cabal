@@ -1632,7 +1632,6 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.TxCache.Optimized
     Test.Consensus.Leios.TxCache.Optimized.MutableHashTable
     Test.Consensus.Leios.TxCache.Reference
-    Test.Consensus.Leios.ValidClaims
     Test.Consensus.Leios.VoteState
     Test.Consensus.Leios.Voting
     Test.Consensus.Network.AnchoredFragment.Extras
