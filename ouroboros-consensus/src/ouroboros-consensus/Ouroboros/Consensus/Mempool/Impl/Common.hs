@@ -28,6 +28,7 @@ module Ouroboros.Consensus.Mempool.Impl.Common
 
     -- * Validation
   , RevalidateTxsResult (..)
+  , partitionTxSeq
   , revalidateTxsFor
   , revalidateTxsFor'
   , validateNewTransaction
@@ -632,14 +633,7 @@ snapshotFromTxSeq txs txIds tipPoint slot =
   implSnapshotPartitionWithInitialPayload mInitialPayloadMeasure blockLimit ebLimit =
     (txSeqToList inBlock, TxSeq.toSize inBlock, txSeqToList inEb, TxSeq.toSize inEb)
    where
-    initialPayloadMeasure = fromMaybe Measure.zero mInitialPayloadMeasure
-    (inBlock, afterBlock) =
-      TxSeq.splitAfterTxSizeWithInitSizeOn
-        mmTxMeasure
-        initialPayloadMeasure
-        txs
-        blockLimit
-    (inEb, _) = TxSeq.splitAfterTxSizeOn mmTxEbMeasure afterBlock ebLimit
+    (inBlock, inEb, _) = partitionTxSeq mInitialPayloadMeasure blockLimit ebLimit txs
     txSeqToList = map (validatedTx . TxSeq.txTicketTx) . TxSeq.toList
 
   implSnapshotGetTx ::
@@ -659,6 +653,27 @@ snapshotFromTxSeq txs txIds tipPoint slot =
       { msNumTxs = fromIntegral $ length $ txs
       , msNumBytes = txMeasureByteSize $ mmTxMeasure $ TxSeq.toSize $ txs
       }
+
+-- | Partition a sequence of transactions for one forging opportunity: the
+-- longest prefix that fits a block after its initial payload, the longest
+-- prefix of the rest that fits an endorser block, and what is left.
+partitionTxSeq ::
+  TxLimits blk =>
+  Maybe (MempoolMeasure blk) ->
+  TxMeasure blk ->
+  TxEbMeasure blk ->
+  TxSeq (MempoolMeasure blk) tx ->
+  (TxSeq (MempoolMeasure blk) tx, TxSeq (MempoolMeasure blk) tx, TxSeq (MempoolMeasure blk) tx)
+partitionTxSeq mInitialPayloadMeasure blockLimit ebLimit txs =
+  (inBlock, inEb, rest)
+ where
+  (inBlock, afterBlock) =
+    TxSeq.splitAfterTxSizeWithInitSizeOn
+      mmTxMeasure
+      (fromMaybe Measure.zero mInitialPayloadMeasure)
+      txs
+      blockLimit
+  (inEb, rest) = TxSeq.splitAfterTxSizeOn mmTxEbMeasure afterBlock ebLimit
 
 {-------------------------------------------------------------------------------
   Tracing support for the mempool operations
