@@ -57,7 +57,6 @@ import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.Shelley.Eras (LeiosEraDict (..))
 import Ouroboros.Consensus.Shelley.Ledger.Block
 import Ouroboros.Consensus.Shelley.Ledger.Ledger
-import Ouroboros.Consensus.Util (coerceSet)
 
 instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto era) where
   blockLeiosCert ShelleyBlock{shelleyBlockRaw = SL.Block _ blockBody} =
@@ -103,7 +102,7 @@ decodeEndorserBlock (MkSerialisedEndorserBlock (Serialised ebBytes) txsBytes) = 
 endorserBlockKeys ::
   EraEndorserBlock era => EndorserBlock era -> LedgerTables (ShelleyBlock proto era) KeysMK
 endorserBlockKeys eb =
-  LedgerTables . KeysMK . coerceSet $
+  LedgerTables . KeysMK . Set.mapMonotonic BigEndianTxIn $
     Set.filter (\(SL.TxIn txId _) -> txId `Set.notMember` ownTxIds) allTxIns
  where
   txs = transactionsOf eb
