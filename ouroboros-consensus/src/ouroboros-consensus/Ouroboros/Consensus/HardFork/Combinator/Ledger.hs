@@ -402,6 +402,10 @@ instance
             serialised
             st'
 
+  inlineEndorserBlockTxs serialised (HardForkBlock (OneEraBlock blk)) =
+    fmap (HardForkBlock . OneEraBlock) . hsequence' $
+      hcmap proxySingle (Comp . fmap I . inlineEndorserBlockTxs serialised . unI) blk
+
 -- | 'ReadLedgerTables' of one era, through those of the hard fork combinator.
 readTablesOfEra ::
   (Functor m, HasCanonicalTxIn xs, HasHardForkTxOut xs, SingleEraBlock x) =>
