@@ -40,6 +40,8 @@ import Ouroboros.Consensus.Block.Abstract
   ( ConvertRawHash
   , Point
   , StandardHash
+  , decodeRawHash
+  , encodeRawHash
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool
   ( ByteSize32
@@ -53,7 +55,9 @@ import Ouroboros.Consensus.Peras.Types
   , PerasRoundNo
   , PerasSeatIndex
   )
+import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Util (ShowProxy)
+import Ouroboros.Network.Block (decodePoint, encodePoint)
 import Ouroboros.Network.Util (ShowProxy (..))
 
 -- | Mocked Peras certificates without crypto.
@@ -126,6 +130,12 @@ decodeMockPerasCert decRound decPoint = do
       , mockCertVoters
       }
 
+encodeRawPoint :: forall blk. ConvertRawHash blk => Point blk -> Encoding
+encodeRawPoint = encodePoint (encodeRawHash (Proxy @blk))
+
+decodeRawPoint :: forall blk s. ConvertRawHash blk => Decoder s (Point blk)
+decodeRawPoint = decodePoint (decodeRawHash (Proxy @blk))
+
 instance (Typeable blk, FromCBOR (Point blk)) => FromCBOR (MockPerasCert blk) where
   fromCBOR = decodeMockPerasCert fromCBOR fromCBOR
 
@@ -137,6 +147,12 @@ instance ConvertRawHash blk => SerialiseNodeToNode blk (MockPerasCert blk) where
     encodeMockPerasCert (encodeNodeToNode ccfg version) (encodeNodeToNode ccfg version)
   decodeNodeToNode ccfg version =
     decodeMockPerasCert (decodeNodeToNode ccfg version) (decodeNodeToNode ccfg version)
+
+instance ConvertRawHash blk => EncodeDisk blk (MockPerasCert blk) where
+  encodeDisk _ = encodeMockPerasCert toCBOR encodeRawPoint
+
+instance ConvertRawHash blk => DecodeDisk blk (MockPerasCert blk) where
+  decodeDisk _ = decodeMockPerasCert fromCBOR decodeRawPoint
 
 -- * Orphan instances
 
