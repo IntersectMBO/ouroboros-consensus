@@ -16,7 +16,7 @@ import qualified Cardano.Ledger.BaseTypes as SL (strictMaybeToMaybe)
 import Cardano.Ledger.Binary
   ( Annotator
   , DecCBOR (decCBOR)
-  , DecoderError
+  , DecoderError (..)
   , decodeFullAnnotator
   )
 import qualified Cardano.Ledger.Block as Core
@@ -35,7 +35,6 @@ import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
 import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
-import Control.Monad (forM)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
@@ -92,6 +91,40 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
           serialised
           st
 
+  -- Only an era with a 'LeiosEraDict' has endorser blocks.
+  inlineEndorserBlockTxs serialised blk =
+    case getLeiosEraDict (Proxy @era) of
+      Nothing -> Left $ DecoderErrorCustom "EndorserBlock" "an era without Leios"
+      Just LeiosEraDict -> inlineEraEndorserBlockTxs serialised blk
+
+-- | 'inlineEndorserBlockTxs' in an era with endorser blocks.
+inlineEraEndorserBlockTxs ::
+  ( ShelleyCompatible proto era
+  , DecCBOR (Annotator (Core.Tx Core.TopTx era))
+  ) =>
+  SerialisedEndorserBlock ->
+  ShelleyBlock proto era ->
+  Either DecoderError (ShelleyBlock proto era)
+inlineEraEndorserBlockTxs (MkSerialisedEndorserBlock _ txsBytes) blk = do
+  txs <- decodeEbTxs txsBytes
+  pure
+    blk
+      { shelleyBlockRaw =
+          SL.Block hdr (body & Core.txSeqBlockBodyL .~ StrictSeq.fromList txs)
+      }
+ where
+  SL.Block hdr body = shelleyBlockRaw blk
+
+-- | Decode the transactions of an endorser block, in an era with endorser
+-- blocks.
+decodeEbTxs ::
+  forall era.
+  (Core.Era era, DecCBOR (Annotator (Core.Tx Core.TopTx era))) =>
+  [LeiosTx] ->
+  Either DecoderError [Core.Tx Core.TopTx era]
+decodeEbTxs = traverse $ \(MkLeiosTx bytes) ->
+  decodeFullAnnotator (Core.eraProtVerLow @era) "Tx" decCBOR (Lazy.fromStrict bytes)
+
 -- | Decode an endorser block of an era with endorser blocks.
 decodeEndorserBlock ::
   forall era.
@@ -100,8 +133,7 @@ decodeEndorserBlock ::
   Either DecoderError (EndorserBlock era)
 decodeEndorserBlock (MkSerialisedEndorserBlock (Serialised ebBytes) txsBytes) = do
   references <- decodeFullAnnotator (Core.eraProtVerLow @era) "EndorserBlock" decCBOR ebBytes
-  txs <- forM txsBytes $ \(MkLeiosTx bytes) ->
-    decodeFullAnnotator (Core.eraProtVerLow @era) "Tx" decCBOR (Lazy.fromStrict bytes)
+  txs <- decodeEbTxs txsBytes
   pure $
     mkBasicEndorserBlock
       & referencesEndorserBlockL .~ references
