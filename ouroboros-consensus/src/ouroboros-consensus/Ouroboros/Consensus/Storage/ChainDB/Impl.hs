@@ -32,6 +32,7 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl
   , Args.RelativeMountPoint (..)
   , ImmutableDB.ImmutableDbSerialiseConstraints
   , LedgerDB.LedgerDbSerialiseConstraints
+  , PerasCertDB.PerasCertDbSerialiseConstraints
   , VolatileDB.VolatileDbSerialiseConstraints
 
     -- * Internals for testing purposes

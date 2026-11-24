@@ -205,6 +205,7 @@ class
     ImmutableDbSerialiseConstraints (HardForkBlock xs)
   , LedgerDbSerialiseConstraints (HardForkBlock xs)
   , VolatileDbSerialiseConstraints (HardForkBlock xs)
+  , PerasCertDbSerialiseConstraints (HardForkBlock xs)
   , EncodeDiskDep (NestedCtxt Header) (HardForkBlock xs)
   , -- Required for Peras
     SerialiseNodeToNode (HardForkBlock xs) (PerasVote (HardForkBlock xs))
