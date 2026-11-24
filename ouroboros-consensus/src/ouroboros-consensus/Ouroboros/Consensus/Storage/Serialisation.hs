@@ -60,7 +60,7 @@ module Ouroboros.Consensus.Storage.Serialisation
   , encodeDepPair
   ) where
 
-import Cardano.Binary (enforceSize)
+import Cardano.Binary (enforceSize, fromCBOR, toCBOR)
 import Codec.CBOR.Decoding (Decoder)
 import Codec.CBOR.Encoding (Encoding)
 import qualified Codec.CBOR.Encoding as CBOR
@@ -68,7 +68,10 @@ import Codec.Serialise
 import qualified Data.ByteString.Lazy as Lazy
 import Data.ByteString.Short (ShortByteString)
 import Data.SOP.BasicFunctors
+import Data.Typeable (Typeable)
+import Data.Void
 import Ouroboros.Consensus.Block
+import qualified Ouroboros.Consensus.Peras.Cert.V1 as V1
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.Common
   ( BinaryBlockInfo (..)
@@ -117,6 +120,24 @@ class DecodeDisk blk a where
     Serialise a =>
     CodecConfig blk -> forall s. Decoder s a
   decodeDisk _ccfg = decode
+
+-- NOTE: Peras certificate instances live here, with the class definitions,
+-- mirroring the 'SerialiseNodeToNode' instances in
+-- "Ouroboros.Consensus.Node.Serialisation". They cannot be placed alongside
+-- 'VoidPerasCert' since "Ouroboros.Consensus.Peras.Void" is imported
+-- (via "Ouroboros.Consensus.Block") by this module.
+
+instance EncodeDisk blk (VoidPerasCert blk) where
+  encodeDisk _ = absurd . unVoidPerasCert
+
+instance DecodeDisk blk (VoidPerasCert blk) where
+  decodeDisk _ = fail "VoidPerasCert cannot be decoded"
+
+instance Typeable tag => EncodeDisk blk (V1.PerasCert tag) where
+  encodeDisk _ = toCBOR
+
+instance Typeable tag => DecodeDisk blk (V1.PerasCert tag) where
+  decodeDisk _ = fromCBOR
 
 {-------------------------------------------------------------------------------
   Dependent pairs

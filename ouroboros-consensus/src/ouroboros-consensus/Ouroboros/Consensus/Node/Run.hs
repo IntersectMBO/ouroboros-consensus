@@ -9,6 +9,7 @@ module Ouroboros.Consensus.Node.Run
   ( -- * SerialiseDisk
     ImmutableDbSerialiseConstraints
   , LedgerDbSerialiseConstraints
+  , PerasCertDbSerialiseConstraints
   , SerialiseDiskConstraints
   , VolatileDbSerialiseConstraints
 
@@ -40,6 +41,7 @@ import Ouroboros.Consensus.Peras.Context (StateSupportsPerasEpochContext)
 import Ouroboros.Consensus.Peras.Protocol (PerasProtocol)
 import Ouroboros.Consensus.Storage.ChainDB
   ( ImmutableDbSerialiseConstraints
+  , PerasCertDbSerialiseConstraints
   , SerialiseDiskConstraints
   , VolatileDbSerialiseConstraints
   )
