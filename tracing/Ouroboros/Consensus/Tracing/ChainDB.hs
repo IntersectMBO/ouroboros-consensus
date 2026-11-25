@@ -1,5 +1,6 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -18,6 +19,7 @@ import qualified Cardano.Crypto.Hash.Class as Crypto
 import Cardano.Ledger.BaseTypes (unNonZero)
 import Cardano.Logging
 import Cardano.Slotting.Time (getSlotLength)
+import Control.Exception (displayException)
 import Data.Aeson (Object, ToJSON, Value (Object, String), object, toJSON, (.=))
 import qualified Data.ByteString.Base16 as B16
 import Data.Int (Int64)
@@ -2022,17 +2024,44 @@ instance
 instance MetaTrace (PerasCertDB.TraceEvent blk) where
   namespaceFor (PerasCertDB.AddCert{}) = Namespace [] ["AddCert"]
   namespaceFor (PerasCertDB.GarbageCollected _) = Namespace [] ["GarbageCollected"]
+  namespaceFor (PerasCertDB.DiscardCertFile (PerasCertDB.DiscardCert{})) =
+    Namespace [] ["DiscardCertFile", "DiscardCert"]
+  namespaceFor (PerasCertDB.DiscardCertFile (PerasCertDB.FailedReadFailureAction{})) =
+    Namespace [] ["DiscardCertFile", "FailedReadFailureAction"]
+  namespaceFor (PerasCertDB.StoreCertFile (PerasCertDB.StoredCertFile{})) =
+    Namespace [] ["StoreCertFile", "StoredCertFile"]
+  namespaceFor (PerasCertDB.StoreCertFile (PerasCertDB.FailedToStoreCertFile{})) =
+    Namespace [] ["StoreCertFile", "FailedToStoreCertFile"]
   allNamespaces =
     [ Namespace [] ["AddCert"]
     , Namespace [] ["GarbageCollected"]
+    , Namespace [] ["DiscardCertFile", "DiscardCert"]
+    , Namespace [] ["DiscardCertFile", "FailedReadFailureAction"]
+    , Namespace [] ["StoreCertFile", "StoredCertFile"]
+    , Namespace [] ["StoreCertFile", "FailedToStoreCertFile"]
     ]
 
+  severityFor (Namespace _ ["DiscardCertFile", _]) _ = Just Warning
+  severityFor (Namespace _ ["StoreCertFile", "StoredCertFile"]) _ = Just Debug
+  severityFor (Namespace _ ["StoreCertFile", "FailedToStoreCertFile"]) _ = Just Warning
   severityFor _ _ = Just Info
   privacyFor _ _ = Just Public
   detailsFor _ _ = Just DNormal
 
   documentFor (Namespace _ ["AddCert"]) = Just "AddCert"
   documentFor (Namespace _ ["GarbageCollected"]) = Just "GarbageCollected"
+  documentFor (Namespace _ ["DiscardCertFile", "DiscardCert"]) =
+    Just
+      "A certificate file could not be loaded from disk. Also states whether\
+      \ the file is kept or removed."
+  documentFor (Namespace _ ["DiscardCertFile", "FailedReadFailureAction"]) =
+    Just
+      "Keeping or removing a certificate file that could not be\
+      \ loaded failed."
+  documentFor (Namespace _ ["StoreCertFile", "StoredCertFile"]) =
+    Just "A certificate was written to its file on disk."
+  documentFor (Namespace _ ["StoreCertFile", "FailedToStoreCertFile"]) =
+    Just "A certificate could not be written to its file on disk."
   documentFor _ = Nothing
 
 instance
@@ -2048,6 +2077,21 @@ instance
       <> Text.pack (show result)
   forHuman (PerasCertDB.GarbageCollected slotNo) =
     "Peras certificate DB garbage collected at slot " <> Text.pack (show slotNo)
+  forHuman (PerasCertDB.DiscardCertFile (PerasCertDB.DiscardCert err action)) =
+    "Discarded Peras certificate file: "
+      <> renderCertFileError err
+      <> ". "
+      <> renderReadFailureAction action
+  forHuman (PerasCertDB.DiscardCertFile (PerasCertDB.FailedReadFailureAction err)) =
+    "Failed to act on discarded Peras certificate file: "
+      <> Text.pack (displayException err)
+  forHuman (PerasCertDB.StoreCertFile (PerasCertDB.StoredCertFile roundNo)) =
+    "Stored Peras certificate file for round " <> showRoundNo roundNo
+  forHuman (PerasCertDB.StoreCertFile (PerasCertDB.FailedToStoreCertFile roundNo err)) =
+    "Failed to store Peras certificate file for round "
+      <> showRoundNo roundNo
+      <> ": "
+      <> Text.pack (displayException err)
 
   forMachine _dtal (PerasCertDB.AddCert roundNo cert result) =
     mconcat
@@ -2061,8 +2105,63 @@ instance
       [ "kind" .= String "GarbageCollected"
       , "slot" .= String (Text.pack $ show slotNo)
       ]
+  forMachine _dtal (PerasCertDB.DiscardCertFile (PerasCertDB.DiscardCert err action)) =
+    mconcat
+      [ "kind" .= String "DiscardCert"
+      , "reason" .= String (renderCertFileError err)
+      , "action" .= String (showT action)
+      ]
+  forMachine _dtal (PerasCertDB.DiscardCertFile (PerasCertDB.FailedReadFailureAction err)) =
+    mconcat
+      [ "kind" .= String "FailedReadFailureAction"
+      , "error" .= String (Text.pack (displayException err))
+      ]
+  forMachine _dtal (PerasCertDB.StoreCertFile (PerasCertDB.StoredCertFile roundNo)) =
+    mconcat
+      [ "kind" .= String "StoredCertFile"
+      , "round" .= String (showRoundNo roundNo)
+      ]
+  forMachine _dtal (PerasCertDB.StoreCertFile (PerasCertDB.FailedToStoreCertFile roundNo err)) =
+    mconcat
+      [ "kind" .= String "FailedToStoreCertFile"
+      , "round" .= String (showRoundNo roundNo)
+      , "error" .= String (Text.pack (displayException err))
+      ]
 
   asMetrics _ = []
+
+renderCertFileError :: PerasCertDB.CertFileError -> Text
+renderCertFileError = \case
+  PerasCertDB.CertFileReadError roundNo err ->
+    "could not read the file for round "
+      <> showRoundNo roundNo
+      <> ": "
+      <> Text.pack (displayException err)
+  PerasCertDB.CertFileMalformed roundNo err ->
+    "the CRC of the file for round "
+      <> showRoundNo roundNo
+      <> " is malformed: "
+      <> showT err
+  PerasCertDB.CertFileUndecodable roundNo err ->
+    "the payload of the file for round "
+      <> showRoundNo roundNo
+      <> " could not be decoded: "
+      <> showT err
+  PerasCertDB.CertFileChecksumMismatch roundNo ->
+    "CRC mismatch in the file for round " <> showRoundNo roundNo
+  PerasCertDB.CertFileRoundMismatch certRoundNo fileRoundNo ->
+    "the file for round "
+      <> showRoundNo fileRoundNo
+      <> " contains a certificate for round "
+      <> showRoundNo certRoundNo
+
+renderReadFailureAction :: PerasCertDB.ReadFailureAction -> Text
+renderReadFailureAction = \case
+  PerasCertDB.KeepCertFile -> "Keeping the file."
+  PerasCertDB.RemoveCertFile -> "Removing the file."
+
+showRoundNo :: PerasRoundNo -> Text
+showRoundNo = showT . unPerasRoundNo
 
 -- --------------------------------------------------------------------------------
 -- -- LedgerDB.TraceEvent
