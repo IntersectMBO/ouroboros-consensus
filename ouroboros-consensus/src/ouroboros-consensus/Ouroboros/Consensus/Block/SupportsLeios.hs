@@ -1,18 +1,31 @@
+{-# LANGUAGE ExistentialQuantification #-}
+
 -- | See 'BlockSupportsLeios'.
 module Ouroboros.Consensus.Block.SupportsLeios
   ( ApplyEndorserBlockError (..)
   , BlockSupportsLeios (..)
+  , LookupTxCache
+  , RecordTxCache
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
+  , defaultValidateEndorserBlock
+  , InvalidEndorserBlock (..)
+  , ValidationSummary (..)
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
-import Cardano.Ledger.Binary (DecoderError)
+import Cardano.Ledger.Binary (DecoderError, Version)
+import Data.Typeable (Typeable, cast)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
 import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
-import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
+import Ouroboros.Consensus.Leios.Types
+  ( LeiosPoint
+  , SerialisedEndorserBlock
+  , TxHash
+  , TxOffset
+  )
 
 -- | What a block and its ledger say about Leios.
 class BlockSupportsLeios blk where
@@ -38,6 +51,29 @@ class BlockSupportsLeios blk where
     LedgerState blk EmptyMK ->
     m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 
+  -- | Validate the endorser block the tip of the ledger state
+  -- announced, to vote for it: check the block against what one may hold,
+  -- then apply its transactions one after the other, as a certificate for it
+  -- would, reapplying those validated before.
+  validateEndorserBlock ::
+    Monad m =>
+    LedgerConfig blk ->
+    ReadLedgerTables m blk ->
+    LookupTxCache m ->
+    RecordTxCache m ->
+    SerialisedEndorserBlock ->
+    LedgerState blk EmptyMK ->
+    m (Either InvalidEndorserBlock ValidationSummary)
+
+-- | What validating a valid endorser block took.
+data ValidationSummary = MkValidationSummary
+  { summaryReapplied :: !Int
+  -- ^ How many transactions were validated before, so only reapplied.
+  , summaryValidated :: !Int
+  -- ^ How many transactions were validated in full.
+  }
+  deriving (Eq, Show)
+
 -- | Why an endorser block cannot be applied.
 data ApplyEndorserBlockError
   = -- | The endorser block does not decode.
@@ -45,6 +81,32 @@ data ApplyEndorserBlockError
   | -- | The block type, or the era of the ledger state, has no endorser blocks.
     NotSupportedApplyEndorserBlock
   deriving (Eq, Show)
+
+-- | Why an endorser block is not one to vote for, as the block type tells.
+data InvalidEndorserBlock
+  = forall e. (Eq e, Show e, Typeable e) => InvalidEndorserBlock e
+  | -- | The block type, or the era of the ledger state, has no endorser blocks.
+    EndorserBlocksUnsupported
+
+instance Eq InvalidEndorserBlock where
+  InvalidEndorserBlock e == InvalidEndorserBlock e' = Just e == cast e'
+  EndorserBlocksUnsupported == EndorserBlocksUnsupported = True
+  _ == _ = False
+
+instance Show InvalidEndorserBlock where
+  showsPrec d (InvalidEndorserBlock e) = showsPrec d e
+  showsPrec _ EndorserBlocksUnsupported = showString "EndorserBlocksUnsupported"
+
+-- | Which of the given transactions the node's tx cache holds as validated
+-- under the given major protocol version.
+--
+-- A transaction the cache does not hold is validated in full.
+type LookupTxCache m = Version -> [TxHash] -> m [Bool]
+
+-- | Record in the node's tx cache that the transaction at this offset of the
+-- endorser block was validated in full under a major protocol version, as soon
+-- as it was, so that the work outlives a validation cut short.
+type RecordTxCache m = Version -> TxOffset -> TxHash -> m ()
 
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
@@ -64,3 +126,16 @@ defaultApplyEndorserBlock ::
   m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 defaultApplyEndorserBlock _cfg _readTables _serialised _st =
   pure $ Left NotSupportedApplyEndorserBlock
+
+-- | 'validateEndorserBlock' for a block type without endorser blocks.
+defaultValidateEndorserBlock ::
+  Monad m =>
+  LedgerConfig blk ->
+  ReadLedgerTables m blk ->
+  LookupTxCache m ->
+  RecordTxCache m ->
+  SerialisedEndorserBlock ->
+  LedgerState blk EmptyMK ->
+  m (Either InvalidEndorserBlock ValidationSummary)
+defaultValidateEndorserBlock _cfg _readTables _lookupTxCache _recordTxCache _eb _st =
+  pure $ Left EndorserBlocksUnsupported
