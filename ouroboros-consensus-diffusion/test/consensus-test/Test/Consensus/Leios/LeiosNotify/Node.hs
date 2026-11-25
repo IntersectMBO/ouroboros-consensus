@@ -10,7 +10,7 @@ module Test.Consensus.Leios.LeiosNotify.Node (tests) where
 
 import Cardano.Crypto.DSIGN.Class (signDSIGN)
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
-import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId (..), LeiosSigningKey, leiosSignContext)
+import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId (..), LeiosSigningKey)
 import Cardano.Network.Diffusion.Configuration (defaultNodeTxSubmissionConfig)
 import Cardano.Network.NodeToNode
   ( MiniProtocolParameters

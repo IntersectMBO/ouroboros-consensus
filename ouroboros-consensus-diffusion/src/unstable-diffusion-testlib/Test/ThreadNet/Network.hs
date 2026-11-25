@@ -1065,7 +1065,8 @@ runThreadNetwork
           (kaRng, rng') = splitGen rng
           (gsmRng, rng'') = splitGen rng'
           (psRng, rng''') = splitGen rng''
-          (lfRng, chainSyncRng) = splitGen rng'''
+          (lfRng, rng'''') = splitGen rng'''
+          (ttRng, chainSyncRng) = splitGen rng''''
       publicPeerSelectionStateVar <- makePublicPeerSelectionStateVar
       -- Only recorded: the ChainDB is not given it, so it always delays
       -- snapshots, as by default.
@@ -1099,6 +1100,7 @@ runThreadNetwork
               , leiosFetchRng = lfRng
               , leiosTxCacheSalt = (0, 1) -- Deterministic simulation fixture.
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
+              , txTierRng = ttRng
               , miniProtocolParameters =
                   mkDefaultMiniProtocolParameters txLogicVersion defaultNodeTxSubmissionConfig
               , blockFetchConfiguration =
