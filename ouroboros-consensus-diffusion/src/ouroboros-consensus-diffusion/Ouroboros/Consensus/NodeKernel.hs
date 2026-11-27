@@ -841,7 +841,7 @@ forkBlockForging IS{..} systemTime forgeViewLeadTime onForgedEb voteState voting
     (key, bf) <- allocate registry (const blockForgingMLabel) finalize
     varView <- uncheckedNewTVarM noForgeViews
     ( withWatcher labelView (preparing bf varView) $
-        forging bf varView
+        withWatcher label (forging bf varView) (forever $ threadDelay 86400)
       )
       `finally` release key
  where
@@ -871,7 +871,7 @@ forkBlockForging IS{..} systemTime forgeViewLeadTime onForgedEb voteState voting
   label = "NodeKernel.blockForging"
 
   labelView :: String
-labelView = "NodeKernel.forgeView"
+  labelView = "NodeKernel.forgeView"
 
   blockForgingMLabel = do
     bf <- blockForgingM
