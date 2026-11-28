@@ -15,9 +15,10 @@ module Ouroboros.Consensus.Block.SupportsLeios
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
-import Cardano.Ledger.Binary (DecoderError, Version)
+import Cardano.Ledger.Binary (DecoderError)
 import Data.Typeable (Typeable, cast)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
+import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
 import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
 import Ouroboros.Consensus.Leios.Types
@@ -101,12 +102,12 @@ instance Show InvalidEndorserBlock where
 -- under the given major protocol version.
 --
 -- A transaction the cache does not hold is validated in full.
-type LookupTxCache m = Version -> [TxHash] -> m [Bool]
+type LookupTxCache m = VersionWord16 -> [TxHash] -> m [Bool]
 
 -- | Record in the node's tx cache that the transaction at this offset of the
 -- endorser block was validated in full under a major protocol version, as soon
 -- as it was, so that the work outlives a validation cut short.
-type RecordTxCache m = Version -> TxOffset -> TxHash -> m ()
+type RecordTxCache m = VersionWord16 -> TxOffset -> TxHash -> m ()
 
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
