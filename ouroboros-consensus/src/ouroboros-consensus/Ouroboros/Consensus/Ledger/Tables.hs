@@ -157,6 +157,9 @@ module Ouroboros.Consensus.Ledger.Tables
     -- * Utilities
   , module Ouroboros.Consensus.Ledger.Tables.Combinators
 
+    -- * Reading ledger tables
+  , ReadLedgerTables
+
     -- * Basic LedgerState classes
 
     -- ** Extracting and injecting ledger tables
@@ -198,6 +201,12 @@ import Ouroboros.Consensus.Ledger.Tables.Basics
 import Ouroboros.Consensus.Ledger.Tables.Combinators
 import Ouroboros.Consensus.Ledger.Tables.MapKind
 import Ouroboros.Consensus.Util.RedundantConstraints
+
+-- | Read the values of the given keys from the ledger tables of a state.
+--
+-- Reading lives in @m@ because the tables may be on disk. It yields the
+-- values of those keys that exist in the tables.
+type ReadLedgerTables m blk = LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)
 
 {-------------------------------------------------------------------------------
   Basic LedgerState classes
