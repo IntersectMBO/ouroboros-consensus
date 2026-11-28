@@ -32,7 +32,6 @@ module Test.Consensus.HardFork.Combinator.A
   , CodecConfig (..)
   , ConsensusConfig (..)
   , GenTx (..)
-  , GenTxInBlock (..)
   , Header (..)
   , LedgerState (..)
   , LedgerTables (..)
@@ -132,6 +131,7 @@ import Ouroboros.Network.Block
   )
 import Ouroboros.Network.Magic
 import Test.Cardano.Slotting.Numeric ()
+import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
 import Test.Util.Time (dawnOfTime)
 
 {-------------------------------------------------------------------------------
@@ -654,11 +654,11 @@ instance SingleEraBlock BlockA where
         (History.countSlots s (boundSlot eraStart) `div` unEpochSize eraEpochSize)
         (boundEpoch eraStart)
 
-newtype instance GenTxInBlock BlockA = TxInBlockA (GenTx BlockA)
+newtype instance GenBlockTx BlockA = BlockTxA (GenTx BlockA)
 
-instance HasTxs BlockA where
-  extractTxs = fmap TxInBlockA . blkA_body
-  txInBlockToMempoolTx (TxInBlockA tx) = tx
+instance HasBlockTxs BlockA where
+  extractTxs = fmap BlockTxA . blkA_body
+  blockTxToMempoolTx (BlockTxA tx) = tx
 
 {-------------------------------------------------------------------------------
   Condense

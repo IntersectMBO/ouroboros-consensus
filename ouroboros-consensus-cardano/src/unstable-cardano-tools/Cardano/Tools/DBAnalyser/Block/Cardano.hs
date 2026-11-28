@@ -90,6 +90,8 @@ import Ouroboros.Consensus.Shelley.Ledger.Block
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 import System.FS.API (SomeHasFS)
 import System.FilePath (isAbsolute)
+import Test.Consensus.Byron.BlockTxs ()
+import Test.Consensus.Shelley.BlockTxs ()
 import TextBuilder (TextBuilder)
 import qualified TextBuilder as Builder
 

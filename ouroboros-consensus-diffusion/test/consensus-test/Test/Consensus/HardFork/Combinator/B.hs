@@ -26,7 +26,6 @@ module Test.Consensus.HardFork.Combinator.B
   , CodecConfig (..)
   , ConsensusConfig (..)
   , GenTx (..)
-  , GenTxInBlock (..)
   , Header (..)
   , LedgerState (..)
   , LedgerTables (..)
@@ -112,6 +111,7 @@ import Ouroboros.Network.Block
   )
 import Ouroboros.Network.Magic
 import Test.Cardano.Slotting.Numeric ()
+import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
 import Test.Util.Time (dawnOfTime)
 
 {-------------------------------------------------------------------------------
@@ -505,11 +505,11 @@ instance SingleEraBlock BlockB where
   singleEraInfo _ = SingleEraInfo "B"
   singleEraTransition = \_ _ _ _ -> Nothing
 
-data instance GenTxInBlock BlockB
+data instance GenBlockTx BlockB
 
-instance HasTxs BlockB where
+instance HasBlockTxs BlockB where
   extractTxs = const []
-  txInBlockToMempoolTx = \case {}
+  blockTxToMempoolTx = \case {}
 
 {-------------------------------------------------------------------------------
   Condense

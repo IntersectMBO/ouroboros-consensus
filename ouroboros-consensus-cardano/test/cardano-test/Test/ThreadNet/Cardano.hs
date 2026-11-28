@@ -53,7 +53,6 @@ import Ouroboros.Consensus.HardFork.Combinator.Serialisation.Common
   )
 import Ouroboros.Consensus.HardFork.Combinator.State (Current (..))
 import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (..))
-import Ouroboros.Consensus.Ledger.SupportsMempool (extractTxs)
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.NodeId
@@ -67,10 +66,12 @@ import Ouroboros.Consensus.Shelley.Node
 import System.FS.API (SomeHasFS (..))
 import qualified System.FS.Sim.MockFS as MockFS
 import qualified System.FS.Sim.STM as Sim
+import Test.Consensus.Byron.BlockTxs ()
 import Test.Consensus.Cardano.ProtocolInfo
   ( hardForkOnDefaultProtocolVersions
   , mkTestProtocolInfo
   )
+import Test.Consensus.Shelley.BlockTxs ()
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.QuickCheck
@@ -88,6 +89,7 @@ import Test.ThreadNet.Util.NodeJoinPlan (trivialNodeJoinPlan)
 import Test.ThreadNet.Util.NodeRestarts (noRestarts)
 import Test.ThreadNet.Util.NodeToNodeVersion (genVersionFiltered)
 import Test.ThreadNet.Util.Seed (runGen)
+import Test.Util.BlockTxs (extractTxs)
 import qualified Test.Util.BoolProps as BoolProps
 import Test.Util.HardFork.Future
 import Test.Util.Orphans.Arbitrary ()
