@@ -34,7 +34,8 @@ import Ouroboros.Consensus.Leios.TxCache.Optimized
   , newHashTableLeiosTxCacheSlowForBenchmark
   )
 import Ouroboros.Consensus.Leios.Types
-  ( EndorserBlockHash
+  ( EndorserBlock
+  , EndorserBlockHash
   , LeiosPoint (..)
   , TxHash
   , maxTxsPerEndorserBlock
@@ -61,7 +62,7 @@ numSlotEvicted = 16
 txSize :: Num a => a
 txSize = 300
 
-type BenchCache = LeiosTxCache IO () VersionWord16 PackedEndorserBlock
+type BenchCache = LeiosTxCache IO () VersionWord16
 
 main :: IO ()
 main = do
@@ -94,7 +95,7 @@ runBench :: BenchCache -> Int -> IO ()
 runBench cache runs = do
   ebData <- forM [0 .. numEbs + numChurnEbs - 1] $ \e -> do
     let !txhs = force $ V.generate txsPerEb (\i -> txhOf (e * txsPerEb + i))
-        !body = packEndorserBlock (mkEndorserBlock [(txh, txSize) | txh <- V.toList txhs])
+        !body = mkEndorserBlock [(txh, txSize) | txh <- V.toList txhs]
         !point = MkLeiosPoint (SlotNo (fromIntegral e)) (ebhOf e)
     pure (point, txhs, body)
   _ <- evaluate (length ebData)
@@ -199,7 +200,7 @@ timedNs act = do
 -- | Take in the body at this point and land its closure, as a fetch does,
 -- timing each of the two.
 takeIn ::
-  BenchCache -> (LeiosPoint, V.Vector TxHash, PackedEndorserBlock) -> IO (Word64, Word64)
+  BenchCache -> (LeiosPoint, V.Vector TxHash, EndorserBlock) -> IO (Word64, Word64)
 takeIn cache (point, txhs, body) = do
   ((summary, _), insertNs) <- timedNs $ insertBody cache point body
   unless (maybe False (const True) summary) $ error "body was not retained"

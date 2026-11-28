@@ -1,4 +1,3 @@
-{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE RankNTypes #-}
 
@@ -8,12 +7,6 @@
 module Ouroboros.Consensus.Leios.TxCache.API
   ( -- * Handle
     LeiosTxCache (..)
-
-    -- * Body payloads
-  , ReferencesTxsByHash (..)
-  , PackedEndorserBlock
-  , packEndorserBlock
-  , packedTxHashes
 
     -- * Tx states
   , TxState (..)
@@ -32,19 +25,9 @@ module Ouroboros.Consensus.Leios.TxCache.API
   , bucketTxArrival
   ) where
 
-import Cardano.Crypto.Hash (Hash (UnsafeHash), hashToBytesShort)
 import Cardano.Slotting.Slot (SlotNo)
-import Control.Monad.ST (runST)
-import qualified Data.ByteString.Short as SBS
-import Data.ByteString.Short.Internal (ShortByteString (SBS))
 import Data.Map.Strict (Map)
 import Data.Maybe.Strict (StrictMaybe)
-import Data.Primitive.ByteArray
-  ( ByteArray (..)
-  , copyByteArray
-  , newByteArray
-  , unsafeFreezeByteArray
-  )
 import Data.Set (Set)
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
@@ -53,7 +36,6 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   , TxLocation
   , TxOffset
-  , endorserBlockReferences
   , maxTxsPerEndorserBlock
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
@@ -104,9 +86,6 @@ defaultLeiosTxCacheShift = 22
 -- each other: each holds the handle's lock while it runs, including any
 -- continuation it is given.
 --
--- Body traversals and caller-supplied fold functions must be total: they must
--- terminate and must not throw. The mutable handle changes entries in place,
--- so a synchronous exception cannot roll back the changes made before it.
 -- Keep lookup actions inside 'withLookupTx'; its rank-n continuation prevents
 -- ordinary reentrant calls or running an escaped lookup in the caller's monad.
 --
@@ -115,7 +94,7 @@ defaultLeiosTxCacheShift = 22
 -- ('insertBody'). It evicts points oldest first, so it tracks only
 -- each tx's youngest such point, its youngest reference, and forgets the tx
 -- when it evicts that point. Evicting a point also forgets the locations at it.
-data LeiosTxCache m a v b = LeiosTxCache
+data LeiosTxCache m a v = LeiosTxCache
   { evictOlderThan :: SlotNo -> m (Set LeiosPoint)
   -- ^ Evict every retained point whose slot is strictly older than the given
   -- boundary; returns the points it evicted. The tip-driven eviction entrypoint
@@ -128,7 +107,7 @@ data LeiosTxCache m a v b = LeiosTxCache
   -- location would only cost a fetch; see "Ouroboros.Consensus.Leios.TxCache".
   , insertBody ::
       LeiosPoint ->
-      b ->
+      EndorserBlock ->
       m (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation)
   -- ^ Take in the body of the EB at this point: retain the point with its body,
   -- make it the youngest reference of each tx the body references that the
@@ -172,45 +151,6 @@ data LeiosTxCache m a v b = LeiosTxCache
   -- call any operation of this handle, this one included: this runs it while
   -- holding the lock, so any such call would deadlock.
   }
-
--- | A body @b@ from which the referenced txs can be enumerated, in body order.
---
--- Visiting in body order lets a consumer recover each tx's offset from its
--- position in the fold.
-class ReferencesTxsByHash b where
-  foldTxReferences :: (r -> TxHash -> r) -> r -> b -> r
-
--- | The node's body payload: each referenced tx's hash, in body order, in one
--- byte string at 32 bytes per tx, about as much as the body's own encoding
--- takes. The cache retains up to 'maxLeiosPointCount' (128) of them, of up to
--- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize' (600 kB) each, so
--- about 70 MB at worst; a decoded 'EndorserBlock' would cost several times
--- more.
-newtype PackedEndorserBlock = MkPackedEndorserBlock SBS.ShortByteString
-
-packEndorserBlock :: EndorserBlock -> PackedEndorserBlock
-packEndorserBlock eb =
-  MkPackedEndorserBlock (mconcat (map (hashToBytesShort . fst) (endorserBlockReferences eb)))
-
--- | The referenced txs' hashes, concatenated in body order.
-packedTxHashes :: PackedEndorserBlock -> SBS.ShortByteString
-packedTxHashes (MkPackedEndorserBlock hashes) = hashes
-
-instance ReferencesTxsByHash PackedEndorserBlock where
-  foldTxReferences f z (MkPackedEndorserBlock hashes) = go z 0
-   where
-    n = SBS.length hashes `div` 32
-    go !acc i
-      | i >= n = acc
-      | otherwise = go (f acc (hashAt i)) (i + 1)
-    -- Copies just the 32 bytes: 'SBS.drop' would copy the rest of the body
-    -- for every tx.
-    hashAt i = UnsafeHash $ case hashes of
-      SBS ba -> runST $ do
-        mba <- newByteArray 32
-        copyByteArray mba 0 (ByteArray ba) (32 * i) 32
-        ByteArray hash <- unsafeFreezeByteArray mba
-        pure (SBS hash)
 
 -- | Whether a tx the cache holds was applied, and what it records of the tx.
 data TxState a v

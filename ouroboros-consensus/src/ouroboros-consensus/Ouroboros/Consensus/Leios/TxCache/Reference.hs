@@ -24,10 +24,6 @@
 --
 --   * @v@ is what we record for a tx that has been applied. Kept polymorphic so
 --     the index is not coupled to any ledger type.
---
---   * @b@ is the body taken in at a point. It must at least carry the body's
---     'TxHash'es, via 'ReferencesTxsByHash', so eviction can find its txs
---     without touching storage.
 module Ouroboros.Consensus.Leios.TxCache.Reference
   ( -- * Index
     LeiosTxCacheIndex (..)
@@ -50,24 +46,25 @@ import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMay
 import Data.Set (Set)
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LeiosTxCacheInsertBodySummary (..)
-  , ReferencesTxsByHash (..)
   , TxArrivalPrior (..)
   , TxState (..)
   , maxLeiosPointCount
   )
 import Ouroboros.Consensus.Leios.Types
-  ( LeiosPoint (..)
+  ( EndorserBlock
+  , LeiosPoint (..)
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , endorserBlockReferences
   )
 
 -- | The index.
-data LeiosTxCacheIndex a v b = MkLeiosTxCacheIndex
+data LeiosTxCacheIndex a v = MkLeiosTxCacheIndex
   { prunedSlot :: !SlotNo
   -- ^ The greatest slot 'evictOlderThan' has pruned to (monotonically
   -- non-decreasing; 'SlotNo' @0@ until the first prune)
-  , pointState :: !(Map LeiosPoint b)
+  , pointState :: !(Map LeiosPoint [TxHash])
   -- ^ The retained points, each with the body taken in at it. Two points of
   -- one EB are two entries, each with its own copy of the body.
   --
@@ -90,7 +87,7 @@ data TrackedTx a v = MkTrackedTx
   -- that point's body.
   }
 
-emptyLeiosTxCacheIndex :: LeiosTxCacheIndex a v b
+emptyLeiosTxCacheIndex :: LeiosTxCacheIndex a v
 emptyLeiosTxCacheIndex =
   MkLeiosTxCacheIndex
     { prunedSlot = SlotNo 0
@@ -107,10 +104,9 @@ emptyLeiosTxCacheIndex =
 -- points. Advances 'prunedSlot' to the boundary (monotonically), after which
 -- 'insertBody' retains no point that old.
 evictOlderThan ::
-  ReferencesTxsByHash b =>
   SlotNo ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, Set LeiosPoint)
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, Set LeiosPoint)
 evictOlderThan boundary idx =
   ( idx{prunedSlot = pruned, pointState = kept, txState = txState'}
   , Map.keysSet old
@@ -122,9 +118,8 @@ evictOlderThan boundary idx =
 
 -- | Evict the oldest retained point if 'maxLeiosPointCount' are retained.
 evictOldestIfFull ::
-  ReferencesTxsByHash b =>
-  LeiosTxCacheIndex a v b ->
-  LeiosTxCacheIndex a v b
+  LeiosTxCacheIndex a v ->
+  LeiosTxCacheIndex a v
 evictOldestIfFull idx = case Map.minViewWithKey (pointState idx) of
   Just ((oldest, body), rest)
     | Map.size (pointState idx) >= maxLeiosPointCount ->
@@ -132,19 +127,18 @@ evictOldestIfFull idx = case Map.minViewWithKey (pointState idx) of
   _ -> idx
 
 -- | The hashes of the txs this body references, in body order.
-txReferences :: ReferencesTxsByHash b => b -> [TxHash]
-txReferences = reverse . foldTxReferences (flip (:)) []
+txReferences :: EndorserBlock -> [TxHash]
+txReferences = map fst . endorserBlockReferences
 
 -- | Forget what the index holds because of the oldest retained point, which is
 -- being evicted: each tx of its body whose youngest reference it is, and each
 -- location at it.
 releasePoint ::
-  ReferencesTxsByHash b =>
   LeiosPoint ->
-  b ->
+  [TxHash] ->
   Map TxHash (TrackedTx a v) ->
   Map TxHash (TrackedTx a v)
-releasePoint point body ts0 = foldl' step ts0 (txReferences body)
+releasePoint point body ts0 = foldl' step ts0 body
  where
   step !ts txh = case Map.lookup txh ts of
     Nothing -> ts
@@ -166,15 +160,14 @@ releasePoint point body ts0 = foldl' step ts0 (txReferences body)
 -- Either way, also return the locations of its txs, by offset, as they are
 -- after any eviction and before the insertion.
 insertBody ::
-  ReferencesTxsByHash b =>
   -- | The capacity to report as 'ibsCacheCapacity'; the pure index has no
   -- allocation of its own, so callers pass the production table's.
   Int ->
   LeiosPoint ->
-  b ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
-insertBody capacity point body idx
+  EndorserBlock ->
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
+insertBody capacity point eb idx
   | pointSlotNo point < prunedSlot idx = ignore
   | Map.member point (pointState idx) = ignore
   | Map.size (pointState idx) >= maxLeiosPointCount
@@ -183,21 +176,21 @@ insertBody capacity point body idx
   | otherwise =
       ( idx1
           { pointState = Map.insert point body (pointState idx1)
-          , txState = foldl' (\ts txh -> Map.adjust younger txh ts) (txState idx1) (txReferences body)
+          , txState = foldl' (\ts txh -> Map.adjust younger txh ts) (txState idx1) body
           }
       , (Just (summarise capacity body idx1), locateTxs body idx1)
       )
  where
+  body = txReferences eb
   ignore = (idx, (Nothing, locateTxs body idx))
   idx1 = evictOldestIfFull idx
   younger tt = tt{ttYoungestReference = max point (ttYoungestReference tt)}
 
 -- | Summarise what the index holds of this body's txs.
 summarise ::
-  ReferencesTxsByHash b =>
   Int ->
-  b ->
-  LeiosTxCacheIndex a v b ->
+  [TxHash] ->
+  LeiosTxCacheIndex a v ->
   LeiosTxCacheInsertBodySummary
 summarise capacity body idx =
   MkLeiosTxCacheInsertBodySummary
@@ -208,7 +201,7 @@ summarise capacity body idx =
     , ibsCacheCapacity = capacity
     }
  where
-  (n, acquired, validated) = foldl' count (0, 0, 0) (txReferences body)
+  (n, acquired, validated) = foldl' count (0, 0, 0) body
   count (!nn, !aa, !vv) txh = case ttState <$> Map.lookup txh (txState idx) of
     Nothing -> (nn + 1, aa, vv)
     Just TxInserted{} -> (nn + 1, aa + 1, vv)
@@ -229,8 +222,8 @@ insertLandedTx ::
   TxOffset ->
   TxHash ->
   TxState a v ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, TxArrivalPrior)
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, TxArrivalPrior)
 insertLandedTx point off txh st idx
   | Map.notMember point (pointState idx) = (idx, TxEvicted)
   | otherwise = (idx{txState = txState'}, prior)
@@ -255,22 +248,21 @@ insertLandedTx point off txh st idx
   merge new@TxInserted{} TxInserted{} = new
 
 -- | The state of this tx, if the index holds it.
-lookupTx :: TxHash -> LeiosTxCacheIndex a v b -> StrictMaybe (TxState a v)
+lookupTx :: TxHash -> LeiosTxCacheIndex a v -> StrictMaybe (TxState a v)
 lookupTx txh idx = maybeToStrictMaybe (ttState <$> Map.lookup txh (txState idx))
 
 -- | Where this tx landed, if it landed at a retained point.
-lookupTxLocation :: TxHash -> LeiosTxCacheIndex a v b -> Maybe TxLocation
+lookupTxLocation :: TxHash -> LeiosTxCacheIndex a v -> Maybe TxLocation
 lookupTxLocation txh idx = strictMaybeToMaybe . ttLocation =<< Map.lookup txh (txState idx)
 
 -- | Where each tx this body references landed, by offset, if the index knows.
 locateTxs ::
-  ReferencesTxsByHash b =>
-  b ->
-  LeiosTxCacheIndex a v b ->
+  [TxHash] ->
+  LeiosTxCacheIndex a v ->
   Map TxOffset TxLocation
 locateTxs b idx =
   Map.fromList
     [ (off, loc)
-    | (off, txh) <- zip [0 ..] (txReferences b)
+    | (off, txh) <- zip [0 ..] b
     , Just loc <- [lookupTxLocation txh idx]
     ]
