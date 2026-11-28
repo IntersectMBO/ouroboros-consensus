@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE RankNTypes #-}
 
@@ -7,13 +8,12 @@
 module Ouroboros.Consensus.Leios.TxCache.API
   ( -- * Handle
     LeiosTxCache (..)
-  , evictOlderThan
-  , insertBody
 
     -- * Body payloads
   , ReferencesTxsByHash (..)
   , PackedEndorserBlock
   , packEndorserBlock
+  , packedTxHashes
 
     -- * Tx states
   , TxState (..)
@@ -37,6 +37,7 @@ import Cardano.Slotting.Slot (SlotNo)
 import Control.Monad.ST (runST)
 import qualified Data.ByteString.Short as SBS
 import Data.ByteString.Short.Internal (ShortByteString (SBS))
+import Data.Map.Strict (Map)
 import Data.Maybe.Strict (StrictMaybe)
 import Data.Primitive.ByteArray
   ( ByteArray (..)
@@ -45,7 +46,6 @@ import Data.Primitive.ByteArray
   , unsafeFreezeByteArray
   )
 import Data.Set (Set)
-import qualified Data.Vector.Unboxed as VU
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
   , EndorserBlock
@@ -112,57 +112,37 @@ defaultLeiosTxCacheShift = 22
 --
 -- The cache holds a tx for as long as it retains a point that the tx landed at
 -- ('insertLandedTxs'), or whose body it took in while holding the tx
--- ('insertBodyAndFoldl''). It evicts points oldest first, so it tracks only
+-- ('insertBody'). It evicts points oldest first, so it tracks only
 -- each tx's youngest such point, its youngest reference, and forgets the tx
 -- when it evicts that point. Evicting a point also forgets the locations at it.
 data LeiosTxCache m a v b = LeiosTxCache
-  { evictOlderThanFoldl' ::
-      forall w.
-      SlotNo ->
-      w ->
-      (w -> TxHash -> w) ->
-      m (Set LeiosPoint, w)
+  { evictOlderThan :: SlotNo -> m (Set LeiosPoint)
   -- ^ Evict every retained point whose slot is strictly older than the given
   -- boundary; returns the points it evicted. The tip-driven eviction entrypoint
   -- (see "Ouroboros.Consensus.Leios.TxCache"), complementing the count-driven
-  -- eviction that 'insertBodyAndFoldl'' performs. Also records the boundary,
-  -- after which 'insertBodyAndFoldl'' retains no point that old.
+  -- eviction that 'insertBody' performs. Also records the boundary, after which
+  -- 'insertBody' retains no point that old.
   --
   -- Pruning this cache before the LeiosDb is pruned to the same slot keeps its
   -- tx locations from naming rows the LeiosDb has deleted, though such a
   -- location would only cost a fetch; see "Ouroboros.Consensus.Leios.TxCache".
-  --
-  -- Also fold a caller-supplied accumulator over the txs it forgets. It walks
-  -- the evicted points oldest first (least slot, then least EB hash), each body
-  -- from its first tx to its last, and visits each forgotten tx once: at its
-  -- first offset in the body of its youngest reference. It is a strict left
-  -- fold: it evaluates each accumulator, the final one included, to WHNF before
-  -- it returns.
-  , insertBodyAndFoldl' ::
-      forall w.
+  , insertBody ::
       LeiosPoint ->
       b ->
-      w ->
-      (w -> TxOffset -> TxHash -> BytesSize -> Maybe TxLocation -> w) ->
-      m (Maybe LeiosTxCacheInsertBodySummary, w)
+      m (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation)
   -- ^ Take in the body of the EB at this point: retain the point with its body,
   -- make it the youngest reference of each tx the body references that the
   -- cache holds, if it is younger, and summarise that. A point of an EB the
   -- cache already holds at another point is taken in like any other. Nothing
   -- changes, and there is no summary, when the point is already retained, when
-  -- it is strictly older than the latest 'evictOlderThanFoldl'' boundary, or
-  -- when 'maxLeiosPointCount' points are retained and it is older than all of
-  -- them. Otherwise, when 'maxLeiosPointCount' points are retained, it first
-  -- evicts the oldest (least slot, then least EB hash).
+  -- it is strictly older than the latest 'evictOlderThan' boundary, or when
+  -- 'maxLeiosPointCount' points are retained and it is older than all of them.
+  -- Otherwise, when 'maxLeiosPointCount' points are retained, it first evicts
+  -- the oldest (least slot, then least EB hash).
   --
-  -- Either way, fold a caller-supplied accumulator over /every/ referenced tx:
-  -- starting from the nil @w@ and extending it with the snoc @w -> offset ->
-  -- 'TxHash' -> 'BytesSize' -> 'Maybe' 'TxLocation' -> w@, where @offset@ is the
-  -- tx's position in the body and the location is 'Just' iff the tx landed at
-  -- some retained point ('insertLandedTxs'), i.e. it can serve a cross-EB
-  -- fill. The fold lets the caller build what it needs without a list of every
-  -- referenced tx in between. It is a strict left fold: it evaluates each
-  -- accumulator, the final one included, to WHNF before it returns.
+  -- Either way, also return, by offset in the body, where each referenced tx
+  -- landed at some retained point ('insertLandedTxs'), i.e. those that can
+  -- serve a cross-EB fill.
   , insertLandedTxs :: LeiosPoint -> [LandedTx a v] -> m FetchArrivalBytes
   -- ^ Record that the given point now holds these txs, each the one its body
   -- lists at the tx's offset, with its state. Call this once the write lands.
@@ -193,51 +173,36 @@ data LeiosTxCache m a v b = LeiosTxCache
   -- holding the lock, so any such call would deadlock.
   }
 
--- | 'evictOlderThanFoldl'', for a caller that needs nothing back.
-evictOlderThan :: Functor m => LeiosTxCache m a v b -> SlotNo -> m ()
-evictOlderThan cache boundary =
-  () <$ evictOlderThanFoldl' cache boundary () (\() _txh -> ())
-
--- | 'insertBodyAndFoldl'', for a caller that needs only the summary.
-insertBody ::
-  Functor m =>
-  LeiosTxCache m a v b ->
-  LeiosPoint ->
-  b ->
-  m (Maybe LeiosTxCacheInsertBodySummary)
-insertBody cache point b =
-  fst <$> insertBodyAndFoldl' cache point b () (\() _off _txh _sz _loc -> ())
-
--- | A body @b@ from which the referenced txs can be enumerated, each paired with
--- its on-the-wire size, in body order.
+-- | A body @b@ from which the referenced txs can be enumerated, in body order.
 --
 -- Visiting in body order lets a consumer recover each tx's offset from its
 -- position in the fold.
 class ReferencesTxsByHash b where
-  foldTxReferences :: (r -> TxHash -> BytesSize -> r) -> r -> b -> r
+  foldTxReferences :: (r -> TxHash -> r) -> r -> b -> r
 
--- | The node's body payload: each referenced tx's hash and size, in body order,
--- the hashes in one byte string and the sizes in an unboxed vector, at 36 bytes
--- per tx, about as much as the body's own encoding takes. The cache retains up
--- to 'maxLeiosPointCount' (128) of them, of up to
+-- | The node's body payload: each referenced tx's hash, in body order, in one
+-- byte string at 32 bytes per tx, about as much as the body's own encoding
+-- takes. The cache retains up to 'maxLeiosPointCount' (128) of them, of up to
 -- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize' (600 kB) each, so
--- about 77 MB at worst; a decoded 'EndorserBlock' would cost several times
+-- about 70 MB at worst; a decoded 'EndorserBlock' would cost several times
 -- more.
-data PackedEndorserBlock
-  = MkPackedEndorserBlock !SBS.ShortByteString !(VU.Vector BytesSize)
+newtype PackedEndorserBlock = MkPackedEndorserBlock SBS.ShortByteString
 
 packEndorserBlock :: EndorserBlock -> PackedEndorserBlock
 packEndorserBlock eb =
-  MkPackedEndorserBlock
-    (mconcat (map (hashToBytesShort . fst) refs))
-    (VU.fromList (map snd refs))
- where
-  refs = endorserBlockReferences eb
+  MkPackedEndorserBlock (mconcat (map (hashToBytesShort . fst) (endorserBlockReferences eb)))
+
+-- | The referenced txs' hashes, concatenated in body order.
+packedTxHashes :: PackedEndorserBlock -> SBS.ShortByteString
+packedTxHashes (MkPackedEndorserBlock hashes) = hashes
 
 instance ReferencesTxsByHash PackedEndorserBlock where
-  foldTxReferences f z (MkPackedEndorserBlock hashes sizes) =
-    VU.ifoldl' (\acc i sz -> f acc (hashAt i) sz) z sizes
+  foldTxReferences f z (MkPackedEndorserBlock hashes) = go z 0
    where
+    n = SBS.length hashes `div` 32
+    go !acc i
+      | i >= n = acc
+      | otherwise = go (f acc (hashAt i)) (i + 1)
     -- Copies just the 32 bytes: 'SBS.drop' would copy the rest of the body
     -- for every tx.
     hashAt i = UnsafeHash $ case hashes of
