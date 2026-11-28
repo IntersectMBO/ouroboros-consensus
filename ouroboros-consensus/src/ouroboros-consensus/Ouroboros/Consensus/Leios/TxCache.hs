@@ -26,7 +26,7 @@
 -- slot, the LeiosDb's garbage collection deletes the point's txs, and a later
 -- write of txs to that point stores none of them, though it settles as usual.
 -- The cache evicts that point when LeiosFetch prunes to the immutable tip
--- ('evictOlderThanFoldl''), which can come after either.
+-- ('evictOlderThan'), which can come after either.
 --
 -- Offering a recorded location to the LeiosDb as a fill is safe anyway: the
 -- LeiosDb copies a fill only if its bytes hash to the tx the body lists at that
@@ -40,6 +40,7 @@ module Ouroboros.Consensus.Leios.TxCache
   ) where
 
 import qualified Data.Foldable as Foldable
+import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SNothing))
 import qualified Data.Set as Set
 import Ouroboros.Consensus.Leios.TxCache.API
@@ -62,22 +63,21 @@ newPureLeiosTxCache nshift = do
   var <- MVar.uncheckedNewMVar Pure.emptyLeiosTxCacheIndex
   pure
     LeiosTxCache
-      { evictOlderThanFoldl' = \boundary nil snoc ->
+      { evictOlderThan = \boundary ->
           MVar.modifyMVar var $ \idx -> do
-            let (idx', evPoints, w) = Pure.evictOlderThanFoldl' boundary nil snoc idx
-            -- Computed now, under the lock, as for 'insertBodyAndFoldl''.
+            let (idx', evPoints) = Pure.evictOlderThan boundary idx
+            -- Computed now, under the lock, as for 'insertBody'.
             _ <- evaluate evPoints
-            _ <- evaluate w
-            pure (idx', (evPoints, w))
-      , insertBodyAndFoldl' = \point b nil snoc ->
+            pure (idx', evPoints)
+      , insertBody = \point b ->
           MVar.modifyMVar var $ \idx -> do
-            let (idx', (summary, w)) = Pure.insertBodyAndFoldl' (2 ^ nshift) point b nil snoc idx
+            let (idx', (summary, located)) = Pure.insertBody (2 ^ nshift) point b idx
             -- Computed now, under the lock, rather than when the caller first
             -- reads them, which would retain this snapshot of the index until
             -- then.
             mapM_ evaluate summary
-            _ <- evaluate w
-            pure (idx', (summary, w))
+            _ <- evaluate located
+            pure (idx', (summary, located))
       , insertLandedTxs = \point landed ->
           MVar.modifyMVar var $ \idx -> do
             let step (!idx', !fab) (MkLandedTx off txh sz st) =
@@ -93,15 +93,15 @@ newPureLeiosTxCache nshift = do
       }
 
 -- | A handle whose every operation is inert: bodies are never retained,
--- summarised nor their txs folded over, landed txs are counted evicted, and
+-- summarised nor their txs located, landed txs are counted evicted, and
 -- lookups always miss. For
 -- contexts that don't maintain the cache, such as tools that replay or forge
 -- blocks.
 nullLeiosTxCache :: Monad m => LeiosTxCache m a v b
 nullLeiosTxCache =
   LeiosTxCache
-    { evictOlderThanFoldl' = \_boundary nil _snoc -> pure (Set.empty, nil)
-    , insertBodyAndFoldl' = \_point _b nil _snoc -> pure (Nothing, nil)
+    { evictOlderThan = \_boundary -> pure Set.empty
+    , insertBody = \_point _b -> pure (Nothing, Map.empty)
     , insertLandedTxs = \_point landed ->
         pure (foldMap (bucketTxArrival TxEvicted . ltSize) landed)
     , withLookupTx = \k -> k (\_txh -> pure SNothing)

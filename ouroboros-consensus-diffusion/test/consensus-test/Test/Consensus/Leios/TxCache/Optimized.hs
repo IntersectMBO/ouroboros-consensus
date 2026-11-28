@@ -22,6 +22,8 @@ import Control.Monad (forM_, void)
 import Data.Bits (shiftR)
 import qualified Data.ByteString.Short as SBS
 import qualified Data.List as List
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), isSJust)
 import Data.Proxy (Proxy (..))
 import Data.Set (Set)
@@ -33,13 +35,13 @@ import Ouroboros.Consensus.Leios.TxCache
   , LeiosTxCacheInsertBodySummary
   , ReferencesTxsByHash (..)
   , TxState (..)
-  , evictOlderThan
-  , insertBody
   , newPureLeiosTxCache
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized
   ( ExnLeiosTxCacheConfig (..)
+  , HashTableBody (..)
   , newHashTableLeiosTxCache
+  , txHashKey
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized.MutableHashTable (ExnMutableHashTable (..))
 import Ouroboros.Consensus.Leios.Types
@@ -122,10 +124,21 @@ newtype TestBody = TestBody [TxHash]
   deriving (Eq, Show)
 
 instance ReferencesTxsByHash TestBody where
-  foldTxReferences f z (TestBody hs) =
-    List.foldl' (\acc txh -> f acc txh dummySize) z hs
-   where
-    dummySize = 0
+  foldTxReferences f z (TestBody hs) = List.foldl' f z hs
+
+instance HashTableBody TestBody where
+  bodyTxCount (TestBody hs) = length hs
+  bodyTxKey (TestBody hs) off = txHashKey (hs !! off)
+
+-- | A body that runs an action when the cache reads the tx at this offset: it
+-- lets a test interrupt a thread halfway through taking a body in.
+data PausingBody = PausingBody TxOffset (IO ()) [TxHash]
+
+instance HashTableBody PausingBody where
+  bodyTxCount (PausingBody _ _ hs) = length hs
+  bodyTxKey (PausingBody at pause hs) off
+    | off == at = unsafePerformIO pause `seq` txHashKey (hs !! off)
+    | otherwise = txHashKey (hs !! off)
 
 txhOf :: Word8 -> TxHash
 txhOf n = UnsafeHash $ SBS.pack (n : replicate 31 0)
@@ -164,22 +177,18 @@ data Op
 
 -- | What an op returns.
 data Observed
-  = ObservedBody !(Maybe LeiosTxCacheInsertBodySummary) ![(TxOffset, Maybe TxLocation)]
+  = ObservedBody !(Maybe LeiosTxCacheInsertBodySummary) !(Map TxOffset TxLocation)
   | ObservedLanded !FetchArrivalBytes
-  | -- | The evicted points, and the forgotten txs in the order they were visited.
-    ObservedEvicted !(Set LeiosPoint) ![TxHash]
+  | -- | The evicted points, and every tx's state after the eviction.
+    ObservedEvicted !(Set LeiosPoint) ![StrictMaybe (TxState () VersionWord16)]
   deriving (Eq, Show)
 
-applyOp :: H -> Op -> IO Observed
-applyOp h = \case
+-- | Apply the op, observing it; after an eviction also the state of each of
+-- these txs, so that each eviction's forgotten txs are compared.
+applyOp :: [Word8] -> H -> Op -> IO Observed
+applyOp allTxs h = \case
   OpBody s e ts ->
-    (\(summary, located) -> ObservedBody summary (reverse located))
-      <$> insertBodyAndFoldl'
-        h
-        (pointAt s e)
-        (TestBody (map txhOf ts))
-        []
-        (\acc off _txh _sz loc -> (off, loc) : acc)
+    uncurry ObservedBody <$> insertBody h (pointAt s e) (TestBody (map txhOf ts))
   OpLand s e landings ->
     ObservedLanded
       <$> insertLandedTxs
@@ -187,8 +196,7 @@ applyOp h = \case
         (pointAt s e)
         [MkLandedTx off (txhOf t) (szOf t) payload | (off, t, payload) <- landings]
   OpEvict boundary ->
-    (\(points, txs) -> ObservedEvicted points (reverse txs))
-      <$> evictOlderThanFoldl' h (SlotNo boundary) [] (flip (:))
+    ObservedEvicted <$> evictOlderThan h (SlotNo boundary) <*> sweepLookup h allTxs
 
 -- | A deterministic per-tx size, so both impls bucket identical bytes into the
 -- 'FetchArrivalBytes' and any classification mismatch shows up as a difference.
@@ -198,21 +206,15 @@ szOf t = 1 + fromIntegral t
 sweepLookup :: H -> [Word8] -> IO [StrictMaybe (TxState () VersionWord16)]
 sweepLookup h txs = withLookupTx h (\look -> mapM (look . txhOf) txs)
 
--- | Observe each tx's location the way production does -- through a
--- body insert's per-tx callback. The probe EB's body, taken in last, reports
+-- | Observe each tx's location the way production does -- through the
+-- locations a body insert returns. The probe EB's body, taken in last, reports
 -- each tx's location as it stood before the insertion; what the insertion then
 -- changes is never observed. Driven identically on both handles so any location
 -- disagreement shows.
 sweepLocate :: H -> [Word8] -> IO [Maybe TxLocation]
 sweepLocate h txs = do
-  (_noSummary, locs) <-
-    insertBodyAndFoldl'
-      h
-      (pointAt 1000 255)
-      (TestBody (map txhOf txs))
-      []
-      (\acc _off _txh _sz mbLoc -> mbLoc : acc)
-  pure (reverse locs)
+  (_noSummary, located) <- insertBody h (pointAt 1000 255) (TestBody (map txhOf txs))
+  pure [Map.lookup off located | off <- [0 .. length txs - 1]]
 
 -- | Ops over a pool of points, more of them than 'maxLeiosPointCount', of 20
 -- EBs, each with its own body: the body taken in at each of those points, and
@@ -247,8 +249,8 @@ equivalent :: Int -> [Word8] -> [Op] -> IO Property
 equivalent nshift allTxs ops = do
   hp <- newPureLeiosTxCache nshift
   hm <- newHashTableLeiosTxCache nshift salt0 salt1
-  resP <- mapM (applyOp hp) ops
-  resM <- mapM (applyOp hm) ops
+  resP <- mapM (applyOp allTxs hp) ops
+  resM <- mapM (applyOp allTxs hm) ops
   sweepP <- sweepLookup hp allTxs
   sweepM <- sweepLookup hm allTxs
   sweepLocP <- sweepLocate hp allTxs
@@ -261,7 +263,7 @@ prop_equiv =
     forAllShrink (genOps (cfgDomain cfg)) (shrinkList (const [])) $
       ioProperty . equivalent (cfgShift cfg) [0 .. fromIntegral (cfgDomain cfg - 1)]
 
--- | 'evictOlderThanFoldl'' equivalence, kept out of 'prop_equiv': its draining of the
+-- | 'evictOlderThan' equivalence, kept out of 'prop_equiv': its draining of the
 -- cache would defeat that property's load-factor targeting, so this one runs at a
 -- fixed, generous table size where occupancy is not the point.
 prop_equivEvict :: Property
@@ -291,9 +293,8 @@ olderArrivalKeepsYoungerLocation =
       void $ insertBody h younger (TestBody [txhOf 0, tx])
       forM_ arrivals $ \(point, off) ->
         void $ insertLandedTxs h point [MkLandedTx off tx 1 (TxInserted ())]
-      (_, locations) <-
-        insertBodyAndFoldl' h (pointAt 3 3) (TestBody [tx]) [] (\acc _ _ _ loc -> loc : acc)
-      locations @?= [Just (MkTxLocation younger 1)]
+      (_, locations) <- insertBody h (pointAt 3 3) (TestBody [tx])
+      Map.lookup 0 locations @?= Just (MkTxLocation younger 1)
 
 -- | The validation flag is independent of whether a tx has a location. Exercise
 -- both flags, clearing a location while retaining its tx, and replacing a
@@ -312,24 +313,23 @@ validationSurvivesLocationChanges =
           withLookupTx h (\look -> look tx) >>= (@?= expected)
         land point off state =
           void $ insertLandedTxs h point [MkLandedTx off tx 1 state]
-        takeBody point =
-          snd <$> insertBodyAndFoldl' h point (TestBody [tx]) [] (\acc _ _ _ loc -> loc : acc)
+        takeBody point = Map.lookup 0 . snd <$> insertBody h point (TestBody [tx])
     void $ insertBody h older (TestBody [txhOf 0, tx])
     land older 1 (TxInserted ())
     checkState (SJust (TxInserted ()))
     land older 1 validated
     checkState (SJust validated)
-    takeBody younger >>= (@?= [Just (MkTxLocation older 1)])
-    evictOlderThan h (SlotNo 2)
+    takeBody younger >>= (@?= Just (MkTxLocation older 1))
+    void $ evictOlderThan h (SlotNo 2)
     checkState (SJust validated)
-    takeBody probe >>= (@?= [Nothing])
+    takeBody probe >>= (@?= Nothing)
     land younger 0 replaced
     checkState (SJust replaced)
     land younger 0 validated
     checkState (SJust validated)
-    evictOlderThan h (SlotNo 3)
+    void $ evictOlderThan h (SlotNo 3)
     checkState (SJust validated)
-    evictOlderThan h (SlotNo 4)
+    void $ evictOlderThan h (SlotNo 4)
     checkState SNothing
 
 -- | The txs land at one point, and then a peer thread taking in a body that
@@ -337,35 +337,29 @@ validationSurvivesLocationChanges =
 -- disconnects the peer. Both points are then evicted. How many txs the cache
 -- still holds; it must hold none.
 --
--- TODO Interrupting 'evictOlderThanFoldl'' halfway through its fold is not
--- tested, though its callback could pause there as this test's does; nor is
--- interrupting 'insertBodyAndFoldl'' during the eviction before its fold, which
--- has no callback to pause in. They mask asynchronous exceptions the same way.
+-- TODO Interrupting 'evictOlderThan' halfway through a body is not tested,
+-- though a 'PausingBody' could pause there as this test's does; nor is
+-- interrupting 'insertBody' during the eviction before it takes the body in.
+-- They mask asynchronous exceptions the same way.
 --
 -- Halfway through the body, the inserting thread signals and yields, so that
 -- the killing thread runs then: nothing in an insertion itself would let it.
 -- Neither blocks, so neither lets an exception through a mask.
 killedInsertLeaks :: IO Int
 killedInsertLeaks = do
-  h <- newHashTableLeiosTxCache 13 salt0 salt1 :: IO H
-  void $ insertBody h older (TestBody txs)
+  h <- newHashTableLeiosTxCache 13 salt0 salt1 :: IO (LeiosTxCache IO () VersionWord16 PausingBody)
+  void $ insertBody h older (PausingBody (-1) (pure ()) txs)
   _ <-
     insertLandedTxs
       h
       older
       [MkLandedTx off t 1 (TxInserted ()) | (off, t) <- zip [0 ..] txs]
   halfway <- newEmptyMVar
-  let signalHalfway w off
-        | off == fromIntegral (length txs `div` 2) =
-            unsafePerformIO (tryPutMVar halfway () >> yield) `seq` w
-        | otherwise = w
-  inserter <-
-    forkIO $
-      void $
-        insertBodyAndFoldl' h younger (TestBody txs) () (\w off _ _ _ -> signalHalfway w off)
+  let pausing = PausingBody (length txs `div` 2) (void (tryPutMVar halfway ()) >> yield) txs
+  inserter <- forkIO $ void $ insertBody h younger pausing
   takeMVar halfway
   killThread inserter
-  evictOlderThan h (SlotNo 3)
+  void $ evictOlderThan h (SlotNo 3)
   withLookupTx h $ \look -> length . filter isSJust <$> mapM look txs
  where
   older = MkLeiosPoint (SlotNo 1) (ebhOf 1)

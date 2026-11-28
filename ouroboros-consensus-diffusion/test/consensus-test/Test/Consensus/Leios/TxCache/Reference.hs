@@ -94,8 +94,11 @@ tests =
         , testCase "evictOlderThan below every slot evicts nothing" test_evictOlderThanNone
         , testCase "evictOlderThan clears every point in a stale slot" test_evictOlderThanWholeSlot
         , testCase
-            "evictOlderThan visits each forgotten tx once, in the body of its youngest reference, oldest point first"
-            test_evictOlderThanOrder
+            "evictOlderThan forgets a tx that only the evicted points reference"
+            test_evictOlderThanForgetsShared
+        , testCase
+            "evictOlderThan keeps a tx that a retained point also references"
+            test_evictOlderThanKeepsRetained
         , testCase "insert below the pruned slot is ignored" test_prunedIgnoresOlderInsert
         , testCase "insert at the pruned slot is admitted (exclusive)" test_prunedAllowsBoundaryInsert
         , testCase "a lower evictOlderThan boundary does not lower the pruned slot" test_prunedSlotMonotone
@@ -133,10 +136,7 @@ newtype TestBody = TestBody [TxHash]
   deriving (Eq, Show)
 
 instance ReferencesTxsByHash TestBody where
-  foldTxReferences f z (TestBody hs) =
-    List.foldl' (\acc txh -> f acc txh dummySize) z hs
-   where
-    dummySize = 0
+  foldTxReferences f z (TestBody hs) = List.foldl' f z hs
 
 empty :: Idx
 empty = emptyLeiosTxCacheIndex
@@ -162,14 +162,8 @@ insert ::
   (Idx, Maybe LeiosTxCacheInsertBodySummary, [(TxOffset, Maybe TxLocation)])
 insert s e ts idx =
   let (idx', (summary, located)) =
-        insertBodyAndFoldl'
-          (2 ^ defaultLeiosTxCacheShift)
-          (pointAt s e)
-          (TestBody (map txhOf ts))
-          []
-          (\acc off _txh _sz loc -> (off, loc) : acc)
-          idx
-   in (idx', summary, reverse located)
+        insertBody (2 ^ defaultLeiosTxCacheShift) (pointAt s e) (TestBody (map txhOf ts)) idx
+   in (idx', summary, [(off, Map.lookup off located) | off <- [0 .. length ts - 1]])
 
 -- | Take in the body of EB @e@, referencing these txs, at slot @s@.
 body :: Word64 -> Word8 -> [Word8] -> Idx -> Idx
@@ -195,11 +189,11 @@ bodyLanded :: Word64 -> Word8 -> [Word8] -> Idx -> Idx
 bodyLanded s e ts = land s e (zip [0 ..] ts) . body s e ts
 
 -- | Evict every point older than this slot: the index after, the evicted
--- points, and the forgotten txs, in the order the eviction visits them.
+-- points, and the txs it no longer holds, in hash order.
 evictBelow :: SlotNo -> Idx -> (Idx, Set LeiosPoint, [TxHash])
 evictBelow boundary idx =
-  let (idx', evPoints, evTxs) = evictOlderThanFoldl' boundary [] (flip (:)) idx
-   in (idx', evPoints, reverse evTxs)
+  let (idx', evPoints) = evictOlderThan boundary idx
+   in (idx', evPoints, Map.keys (txState idx `Map.difference` txState idx'))
 
 retains :: Word64 -> Word8 -> Idx -> Bool
 retains s e idx = Map.member (pointAt s e) (pointState idx)
@@ -321,7 +315,7 @@ test_evictBeforeInsert = do
   (retains 1 1 idx', youngestRef 200 idx', ibsAcquired <$> summary, located)
     @?= (False, Nothing, Just 0, [(0, Nothing)])
 
--- | EBs 1\/2\/3 at slots 1\/2\/3; 'evictOlderThanFoldl'' 3 drops the two below
+-- | EBs 1\/2\/3 at slots 1\/2\/3; 'evictOlderThan' 3 drops the two below
 -- slot 3, cascading their txs, and keeps the one at slot 3.
 test_evictOlderThan :: Assertion
 test_evictOlderThan = do
@@ -361,15 +355,24 @@ test_evictOlderThanWholeSlot = do
       (idx', evPoints, _) = evictBelow (SlotNo 2) base
   (evPoints, retains 2 3 idx') @?= (Set.fromList [pointAt 1 1, pointAt 1 2], True)
 
--- | Tx 10 landed at both points, so the eviction visits it only in the younger
--- point's body, which comes after the older point's: 11, then 12, then 10.
-test_evictOlderThanOrder :: Assertion
-test_evictOlderThanOrder = do
+-- | Tx 10 landed at both evicted points; it is forgotten along with the txs
+-- only one of them references.
+test_evictOlderThanForgetsShared :: Assertion
+test_evictOlderThanForgetsShared = do
   let base = bodyLanded 2 2 [12, 10] (bodyLanded 1 1 [10, 11] empty)
-      (_, _, evTxs) = evictBelow (SlotNo 3) base
-  evTxs @?= [txhOf 11, txhOf 12, txhOf 10]
+      (idx', _, evTxs) = evictBelow (SlotNo 3) base
+  (evTxs, youngestRef 10 idx') @?= ([txhOf 10, txhOf 11, txhOf 12], Nothing)
 
--- | 'evictOlderThanFoldl'' records the boundary; a later body taken in at a
+-- | Tx 10 landed at both evicted points and at a retained one, which stays its
+-- youngest reference and its location.
+test_evictOlderThanKeepsRetained :: Assertion
+test_evictOlderThanKeepsRetained = do
+  let base = bodyLanded 3 3 [10] (bodyLanded 2 2 [12, 10] (bodyLanded 1 1 [10, 11] empty))
+      (idx', _, evTxs) = evictBelow (SlotNo 3) base
+  (evTxs, youngestRef 10 idx', locationOf 10 idx')
+    @?= ([txhOf 11, txhOf 12], Just (pointAt 3 3), Just (MkTxLocation (pointAt 3 3) 0))
+
+-- | 'evictOlderThan' records the boundary; a later body taken in at a
 -- point strictly below it is silently ignored (the cache has already been
 -- pruned past that slot).
 test_prunedIgnoresOlderInsert :: Assertion
@@ -379,14 +382,14 @@ test_prunedIgnoresOlderInsert = do
   (pointCount idx', retains 4 40 idx') @?= (pointCount pruned, False)
 
 -- | The boundary is exclusive on insertion too: a point /at/ the pruned slot is
--- retained, matching 'evictOlderThanFoldl'' retaining points at the boundary
+-- retained, matching 'evictOlderThan' retaining points at the boundary
 -- slot.
 test_prunedAllowsBoundaryInsert :: Assertion
 test_prunedAllowsBoundaryInsert = do
   let (pruned, _, _) = evictBelow (SlotNo 5) (bodies 1 10 empty)
   retains 5 55 (body 5 55 [] pruned) @?= True
 
--- | The pruned slot is monotone: a later, lower 'evictOlderThanFoldl'' boundary
+-- | The pruned slot is monotone: a later, lower 'evictOlderThan' boundary
 -- does not lower it, so an insert below the earlier (higher) boundary stays
 -- ignored.
 test_prunedSlotMonotone :: Assertion
@@ -478,7 +481,7 @@ genW lo hi = fromIntegral <$> chooseInt (lo, hi)
 
 -- | Some 200 bodies, so that the cap's eviction happens in every run, at few
 -- enough EBs that EBs share txs and are taken in at several points; landings,
--- mostly at those points; and a few boundaries for 'evictOlderThanFoldl''.
+-- mostly at those points; and a few boundaries for 'evictOlderThan'.
 genOps :: Gen [Op]
 genOps = do
   bs <- vectorOf 200 ((,) <$> genW 1 300 <*> genW 1 20)
