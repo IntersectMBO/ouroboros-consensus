@@ -17,6 +17,7 @@ import Cardano.Logging
 import Control.Exception (displayException)
 import Data.Aeson (Object, Value (String), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Text as Text
@@ -74,6 +75,13 @@ instance
       mconcat ["kind" .= String "BlockAcquired", pointFields point, "age" .= age]
     TraceLeiosFetchClientBlockTxsAcquired point age ->
       mconcat ["kind" .= String "BlockTxsAcquired", pointFields point, "age" .= age]
+    TraceLeiosFetchClientTimings point what marks ->
+      mconcat
+        [ "kind" .= String "Timings"
+        , pointFields point
+        , "what" .= what
+        , "millis" .= Aeson.object [Key.fromString l .= (realToFrac d * 1000 :: Double) | (l, d) <- marks]
+        ]
    where
     arrivalFields (MkFetchArrivalBytes invalid evicted good extra) =
       mconcat
@@ -106,6 +114,8 @@ instance
     TraceLeiosFetchClientBlockAcquired point _ -> "Acquired endorser block " <> pretty point
     TraceLeiosFetchClientBlockTxsAcquired point _ ->
       "Acquired the transactions of endorser block " <> pretty point
+    TraceLeiosFetchClientTimings point what marks ->
+      "Timings of " <> Text.pack what <> " " <> pretty point <> ": " <> Text.pack (show marks)
    where
     pretty = Text.pack . prettyLeiosPoint
     summaryHuman summary =
@@ -128,12 +138,14 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
     TraceLeiosFetchClientTxsArrived{} -> Namespace [] ["TxsArrived"]
     TraceLeiosFetchClientBlockAcquired{} -> Namespace [] ["BlockAcquired"]
     TraceLeiosFetchClientBlockTxsAcquired{} -> Namespace [] ["BlockTxsAcquired"]
+    TraceLeiosFetchClientTimings{} -> Namespace [] ["Timings"]
 
   severityFor (Namespace _ ["BlockArrived"]) _ = Just Debug
   severityFor (Namespace _ ["BlockTxSources"]) _ = Just Info
   severityFor (Namespace _ ["TxsArrived"]) _ = Just Debug
   severityFor (Namespace _ ["BlockAcquired"]) _ = Just Info
   severityFor (Namespace _ ["BlockTxsAcquired"]) _ = Just Info
+  severityFor (Namespace _ ["Timings"]) _ = Just Debug
   severityFor _ _ = Nothing
 
   documentFor (Namespace _ ["BlockArrived"]) =
@@ -151,6 +163,9 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
   documentFor (Namespace _ ["BlockTxsAcquired"]) =
     Just
       "The node acquired all the transactions of an endorser block it fetched; its age is how long after its point's slot began."
+  documentFor (Namespace _ ["Timings"]) =
+    Just
+      "How long each stage of taking an endorser block body or its transactions in took, in milliseconds."
   documentFor _ = Nothing
 
   allNamespaces =
@@ -159,6 +174,7 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
     , Namespace [] ["TxsArrived"]
     , Namespace [] ["BlockAcquired"]
     , Namespace [] ["BlockTxsAcquired"]
+    , Namespace [] ["Timings"]
     ]
 
 pointFields :: LeiosPoint -> Aeson.Object
