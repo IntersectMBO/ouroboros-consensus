@@ -48,7 +48,6 @@ module Ouroboros.Consensus.Mempool.API
 import Data.Array.Byte (ByteArray)
 import Data.DerivingVia (InstantiatedAt (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe.Strict (StrictMaybe)
 import Data.Measure (Measure)
 import qualified Data.Measure
 import GHC.Generics (Generic)
@@ -439,9 +438,6 @@ data ForgeLedgerState blk
 data ValidatedTxWithDiffs blk = ValidatedTxWithDiffs
   { validatedTx :: !(Validated (GenTx blk))
   , validatedTxDiffs :: !(LedgerTables blk DiffMK)
-  , validatedTxLeiosHash :: !(StrictMaybe TxHash)
-  -- ^ The hash by which an endorser block references the transaction, if one
-  -- can ('txLeiosBytes')
   }
   deriving Generic
 

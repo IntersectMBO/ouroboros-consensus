@@ -90,25 +90,6 @@ import Ouroboros.Network.Protocol.LocalStateQuery.Type
   Internal State
 -------------------------------------------------------------------------------}
 
--- | We cache the differences produced by validating each transaction, as the
--- current differences in UTxO-HD do not depend on which block the transaction
--- was validated. This means that these differences cannot be "stale", as long
--- as the transaction is considered, the differences will be the same. If we
--- extend UTxO-HD to consider more differences, this might be violated and we
--- will have to reconsider what we can cache and what we can't.
-data ValidatedTxWithDiffs blk = ValidatedTxWithDiffs
-  { validatedTx :: !(Validated (GenTx blk))
-  , validatedTxDiffs :: !(LedgerTables blk DiffMK)
-  }
-  deriving Generic
-
-deriving instance
-  ( NoThunks (Validated (GenTx blk))
-  , NoThunks (TxIn blk)
-  , NoThunks (TxOut blk)
-  ) =>
-  NoThunks (ValidatedTxWithDiffs blk)
-
 -- | Internal state in the mempool
 data InternalState blk = IS
   { isTxs :: !(TxSeq (MempoolMeasure blk) (ValidatedTxWithDiffs blk))
