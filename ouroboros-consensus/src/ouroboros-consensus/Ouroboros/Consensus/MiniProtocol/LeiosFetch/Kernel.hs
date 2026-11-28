@@ -75,7 +75,7 @@ import Ouroboros.Consensus.Leios.Protocol
   , LeiosProtocol (..)
   , leiosEbByteSizeBounds
   )
-import Ouroboros.Consensus.Leios.TxCache.API (evictOlderThan)
+import Ouroboros.Consensus.Leios.TxCache.API (LeiosTxCache (..))
 import Ouroboros.Consensus.Leios.Types
   ( ElectionId (..)
   , EndorserBlockHash
@@ -646,14 +646,14 @@ leiosFetchCertificateFocuser consumeValidClaims kernel = forever $ do
 -- The ChainDB prunes the LeiosDB only to the slot of the blocks it has copied
 -- to the ImmutableDB, after a delay, so pruning the LeiosTxCache as soon as the
 -- immutable tip advances usually comes first; see
--- 'Ouroboros.Consensus.Leios.TxCache.API.evictOlderThanFoldl''.
+-- 'Ouroboros.Consensus.Leios.TxCache.API.evictOlderThan'.
 pruneLeiosFetchToImmTip ::
   IOLike m =>
   LeiosFetchKernel m peer blk ->
   SlotNo ->
   m ()
 pruneLeiosFetchToImmTip kernel immTipSlot = do
-  evictOlderThan lfcTxCache immTipSlot
+  _ <- evictOlderThan lfcTxCache immTipSlot
   modifyMVar_ lfcOutstanding $ pure . pruneOutstandingToImmTip immTipSlot
   -- Offers are keyed by point and claims by election, which both order by
   -- slot first.

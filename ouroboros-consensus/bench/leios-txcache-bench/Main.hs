@@ -150,18 +150,12 @@ runBench cache runs = do
   putStrLn $ "eviction-slice," <> show numSlotEvicted <> "," <> show sliceNs
   performMajorGC
   ea0 <- getAllocationCounter
-  ((points, count), evictNs) <-
-    timedNs $
-      evictOlderThanFoldl'
-        cache
-        (SlotNo (fromIntegral (numEbs + numChurnEbs)))
-        (0 :: Int)
-        (\ !n _ -> n + 1)
+  (points, evictNs) <-
+    timedNs $ evictOlderThan cache (SlotNo (fromIntegral (numEbs + numChurnEbs)))
   ea1 <- getAllocationCounter
-  let remaining = numEbs - numSlotEvicted
-  unless (Set.size points == remaining && count == remaining * txsPerEb) $
+  unless (Set.size points == numEbs - numSlotEvicted) $
     error $
-      "bad eviction counts: " <> show (Set.size points, count)
+      "bad eviction count: " <> show (Set.size points)
   putStrLn $ "eviction," <> show evictNs <> "," <> show (ea0 - ea1)
   hits <- withLookupTx cache $ \look ->
     V.foldM' (\ !n txh -> (\r -> n + if isSJust r then 1 else 0) <$> look txh) (0 :: Int) (mkProbe 100)
@@ -207,7 +201,7 @@ timedNs act = do
 takeIn ::
   BenchCache -> (LeiosPoint, V.Vector TxHash, PackedEndorserBlock) -> IO (Word64, Word64)
 takeIn cache (point, txhs, body) = do
-  (summary, insertNs) <- timedNs $ insertBody cache point body
+  ((summary, _), insertNs) <- timedNs $ insertBody cache point body
   unless (maybe False (const True) summary) $ error "body was not retained"
   (_, landNs) <-
     timedNs $
