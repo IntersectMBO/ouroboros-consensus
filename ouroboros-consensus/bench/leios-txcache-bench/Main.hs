@@ -1,22 +1,24 @@
 {-# LANGUAGE BangPatterns #-}
 
--- | Full-cache population, six lookup hit ratios, and whole-cache eviction.
+-- | Full-cache population with the node's own endorser block bodies, six lookup
+-- hit ratios, more bodies past the cap that each evict the oldest point, and
+-- eviction by slot, of a slice and then of the whole cache. Each take-in times
+-- its 'insertBody' and its 'insertLandedTxs'.
 -- Run ht, ht-slow, and pure in separate processes with +RTS -T -s -N1.
 -- ht-slow deliberately constructs a generic handle, while still running in IO.
 module Main (main) where
 
-import Cardano.Crypto.Hash (Hash (UnsafeHash), hashToBytes)
+import Cardano.Crypto.Hash (Hash (UnsafeHash))
 import Cardano.Slotting.Slot (SlotNo (..))
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (forM, forM_, replicateM_, unless)
 import qualified Data.Bits as Bits
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Short as SBS
-import Data.List (sort)
+import Data.List (intercalate, sort)
 import Data.Maybe.Strict (isSJust)
 import qualified Data.Set as Set
 import qualified Data.Vector.Strict as V
@@ -36,6 +38,7 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosPoint (..)
   , TxHash
   , maxTxsPerEndorserBlock
+  , mkEndorserBlock
   )
 import System.Environment (getArgs)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
@@ -45,20 +48,20 @@ numEbs, txsPerEb :: Int
 numEbs = maxLeiosPointCount
 txsPerEb = maxTxsPerEndorserBlock
 
-newtype BenchBody = BenchBody ByteString
+-- | Bodies taken in past the cap, each evicting the oldest point first.
+numChurnEbs :: Int
+numChurnEbs = 32
 
-instance ReferencesTxsByHash BenchBody where
-  foldTxReferences f z0 (BenchBody bs) = go z0 0
-   where
-    n = BS.length bs `div` 32
-    go !acc i
-      | i >= n = acc
-      | otherwise =
-          go
-            (f acc (UnsafeHash (SBS.toShort (BS.take 32 (BS.drop (i * 32) bs)))) 0)
-            (i + 1)
+-- | Points evicted by slot before the rest of the cache.
+numSlotEvicted :: Int
+numSlotEvicted = 16
 
-type BenchCache = LeiosTxCache IO () VersionWord16 BenchBody
+-- | The size every tx is declared with; the cache only uses it to classify
+-- arrivals.
+txSize :: Num a => a
+txSize = 300
+
+type BenchCache = LeiosTxCache IO () VersionWord16 PackedEndorserBlock
 
 main :: IO ()
 main = do
@@ -89,25 +92,18 @@ main = do
 
 runBench :: BenchCache -> Int -> IO ()
 runBench cache runs = do
-  ebData <- forM [0 .. numEbs - 1] $ \e -> do
+  ebData <- forM [0 .. numEbs + numChurnEbs - 1] $ \e -> do
     let !txhs = force $ V.generate txsPerEb (\i -> txhOf (e * txsPerEb + i))
-        !bs = BS.concat (map hashToBytes (V.toList txhs))
+        !body = packEndorserBlock (mkEndorserBlock [(txh, txSize) | txh <- V.toList txhs])
         !point = MkLeiosPoint (SlotNo (fromIntegral e)) (ebhOf e)
-    pure (point, txhs, bs)
+    pure (point, txhs, body)
   _ <- evaluate (length ebData)
+  let (populationData, churnData) = splitAt numEbs ebData
   -- Warm CPU, force input and collect before timing either implementation.
   performMajorGC
   a0 <- getAllocationCounter
   s0 <- getRTSStats
-  (_, popNs) <- timedNs $ forM_ ebData $ \(point, txhs, bs) -> do
-    summary <- insertBody cache point (BenchBody bs)
-    unless (maybe False (const True) summary) $ error "body was not retained"
-    _ <-
-      insertLandedTxs
-        cache
-        point
-        (V.toList (V.imap (\off txh -> MkLandedTx off txh 0 (TxInserted ())) txhs))
-    pure ()
+  (popTimes, popNs) <- timedNs $ forM populationData (takeIn cache)
   a1 <- getAllocationCounter
   s1 <- getRTSStats
   putStrLn $
@@ -117,6 +113,7 @@ runBench cache runs = do
       <> show (a0 - a1)
       <> ","
       <> show (gc_elapsed_ns s1 - gc_elapsed_ns s0)
+  report "population" popTimes
   performMajorGC
   stats <- getRTSStats
   putStrLn $ "residency," <> show (gcdetails_live_bytes (gc stats))
@@ -145,13 +142,24 @@ runBench cache runs = do
         <> show ((aBefore - aAfter) `div` fromIntegral runs)
     forM_ (zip [1 :: Int ..] times) $ \(i, ns) ->
       putStrLn $ "sample," <> show pct <> "," <> show i <> "," <> show ns
+  -- Past the cap: each body evicts the oldest point before it is taken in.
+  churnTimes <- forM churnData (takeIn cache)
+  report "churn" churnTimes
+  (_, sliceNs) <-
+    timedNs $ evictOlderThan cache (SlotNo (fromIntegral (numChurnEbs + numSlotEvicted)))
+  putStrLn $ "eviction-slice," <> show numSlotEvicted <> "," <> show sliceNs
   performMajorGC
   ea0 <- getAllocationCounter
   ((points, count), evictNs) <-
     timedNs $
-      evictOlderThanFoldl' cache (SlotNo (fromIntegral numEbs)) (0 :: Int) (\ !n _ -> n + 1)
+      evictOlderThanFoldl'
+        cache
+        (SlotNo (fromIntegral (numEbs + numChurnEbs)))
+        (0 :: Int)
+        (\ !n _ -> n + 1)
   ea1 <- getAllocationCounter
-  unless (Set.size points == numEbs && count == numEbs * txsPerEb) $
+  let remaining = numEbs - numSlotEvicted
+  unless (Set.size points == remaining && count == remaining * txsPerEb) $
     error $
       "bad eviction counts: " <> show (Set.size points, count)
   putStrLn $ "eviction," <> show evictNs <> "," <> show (ea0 - ea1)
@@ -185,7 +193,7 @@ mkProbe pct = V.generate txsPerEb $ \i ->
   txhOf $
     if i `mod` 5 < pct `div` 20
       then (numEbs `div` 2) * txsPerEb + i
-      else numEbs * txsPerEb + i
+      else (numEbs + numChurnEbs) * txsPerEb + i
 
 timedNs :: IO a -> IO (a, Word64)
 timedNs act = do
@@ -193,3 +201,30 @@ timedNs act = do
   !x <- act
   t1 <- getMonotonicTimeNSec
   pure (x, t1 - t0)
+
+-- | Take in the body at this point and land its closure, as a fetch does,
+-- timing each of the two.
+takeIn ::
+  BenchCache -> (LeiosPoint, V.Vector TxHash, PackedEndorserBlock) -> IO (Word64, Word64)
+takeIn cache (point, txhs, body) = do
+  (summary, insertNs) <- timedNs $ insertBody cache point body
+  unless (maybe False (const True) summary) $ error "body was not retained"
+  (_, landNs) <-
+    timedNs $
+      insertLandedTxs
+        cache
+        point
+        (V.toList (V.imap (\off txh -> MkLandedTx off txh txSize (TxInserted ())) txhs))
+  pure (insertNs, landNs)
+
+-- | The median, 90th percentile and maximum of each operation of these take-ins.
+report :: String -> [(Word64, Word64)] -> IO ()
+report phase times = do
+  putStrLn $ "insertBody," <> phase <> "," <> quantiles (map fst times)
+  putStrLn $ "insertLandedTxs," <> phase <> "," <> quantiles (map snd times)
+ where
+  quantiles ns = intercalate "," (map show [at 0.5 sorted, at 0.9 sorted, last sorted])
+   where
+    sorted = sort ns
+  at :: Double -> [Word64] -> Word64
+  at q sorted = sorted !! min (length sorted - 1) (floor (q * fromIntegral (length sorted)))
