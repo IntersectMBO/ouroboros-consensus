@@ -27,7 +27,6 @@ import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config.SecurityParam
 import Ouroboros.Consensus.Ledger.Abstract
-import Ouroboros.Consensus.Ledger.SupportsMempool (extractTxs)
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.NodeId
@@ -40,6 +39,7 @@ import Ouroboros.Consensus.Shelley.ShelleyHFC ()
 import System.FS.API (SomeHasFS (..))
 import qualified System.FS.Sim.MockFS as MockFS
 import qualified System.FS.Sim.STM as Sim
+import Test.Consensus.Shelley.BlockTxs ()
 import Test.Consensus.Shelley.MockCrypto (MockCrypto)
 import Test.QuickCheck
 import Test.Tasty
@@ -55,6 +55,7 @@ import Test.ThreadNet.Util.NodeJoinPlan (trivialNodeJoinPlan)
 import Test.ThreadNet.Util.NodeRestarts (noRestarts)
 import Test.ThreadNet.Util.NodeToNodeVersion (genVersion)
 import Test.ThreadNet.Util.Seed (runGen)
+import Test.Util.BlockTxs (extractTxs)
 import Test.Util.HardFork.Future (singleEraFuture)
 import Test.Util.Orphans.Arbitrary ()
 import Test.Util.Slots (NumSlots (..))

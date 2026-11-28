@@ -84,6 +84,7 @@ import Test.ThreadNet.Util.NodeRestarts
 import Test.ThreadNet.Util.NodeToNodeVersion
 import Test.ThreadNet.Util.NodeTopology
 import Test.ThreadNet.Util.Seed
+import Test.Util.BlockTxs (extractTxs)
 import Test.Util.HardFork.Future
 import Test.Util.Peras (divisorClosestToQuotient)
 import Test.Util.SanityCheck (prop_sanityChecks)

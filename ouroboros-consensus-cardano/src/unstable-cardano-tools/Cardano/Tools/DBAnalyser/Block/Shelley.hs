@@ -40,6 +40,7 @@ import Ouroboros.Consensus.Shelley.Ledger
 import Ouroboros.Consensus.Shelley.Ledger.Block (ShelleyBlock)
 import qualified Ouroboros.Consensus.Shelley.Ledger.Block as Shelley
 import Ouroboros.Network.SizeInBytes (SizeInBytes (SizeInBytes))
+import Test.Consensus.Shelley.BlockTxs ()
 import TextBuilder (decimal)
 
 -- | Usable for each Shelley-based era

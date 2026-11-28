@@ -614,6 +614,7 @@ library unstable-consensus-testlib
     Test.Ouroboros.Consensus.Protocol
     Test.Ouroboros.Consensus.QuickCheck.Extras
     Test.Ouroboros.Storage.TestBlock
+    Test.Util.BlockTxs
     Test.Util.BoolProps
     Test.Util.ChainDB
     Test.Util.ChainUpdates
@@ -1834,6 +1835,7 @@ library unstable-byron-testlib
     Ouroboros.Consensus.ByronDual.Ledger
     Ouroboros.Consensus.ByronDual.Node
     Ouroboros.Consensus.ByronDual.Node.Serialisation
+    Test.Consensus.Byron.BlockTxs
     Test.Consensus.Byron.Examples
     Test.Consensus.Byron.Generators
     Test.ThreadNet.Infra.Byron
@@ -1908,6 +1910,7 @@ library unstable-shelley-testlib
   visibility: public
   hs-source-dirs: ouroboros-consensus-cardano/src/unstable-shelley-testlib
   exposed-modules:
+    Test.Consensus.Shelley.BlockTxs
     Test.Consensus.Shelley.Examples
     Test.Consensus.Shelley.Generators
     Test.Consensus.Shelley.MempoolTx
@@ -1921,11 +1924,12 @@ library unstable-shelley-testlib
     cardano-crypto-class,
     cardano-data,
     cardano-ledger-allegra:cardano-ledger-allegra,
-    cardano-ledger-api:testlib,
-    cardano-ledger-babbage:testlib,
+    cardano-ledger-alonzo,
+    cardano-ledger-api:{cardano-ledger-api, testlib},
+    cardano-ledger-babbage:{cardano-ledger-babbage, testlib},
     cardano-ledger-conway:{cardano-ledger-conway, testlib},
     cardano-ledger-core:{cardano-ledger-core, testlib},
-    cardano-ledger-dijkstra:testlib,
+    cardano-ledger-dijkstra:{cardano-ledger-dijkstra, testlib},
     cardano-ledger-mary:cardano-ledger-mary,
     cardano-ledger-shelley-test,
     cardano-ledger-shelley:{cardano-ledger-shelley, testlib},
@@ -1939,6 +1943,7 @@ library unstable-shelley-testlib
     kes-agent:{crypto, kes-agent},
     microlens,
     mtl,
+    nothunks,
     ouroboros-consensus:{cardano, ouroboros-consensus, protocol, unstable-consensus-testlib, unstable-diffusion-testlib, unstable-protocol-testlib},
     ouroboros-network:api,
     QuickCheck,
@@ -1954,7 +1959,7 @@ test-suite shelley-test
     Test.Consensus.Shelley.Coherence
     Test.Consensus.Shelley.EndorserBlock
     Test.Consensus.Shelley.Forge
-    Test.Consensus.Shelley.GenTxInBlock
+    Test.Consensus.Shelley.GenBlockTx
     Test.Consensus.Shelley.Golden
     Test.Consensus.Shelley.Integrity
     Test.Consensus.Shelley.LedgerTables
@@ -2198,7 +2203,7 @@ library unstable-cardano-tools
     network,
     network-mux,
     nothunks,
-    ouroboros-consensus:{cardano, diffusion, lsm, ouroboros-consensus, protocol, unstable-protocol-testlib},
+    ouroboros-consensus:{cardano, diffusion, lsm, ouroboros-consensus, protocol, unstable-byron-testlib, unstable-consensus-testlib, unstable-protocol-testlib, unstable-shelley-testlib},
     ouroboros-network:{api, framework, ouroboros-network, protocols},
     prettyprinter,
     random,

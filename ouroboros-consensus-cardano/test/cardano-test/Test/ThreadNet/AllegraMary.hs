@@ -29,7 +29,6 @@ import Ouroboros.Consensus.Config.SecurityParam
 import Ouroboros.Consensus.HardFork.Combinator.Serialisation.Common
   ( isHardForkNodeToNodeEnabled
   )
-import Ouroboros.Consensus.Ledger.SupportsMempool (extractTxs)
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.NodeId
@@ -43,6 +42,7 @@ import Ouroboros.Consensus.Shelley.Node
 import System.FS.API (SomeHasFS (..))
 import qualified System.FS.Sim.MockFS as MockFS
 import qualified System.FS.Sim.STM as Sim
+import Test.Consensus.Shelley.BlockTxs ()
 import Test.Consensus.Shelley.MockCrypto (MockCrypto)
 import Test.QuickCheck
 import Test.Tasty
@@ -63,6 +63,7 @@ import Test.ThreadNet.Util.NodeJoinPlan (trivialNodeJoinPlan)
 import Test.ThreadNet.Util.NodeRestarts (noRestarts)
 import Test.ThreadNet.Util.NodeToNodeVersion (genVersionFiltered)
 import Test.ThreadNet.Util.Seed (runGen)
+import Test.Util.BlockTxs (extractTxs)
 import qualified Test.Util.BoolProps as BoolProps
 import Test.Util.HardFork.Future (EraSize (..), Future (..))
 import Test.Util.Orphans.Arbitrary ()
