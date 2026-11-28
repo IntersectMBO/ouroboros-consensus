@@ -256,8 +256,9 @@ analyse dbaConfig args =
             Origin -> pure GenesisPoint
             NotOrigin slot -> getPointForSlot slot
         SStartFromLedgerState -> do
+          let resolveEb = getKnownEndorserBlock @blk leiosDb
           (ledgerDB, intLedgerDB) <-
-            openLedgerDB ldbArgs immutableDB (getKnownEndorserBlock @blk leiosDb) =<< case startSlot of
+            openLedgerDB ldbArgs immutableDB resolveEb =<< case startSlot of
               Origin -> pure genesisPoint
               NotOrigin slot -> getPointForSlot slot
           -- This marker divides the "loading" phase of the program, where the
@@ -265,7 +266,7 @@ analyse dbaConfig args =
           -- disk, from the "processing" phase, where we are streaming blocks
           -- and running the ledger processing on them.
           Debug.traceMarkerIO "SNAPSHOT_LOADED"
-          pure $ FromLedgerState ledgerDB intLedgerDB
+          pure $ FromLedgerState ledgerDB intLedgerDB resolveEb
 
       result <-
         ana
