@@ -89,7 +89,6 @@ import Ouroboros.Consensus.Leios.Protocol
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
-  , PackedEndorserBlock
   , TxState (..)
   )
 import Ouroboros.Consensus.Leios.Types
@@ -129,7 +128,7 @@ data VotingEnv m blk = MkVotingEnv
   { votingConfig :: TopLevelConfig blk
   , votingChainDB :: ChainDB m blk
   , votingLeiosDb :: LeiosDbHandle m
-  , votingTxCache :: LeiosTxCache m () VersionWord16 PackedEndorserBlock
+  , votingTxCache :: LeiosTxCache m () VersionWord16
   -- ^ Which transactions the node validated already, and under which major
   -- protocol version.
   , votingAnnounceState :: AnnounceState m blk
@@ -491,12 +490,12 @@ data Event
 -- block that announced it. Yields how many transactions it reapplied, and how
 -- many it validated in full.
 validateAcquiredEb ::
-  forall m blk b.
+  forall m blk.
   (IOLike m, BlockSupportsLeios blk) =>
   LedgerConfig blk ->
   ChainDB m blk ->
   LeiosDbHandle m ->
-  LeiosTxCache m () VersionWord16 b ->
+  LeiosTxCache m () VersionWord16 ->
   LeiosPoint ->
   -- | The block that announced it
   RealPoint blk ->

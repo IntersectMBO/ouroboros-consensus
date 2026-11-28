@@ -50,7 +50,6 @@ import Ouroboros.Consensus.Leios.TxCache
   , LeiosTxCache (..)
   , TxState (..)
   , insertBody
-  , packEndorserBlock
   )
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlockHash
@@ -316,7 +315,7 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
       pure ()
     -- As the node's LeiosFetch would, before the voter looks the txs up.
     let txCache = txCacheOf node
-    _ <- insertBody txCache point (packEndorserBlock eb)
+    _ <- insertBody txCache point eb
     _ <-
       insertLandedTxs
         txCache
