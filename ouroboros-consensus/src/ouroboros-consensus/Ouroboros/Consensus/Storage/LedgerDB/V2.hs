@@ -240,7 +240,7 @@ mkInternals ldb h snapManager =
           ( \frk -> do
               st <- atomically $ forkerGetLedgerState frk
               (st'', finish) <-
-                applyCertifiedEndorserBlock
+                applyEndorserBlockIfCertified
                   (ledgerDbCfg $ ldbCfg env)
                   (ldbResolveEndorserBlock env)
                   (forkerReadTables frk)

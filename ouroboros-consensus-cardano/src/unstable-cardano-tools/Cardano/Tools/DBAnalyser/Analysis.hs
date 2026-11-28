@@ -84,7 +84,7 @@ import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB.Forker
   ( ResolveEndorserBlock
-  , applyCertifiedEndorserBlock
+  , applyEndorserBlockIfCertified
   )
 import qualified Ouroboros.Consensus.Util.IOLike as IOLike
 import Ouroboros.Network.Protocol.LocalStateQuery.Type
@@ -462,7 +462,7 @@ storeLedgerStateAt slotNo ledgerAppMode env = do
       ldb
       ( \frk -> do
           (oldLedger', finish) <-
-            applyCertifiedEndorserBlock ledgerCfg resolveEb (LedgerDB.forkerReadTables frk) blk oldLedger
+            applyEndorserBlockIfCertified ledgerCfg resolveEb (LedgerDB.forkerReadTables frk) blk oldLedger
           case runExcept $ tickThenXApply OmitLedgerEvents ledgerCfg blk oldLedger' of
             Right newLedger -> do
               LedgerDB.forkerPush frk (finish newLedger)
@@ -551,7 +551,7 @@ checkNoThunksEvery
         LedgerDB.withTipForker
           ldb
           ( \frk ->
-              applyCertifiedEndorserBlock
+              applyEndorserBlockIfCertified
                 (ExtLedgerCfg cfg)
                 resolveEb
                 (LedgerDB.forkerReadTables frk)
@@ -616,7 +616,7 @@ traceLedgerProcessing
           ldb
           ( \frk -> do
               oldLedgerSt <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-              applyCertifiedEndorserBlock
+              applyEndorserBlockIfCertified
                 (ExtLedgerCfg cfg)
                 resolveEb
                 (LedgerDB.forkerReadTables frk)
@@ -709,7 +709,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
           pure tbs
     ((((prevLedgerState, tables), finish), tBeforeMut), tBeforeElapsed) <- clock $ LedgerDB.withTipForker ledgerDB $ \frk -> do
       st <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-      (st', finish) <- applyCertifiedEndorserBlock (ExtLedgerCfg cfg) resolveEb (readTables frk) blk st
+      (st', finish) <- applyEndorserBlockIfCertified (ExtLedgerCfg cfg) resolveEb (readTables frk) blk st
       pure ((forgetLedgerTables st', projectLedgerTables st'), finish)
     (tTableReadMut, tTableReadElapsed) <- IORef.readIORef tableReads
 
@@ -877,7 +877,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
         ldb
         ( \frk -> do
             oldLedgerSt <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-            applyCertifiedEndorserBlock
+            applyEndorserBlockIfCertified
               (ExtLedgerCfg cfg)
               resolveEb
               (LedgerDB.forkerReadTables frk)
