@@ -23,7 +23,6 @@ module Ouroboros.Consensus.Leios.TxCache.Optimized
   ( newHashTableLeiosTxCache
   , newHashTableLeiosTxCacheSlowForBenchmark
   , ExnLeiosTxCacheConfig (..)
-  , HashTableBody (..)
   , txHashKey
   ) where
 
@@ -49,30 +48,30 @@ import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
   , LeiosTxCacheInsertBodySummary (..)
-  , PackedEndorserBlock
   , TxArrivalPrior (..)
   , TxState (..)
   , bucketTxArrival
   , maxLeiosPointCount
-  , packedTxHashes
   )
 import qualified Ouroboros.Consensus.Leios.TxCache.Optimized.MutableHashTable as HT
 import Ouroboros.Consensus.Leios.Types
-  ( LeiosPoint (..)
+  ( EndorserBlock
+  , LeiosPoint (..)
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , endorserBlockReferences
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchArrivalBytes)
 import Ouroboros.Consensus.Util.IOLike (IOLike (checkIfIO), throwIO)
 import qualified Ouroboros.Consensus.Util.NormalForm.StrictMVar as MVar
 
 -- | The 'LeiosPoint' state; the txs are in the hash table.
-data HtState b = HtState
+data HtState = HtState
   { hsPrunedSlot :: !SlotNo
   -- ^ Greatest slot 'evictOlderThan' has pruned to;
   -- 'insertBody' retains no point strictly older. Mirrors 'Ouroboros.Consensus.Leios.TxCache.Reference.prunedSlot'.
-  , hsPoints :: !(Map LeiosPoint (RetainedPoint b))
+  , hsPoints :: !(Map LeiosPoint (RetainedPoint))
   , hsPointsById :: !(IntMap LeiosPoint)
   -- ^ The retained points by 'PointId'.
   --
@@ -80,7 +79,7 @@ data HtState b = HtState
   }
 
 -- | A retained point's id and body.
-data RetainedPoint b = MkRetainedPoint !PointId !b
+data RetainedPoint = MkRetainedPoint !PointId !PackedTxHashes
 
 -- | The id of a retained point, in @[0, 'maxLeiosPointCount')@, so that it fits
 -- a packed word's 7-bit fields. A point holds it while it is retained.
@@ -89,7 +88,7 @@ newtype PointId = MkPointId Int
 unPointId :: PointId -> Int
 unPointId (MkPointId i) = i
 
-emptyHtState :: HtState b
+emptyHtState :: HtState
 emptyHtState = HtState (SlotNo 0) Map.empty IntMap.empty
 
 -- | Configuration that cannot be represented safely by the mutable cache.
@@ -104,19 +103,13 @@ instance Exception ExnLeiosTxCacheConfig
 -- | A hash-table-backed handle. @nshift@ sizes the table (@2 ^ nshift@ buckets;
 -- the node uses 22, 'Ouroboros.Consensus.Leios.TxCache.API.defaultLeiosTxCacheShift') and
 -- @k0@\/@k1@ are the SipHash salt (feed a securely-random pair).
---
--- Every update masks asynchronous exceptions: it mutates the table in place,
--- which restoring the 'HtState' cannot undo, so a peer thread killed halfway
--- through would otherwise leave entries that nothing will ever evict.
--- Body traversals and fold callbacks must be total; masking cannot roll back
--- earlier writes if one throws. See the handle's callback contract.
 newHashTableLeiosTxCache ::
-  forall m b.
-  (IOLike m, HashTableBody b) =>
+  forall m.
+  IOLike m =>
   Int ->
   Word64 ->
   Word64 ->
-  m (LeiosTxCache m () VersionWord16 b)
+  m (LeiosTxCache m () VersionWord16)
 newHashTableLeiosTxCache nshift k0 k1 = case checkIfIO (Proxy :: Proxy m) of
   Nothing -> newHashTableLeiosTxCacheGeneric nshift k0 k1
   Just Refl ->
@@ -127,16 +120,16 @@ newHashTableLeiosTxCache nshift k0 k1 = case checkIfIO (Proxy :: Proxy m) of
 -- at IO still captures the IOLike dictionary in the handle's operations.
 -- Production callers should use 'newHashTableLeiosTxCache'.
 newHashTableLeiosTxCacheSlowForBenchmark ::
-  (IOLike m, HashTableBody b) =>
-  Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16 b)
+  IOLike m =>
+  Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16)
 {-# OPAQUE newHashTableLeiosTxCacheSlowForBenchmark #-}
 newHashTableLeiosTxCacheSlowForBenchmark = newHashTableLeiosTxCacheGeneric
 
 newHashTableLeiosTxCacheGeneric ::
-  (IOLike m, HashTableBody b) =>
-  Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16 b)
+  IOLike m =>
+  Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16)
 {-# SPECIALIZE newHashTableLeiosTxCacheGeneric ::
-  HashTableBody b => Int -> Word64 -> Word64 -> IO (LeiosTxCache IO () VersionWord16 b)
+  Int -> Word64 -> Word64 -> IO (LeiosTxCache IO () VersionWord16)
   #-}
 newHashTableLeiosTxCacheGeneric nshift k0 k1 = do
   when (maxLeiosPointCount <= 0 || maxLeiosPointCount > 128) $
@@ -146,7 +139,7 @@ newHashTableLeiosTxCacheGeneric nshift k0 k1 = do
   pure
     LeiosTxCache
       { evictOlderThan = \boundary ->
-          MVar.modifyMVarMasked stateVar $ \st -> do
+          modifyState stateVar $ \st -> do
             let pruned = max (hsPrunedSlot st) boundary
                 (old, _kept) = Map.spanAntitone ((< pruned) . pointSlotNo) (hsPoints st)
                 !evPoints = Map.keysSet old
@@ -156,10 +149,10 @@ newHashTableLeiosTxCacheGeneric nshift k0 k1 = do
                 st{hsPrunedSlot = pruned}
                 (Map.toAscList old)
             pure (st', evPoints)
-      , insertBody = \point b ->
-          MVar.modifyMVarMasked stateVar $ \st -> insertBodyLocked ht st point b
+      , insertBody = \point eb ->
+          modifyState stateVar $ \st -> insertBodyLocked ht st point (packTxHashes eb)
       , insertLandedTxs = \point landed ->
-          MVar.modifyMVarMasked stateVar $ \st -> case Map.lookup point (hsPoints st) of
+          modifyState stateVar $ \st -> case Map.lookup point (hsPoints st) of
             Nothing -> do
               let !arrival = foldMap (bucketTxArrival TxEvicted . ltSize) landed
               pure (st, arrival)
@@ -169,22 +162,47 @@ newHashTableLeiosTxCacheGeneric nshift k0 k1 = do
           MVar.withMVar stateVar $ \_ -> k (lookupOne ht)
       }
 
+-- | Update the state and the table. See Note [Every update masks asynchronous
+-- exceptions].
+modifyState ::
+  IOLike m => MVar.StrictMVar m HtState -> (HtState -> m (HtState, r)) -> m r
+modifyState = MVar.modifyMVarMasked
+
+-- Note [Every update masks asynchronous exceptions]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+--
+-- The table is a mutable array outside the 'MVar': a peer thread killed
+-- halfway through an update gets its 'HtState' rolled back, but not the table
+-- entries it already wrote, and nothing will ever evict those.
+--
+-- No test covers this, for 'insertBody' or 'evictOlderThan': neither IOSimPOR
+-- nor a real thread killed at a random time lands the exception inside a walk
+-- over a body, and a pause point for a test would have to live in this module.
+
 {-------------------------------------------------------------------------------
   Bodies
 -------------------------------------------------------------------------------}
 
--- | A body the hash table can walk without building a 'TxHash' per tx: the
--- table's keys of its txs, by offset in body order.
-class HashTableBody b where
-  -- | How many txs the body references.
-  bodyTxCount :: b -> Int
+-- | What the table retains of a body to evict its point later: each referenced
+-- tx's hash, in body order, in one byte string at 32 bytes per tx, about as much
+-- as the body's own encoding takes. The table retains up to
+-- 'maxLeiosPointCount' (128) of them, of up to
+-- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize' (600 kB) each, so
+-- about 70 MB at worst; a decoded 'EndorserBlock' would cost several times
+-- more.
+newtype PackedTxHashes = MkPackedTxHashes SBS.ShortByteString
 
-  -- | The table's key of the tx the body references at this offset.
-  bodyTxKey :: b -> TxOffset -> HT.Key
+packTxHashes :: EndorserBlock -> PackedTxHashes
+packTxHashes = MkPackedTxHashes . mconcat . map (hashToBytesShort . fst) . endorserBlockReferences
 
-instance HashTableBody PackedEndorserBlock where
-  bodyTxCount b = SBS.length (packedTxHashes b) `div` 32
-  bodyTxKey b off = keyAt (packedTxHashes b) (32 * off)
+-- | How many txs the body references.
+packedTxCount :: PackedTxHashes -> Int
+packedTxCount (MkPackedTxHashes hashes) = SBS.length hashes `div` 32
+
+-- | The table's key of the tx the body references at this offset, read without
+-- building the tx's hash.
+bodyTxKey :: PackedTxHashes -> TxOffset -> HT.Key
+bodyTxKey (MkPackedTxHashes hashes) off = keyAt hashes (32 * off)
 
 -- | The 32-byte hash as the table's four-word 'HT.Key' (big-endian words).
 txHashKey :: TxHash -> HT.Key
@@ -210,19 +228,18 @@ keyAt bytes off = HT.Key (wordAt 0) (wordAt 8) (wordAt 16) (wordAt 24)
 -- | 'insertBody', holding the lock. See
 -- 'Ouroboros.Consensus.Leios.TxCache.Reference.insertBody'.
 insertBodyLocked ::
-  (PrimMonad m, HashTableBody b) =>
+  PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
-  b ->
-  m (HtState b, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
+  PackedTxHashes ->
+  m (HtState, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
 {-# SPECIALIZE insertBodyLocked ::
-  HashTableBody b =>
   HT.MutableHashTable (PrimState IO) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
-  b ->
-  IO (HtState b, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
+  PackedTxHashes ->
+  IO (HtState, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
   #-}
 insertBodyLocked ht st point b
   | pointSlotNo point < hsPrunedSlot st = ignore st
@@ -256,15 +273,15 @@ insertBodyLocked ht st point b
 -- Make this point the youngest reference of each tx the table holds, if it is
 -- younger, while summarising those txs and collecting their locations.
 insertNewPoint ::
-  (PrimMonad m, HashTableBody b) =>
+  PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
   PointId ->
-  b ->
-  m (HtState b, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
+  PackedTxHashes ->
+  m (HtState, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
 insertNewPoint ht st point pid b = do
-  let n = bodyTxCount b
+  let n = packedTxCount b
       go !off !aa !vv !located
         | off >= n = pure (aa, vv, located)
         | otherwise = do
@@ -303,10 +320,10 @@ insertNewPoint ht st point pid b = do
 
 -- | Evict the oldest retained point if 'maxLeiosPointCount' are retained.
 evictOldestIfFull ::
-  (PrimMonad m, HashTableBody b) =>
+  PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
-  m (HtState b)
+  HtState ->
+  m (HtState)
 evictOldestIfFull ht st = case Map.minViewWithKey (hsPoints st) of
   Just ((oldest, rp), _rest)
     | Map.size (hsPoints st) >= maxLeiosPointCount -> releasePoint ht st oldest rp
@@ -319,22 +336,21 @@ evictOldestIfFull ht st = case Map.minViewWithKey (hsPoints st) of
 -- location, forget's that the tx is located there (because the stored 'PointId'
 -- is now free!).
 releasePoint ::
-  (PrimMonad m, HashTableBody b) =>
+  PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
-  RetainedPoint b ->
-  m (HtState b)
+  RetainedPoint ->
+  m (HtState)
 {-# SPECIALIZE releasePoint ::
-  HashTableBody b =>
   HT.MutableHashTable (PrimState IO) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
-  RetainedPoint b ->
-  IO (HtState b)
+  RetainedPoint ->
+  IO (HtState)
   #-}
 releasePoint ht st point (MkRetainedPoint pid b) = do
-  forM_ [0 .. bodyTxCount b - 1] $ \off ->
+  forM_ [0 .. packedTxCount b - 1] $ \off ->
     void $ HT.alter ht (bodyTxKey b off) $ \case
       Nothing -> Nothing
       Just word
@@ -350,7 +366,7 @@ releasePoint ht st point (MkRetainedPoint pid b) = do
       }
 
 -- | Whether this point is younger than the retained point with this id.
-younger :: HtState b -> LeiosPoint -> Int -> Bool
+younger :: HtState -> LeiosPoint -> Int -> Bool
 younger st point i = maybe True (point >) (IntMap.lookup i (hsPointsById st))
 
 {-------------------------------------------------------------------------------
@@ -362,7 +378,7 @@ younger st point i = maybe True (point >) (IntMap.lookup i (hsPointsById st))
 insertLandedTx ::
   PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
   PointId ->
   FetchArrivalBytes ->
@@ -370,7 +386,7 @@ insertLandedTx ::
   m FetchArrivalBytes
 {-# SPECIALIZE insertLandedTx ::
   HT.MutableHashTable (PrimState IO) ->
-  HtState b ->
+  HtState ->
   LeiosPoint ->
   PointId ->
   FetchArrivalBytes ->
@@ -412,21 +428,20 @@ lookupOne ht txh =
 
 -- | Where each tx this body references landed, by offset, if the table knows.
 locateTxs ::
-  (PrimMonad m, HashTableBody b) =>
+  PrimMonad m =>
   HT.MutableHashTable (PrimState m) ->
-  HtState b ->
-  b ->
+  HtState ->
+  PackedTxHashes ->
   m (Map TxOffset TxLocation)
 {-# SPECIALIZE locateTxs ::
-  HashTableBody b =>
   HT.MutableHashTable (PrimState IO) ->
-  HtState b ->
-  b ->
+  HtState ->
+  PackedTxHashes ->
   IO (Map TxOffset TxLocation)
   #-}
 locateTxs ht st b = go 0 Map.empty
  where
-  n = bodyTxCount b
+  n = packedTxCount b
   go !off !located
     | off >= n = pure located
     | otherwise = do
@@ -506,7 +521,7 @@ withoutLoc w = w .&. complement locationMask
   locationMask = bit 63 .|. (0x7F `unsafeShiftL` 55) .|. (0xFFFFFF `unsafeShiftL` 31)
 
 -- | The tx's location, if it has one.
-locationOf :: HtState b -> Word64 -> Maybe TxLocation
+locationOf :: HtState -> Word64 -> Maybe TxLocation
 locationOf st w = do
   (i, off) <- locOf w
   src <- IntMap.lookup i (hsPointsById st)

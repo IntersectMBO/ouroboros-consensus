@@ -56,9 +56,9 @@ import qualified Ouroboros.Consensus.Util.NormalForm.StrictMVar as MVar
 -- 'defaultLeiosTxCacheShift', unless comparing against a differently sized
 -- 'newHashTableLeiosTxCache'.
 newPureLeiosTxCache ::
-  (IOLike m, ReferencesTxsByHash b) =>
+  IOLike m =>
   Int ->
-  m (LeiosTxCache m a v b)
+  m (LeiosTxCache m a v)
 newPureLeiosTxCache nshift = do
   var <- MVar.uncheckedNewMVar Pure.emptyLeiosTxCacheIndex
   pure
@@ -97,7 +97,7 @@ newPureLeiosTxCache nshift = do
 -- lookups always miss. For
 -- contexts that don't maintain the cache, such as tools that replay or forge
 -- blocks.
-nullLeiosTxCache :: Monad m => LeiosTxCache m a v b
+nullLeiosTxCache :: Monad m => LeiosTxCache m a v
 nullLeiosTxCache =
   LeiosTxCache
     { evictOlderThan = \_boundary -> pure Set.empty
