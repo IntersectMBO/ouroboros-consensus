@@ -34,8 +34,16 @@ module Ouroboros.Consensus.Leios.TxCache.API
 
 import Cardano.Crypto.Hash (Hash (UnsafeHash), hashToBytesShort)
 import Cardano.Slotting.Slot (SlotNo)
+import Control.Monad.ST (runST)
 import qualified Data.ByteString.Short as SBS
+import Data.ByteString.Short.Internal (ShortByteString (SBS))
 import Data.Maybe.Strict (StrictMaybe)
+import Data.Primitive.ByteArray
+  ( ByteArray (..)
+  , copyByteArray
+  , newByteArray
+  , unsafeFreezeByteArray
+  )
 import Data.Set (Set)
 import qualified Data.Vector.Unboxed as VU
 import Ouroboros.Consensus.Leios.Types
@@ -230,7 +238,14 @@ instance ReferencesTxsByHash PackedEndorserBlock where
   foldTxReferences f z (MkPackedEndorserBlock hashes sizes) =
     VU.ifoldl' (\acc i sz -> f acc (hashAt i) sz) z sizes
    where
-    hashAt i = UnsafeHash (SBS.take 32 (SBS.drop (32 * i) hashes))
+    -- Copies just the 32 bytes: 'SBS.drop' would copy the rest of the body
+    -- for every tx.
+    hashAt i = UnsafeHash $ case hashes of
+      SBS ba -> runST $ do
+        mba <- newByteArray 32
+        copyByteArray mba 0 (ByteArray ba) (32 * i) 32
+        ByteArray hash <- unsafeFreezeByteArray mba
+        pure (SBS hash)
 
 -- | Whether a tx the cache holds was applied, and what it records of the tx.
 data TxState a v
