@@ -127,7 +127,12 @@ import Ouroboros.Consensus.Util.IOLike
   , StrictTVar
   , atomically
   , evaluate
+  , getMonotonicTime
+  , diffTime
   , modifyMVar
+  , modifyTVar
+  , readTVarIO
+  , uncheckedNewTVarM
   , readTVar
   , retry
   , throwIO
@@ -299,16 +304,19 @@ processLeiosBlock ::
   Serialised EndorserBlock ->
   m ()
 processLeiosBlock ctx peer req bytes = do
+  (mark, emitMarks) <- newMarks lfcTracer point
   when (hashSerialisedEndorserBlock bytes /= requestedEbHash) $ do
     traceWith lfcTracer $
       TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
     throwIO $ ExnLeiosBlockWrongHash point (hashSerialisedEndorserBlock bytes)
   -- Decoded before taking the lock, which the replies of every peer share.
   verdict <- evaluate checkedEb
+  mark "decoded"
   -- Under the lock, decide what to do with this body. The point lacks the body
   -- until a reply's write settles, so another reply meanwhile is written
   -- too.
   disposition <- modifyMVar lfcOutstanding $ \outstanding -> do
+    mark "locked"
     -- Answered, so this request is no longer in flight.
     let cleaned = refundEbRequest peer point (lbrOfferedSize req) outstanding
     case verdict of
@@ -329,20 +337,25 @@ processLeiosBlock ctx peer req bytes = do
           -- write copies those rather than us fetching them again.
           (summary, fills) <-
             insertBody lfcTxCache point eb
+          mark "cacheInserted"
           pure (cleaned, BodyToWrite eb fills summary)
+  mark "unlocked"
   void $ tryPutMVar lfcReady ()
   case disposition of
     BodyTooBig exn -> do
       traceWith lfcTracer $
         TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
       throwIO exn
-    BodyDiscarded arrival -> traceWith lfcTracer $ TraceLeiosFetchClientBlockArrived peer point arrival
+    BodyDiscarded arrival -> do
+      traceWith lfcTracer $ TraceLeiosFetchClientBlockArrived peer point arrival
+      emitMarks "bodyDiscarded"
     BodyToWrite eb localFills summary -> do
       -- Settled only once the write lands, since the settle needs the offsets
       -- the point then holds. The client takes no other reply from this peer
       -- meanwhile.
-      heldOffs <- writeBodyWithLocalTxs ctx point eb localFills summary
-      settleBody ctx peer point eb heldOffs
+      heldOffs <- writeBodyWithLocalTxs mark ctx point eb localFills summary
+      settleBody mark ctx peer point eb heldOffs
+      emitMarks "bodyWritten"
   -- Checked last, so that the body is still taken: throwing it away would let
   -- a peer deny us an endorser block just by lowballing its own offer.
   when (ebBytesSize /= lbrOfferedSize req) $
@@ -397,6 +410,7 @@ data BodyDisposition
 -- allows.
 settleBody ::
   IOLike m =>
+  (String -> m ()) ->
   LeiosFetchClientContext m peer ->
   -- | the peer that sent it
   peer ->
@@ -404,8 +418,8 @@ settleBody ::
   EndorserBlock ->
   Set TxOffset ->
   m ()
-settleBody ctx peer point eb heldOffs = do
-  traces <- modifyMVar lfcOutstanding $ \outstanding ->
+settleBody mark ctx peer point eb heldOffs = do
+  traces <- modifyMVar lfcOutstanding $ \outstanding -> mark "settleLocked" >>
     case Map.lookup point (ebState outstanding) of
       Nothing -> pure (outstanding, \_now -> [arrived fetchArrivalEvicted])
       Just (MkEbState _onset BodyAcquired{}) -> pure (outstanding, \_now -> [arrived fetchArrivalExtra])
@@ -427,6 +441,7 @@ settleBody ctx peer point eb heldOffs = do
                   | Jobs.nullJobPool jobPool
                   ]
           )
+  mark "settleUnlocked"
   -- The write of these txs has landed at this point: record them, as fill
   -- sources for later endorser blocks referencing the same txs.
   _ <-
@@ -437,6 +452,7 @@ settleBody ctx peer point eb heldOffs = do
       | off <- Set.toList heldOffs
       , let (txHash, size) = refs IntMap.! off
       ]
+  mark "heldTxsLanded"
   void $ tryPutMVar lfcReady ()
   -- Read after emitting, so that the acquisitions' ages run until then.
   now <- systemTimeCurrent lfcSystemTime
@@ -479,14 +495,17 @@ settleBody ctx peer point eb heldOffs = do
 -- taking the body in, if it did.
 writeBodyWithLocalTxs ::
   IOLike m =>
+  (String -> m ()) ->
   LeiosFetchClientContext m peer ->
   LeiosPoint ->
   EndorserBlock ->
   LocalFills ->
   Maybe LeiosTxCacheInsertBodySummary ->
   m (Set TxOffset)
-writeBodyWithLocalTxs ctx point eb localFills summary = do
+writeBodyWithLocalTxs mark ctx point eb localFills summary = do
   MkLeiosMempoolTxs inMempool protVer <- lfcMempoolTxs (Set.fromList (map fst refs))
+  _ <- evaluate (Map.size inMempool)
+  mark "mempoolRead"
   let fromMempool =
         [ (off, txHash, bytes)
         | (off, (txHash, _size)) <- zip [0 ..] refs
@@ -503,6 +522,7 @@ writeBodyWithLocalTxs ctx point eb localFills summary = do
         , btsRemaining = length refs - length fills - length fromMempool
         }
       summary
+  mark "writeQueuing"
   heldOffs <-
     await
       =<< writeEbBody
@@ -511,6 +531,7 @@ writeBodyWithLocalTxs ctx point eb localFills summary = do
         eb
         fills
         (Map.fromList [(off, bytes) | (off, _txHash, bytes) <- fromMempool])
+  mark "writeLanded"
   -- After the write, so that the LeiosTxCache holds a tx only once the LeiosDB
   -- holds it (even though that's not fundamentally required). 'settleBody'
   -- lands the rest of what the point holds.
@@ -522,10 +543,24 @@ writeBodyWithLocalTxs ctx point eb localFills summary = do
       | (off, txHash, bytes) <- fromMempool
       , Set.member off heldOffs
       ]
+  mark "mempoolTxsLanded"
   pure heldOffs
  where
   MkLeiosFetchClientContext{lfcMempoolTxs, lfcTxCache, lfcWriter, lfcTracer} = ctx
   refs = endorserBlockReferences eb
+
+-- | TEMP: time the stages of taking a body in, from now.
+newMarks ::
+  IOLike m =>
+  Tracer m (TraceLeiosFetchClientEvent peer) ->
+  LeiosPoint ->
+  m (String -> m (), String -> m ())
+newMarks tracer point = do
+  t0 <- getMonotonicTime
+  marks <- uncheckedNewTVarM []
+  let mark l = getMonotonicTime >>= \t -> atomically (modifyTVar marks ((l, diffTime t t0) :))
+      emit what = readTVarIO marks >>= traceWith tracer . TraceLeiosFetchClientTimings point what . reverse
+  pure (mark, emit)
 
 -- | 'lfcMempoolTxs' for a node that takes no txs from a mempool: none, with
 -- version 0, which therefore describes no tx.
@@ -553,10 +588,14 @@ acquireForgedEb ::
   ForgedEndorserBlock ->
   m ()
 acquireForgedEb ctx elId forged = do
+  (mark, emitMarks) <- newMarks lfcTracer point
   _ <- insertBody lfcTxCache point eb
+  mark "cacheInserted"
   written <-
     writeEbBody lfcWriter point eb mempty (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
+  mark "writeQueued"
   _ <- await written
+  mark "writeLanded"
   -- The write of these txs has landed at this point: record them, as fill
   -- sources for later endorser blocks referencing the same txs.
   _ <-
@@ -566,7 +605,9 @@ acquireForgedEb ctx elId forged = do
       [ MkLandedTx off txHash size (TxValidated (forgedEbTxsProtVer forged))
       | (off, (txHash, size)) <- zip [0 ..] refs
       ]
+  mark "txsLanded"
   (onset, acquired) <- modifyMVar lfcOutstanding $ \outstanding -> do
+    mark "locked"
     let (outstanding', acquired) = holdForgedEb elId ebHash (encodeEndorserBlockSize eb) outstanding
     atomically $ mapM_ lfcNotify acquired
     pure
@@ -578,6 +619,7 @@ acquireForgedEb ctx elId forged = do
     traceWith lfcTracer . \case
       AcquiredEb{} -> TraceLeiosFetchClientBlockAcquired point (ageAt now onset)
       AcquiredEbTxs{} -> TraceLeiosFetchClientBlockTxsAcquired point (ageAt now onset)
+  emitMarks "forged"
  where
   MkLeiosFetchClientContext
     { lfcTxCache
