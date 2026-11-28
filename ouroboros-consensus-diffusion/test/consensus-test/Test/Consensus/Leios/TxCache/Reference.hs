@@ -21,7 +21,6 @@ import qualified Data.Set as Set
 import Data.Word (Word64, Word8)
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LeiosTxCacheInsertBodySummary (..)
-  , ReferencesTxsByHash (..)
   , TxArrivalPrior (..)
   , TxState (..)
   , defaultLeiosTxCacheShift
@@ -29,11 +28,13 @@ import Ouroboros.Consensus.Leios.TxCache.API
   )
 import Ouroboros.Consensus.Leios.TxCache.Reference
 import Ouroboros.Consensus.Leios.Types
-  ( EndorserBlockHash
+  ( EndorserBlock
+  , EndorserBlockHash
   , LeiosPoint (..)
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , mkEndorserBlock
   )
 import Test.Tasty (TestTree, adjustOption, testGroup)
 import Test.Tasty.HUnit (Assertion, testCase, (@?=))
@@ -129,14 +130,11 @@ tests =
 -------------------------------------------------------------------------------}
 
 -- | The tx payloads are 'Int' so 'lookupTx' results are distinguishable.
-type Idx = LeiosTxCacheIndex Int Int TestBody
+type Idx = LeiosTxCacheIndex Int Int
 
--- | A body carrying its tx hashes.
-newtype TestBody = TestBody [TxHash]
-  deriving (Eq, Show)
-
-instance ReferencesTxsByHash TestBody where
-  foldTxReferences f z (TestBody hs) = List.foldl' f z hs
+-- | A body referencing these txs.
+ebOf :: [TxHash] -> EndorserBlock
+ebOf txs = mkEndorserBlock [(txh, 1) | txh <- txs]
 
 empty :: Idx
 empty = emptyLeiosTxCacheIndex
@@ -162,7 +160,7 @@ insert ::
   (Idx, Maybe LeiosTxCacheInsertBodySummary, [(TxOffset, Maybe TxLocation)])
 insert s e ts idx =
   let (idx', (summary, located)) =
-        insertBody (2 ^ defaultLeiosTxCacheShift) (pointAt s e) (TestBody (map txhOf ts)) idx
+        insertBody (2 ^ defaultLeiosTxCacheShift) (pointAt s e) (ebOf (map txhOf ts)) idx
    in (idx', summary, [(off, Map.lookup off located) | off <- [0 .. length ts - 1]])
 
 -- | Take in the body of EB @e@, referencing these txs, at slot @s@.

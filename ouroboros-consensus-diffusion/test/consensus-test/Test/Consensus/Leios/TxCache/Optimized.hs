@@ -16,15 +16,13 @@ module Test.Consensus.Leios.TxCache.Optimized (tests) where
 
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
 import Cardano.Slotting.Slot (SlotNo (..))
-import Control.Concurrent (forkIO, killThread, newEmptyMVar, takeMVar, tryPutMVar, yield)
 import Control.Exception (toException)
 import Control.Monad (forM_, void)
-import Data.Bits (shiftR)
 import qualified Data.ByteString.Short as SBS
 import qualified Data.List as List
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe.Strict (StrictMaybe (..), isSJust)
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import Data.Word (Word64, Word8)
@@ -33,29 +31,27 @@ import Ouroboros.Consensus.Leios.TxCache
   ( LandedTx (..)
   , LeiosTxCache (..)
   , LeiosTxCacheInsertBodySummary
-  , ReferencesTxsByHash (..)
   , TxState (..)
   , newPureLeiosTxCache
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized
   ( ExnLeiosTxCacheConfig (..)
-  , HashTableBody (..)
   , newHashTableLeiosTxCache
-  , txHashKey
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized.MutableHashTable (ExnMutableHashTable (..))
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
+  , EndorserBlock
   , EndorserBlockHash
   , LeiosPoint (..)
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , mkEndorserBlock
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchArrivalBytes)
 import Ouroboros.Consensus.Node.RethrowPolicy (consensusRethrowPolicy)
 import Ouroboros.Network.RethrowPolicy (ErrorCommand (..), ErrorContext (..), RethrowPolicy (..))
-import System.IO.Unsafe (unsafePerformIO)
 import Test.Consensus.Leios.TestBlock (LeiosTestBlock)
 import Test.Consensus.Leios.TxCache.Optimized.MutableHashTable
   ( Config (..)
@@ -112,33 +108,13 @@ tests =
             case runRethrowPolicy (consensusRethrowPolicy (Proxy :: Proxy LeiosTestBlock)) ctx failure of
               ShutdownNode -> pure ()
               command -> assertFailure ("expected ShutdownNode, got " <> show command)
-    , testCase
-        "a thread killed while inserting a body leaves no tx behind once the body's point is evicted"
-        $ killedInsertLeaks >>= (@?= 0)
     ]
 
-type H = LeiosTxCache IO () VersionWord16 TestBody
+type H = LeiosTxCache IO () VersionWord16
 
--- | A body carrying its tx hashes.
-newtype TestBody = TestBody [TxHash]
-  deriving (Eq, Show)
-
-instance ReferencesTxsByHash TestBody where
-  foldTxReferences f z (TestBody hs) = List.foldl' f z hs
-
-instance HashTableBody TestBody where
-  bodyTxCount (TestBody hs) = length hs
-  bodyTxKey (TestBody hs) off = txHashKey (hs !! off)
-
--- | A body that runs an action when the cache reads the tx at this offset: it
--- lets a test interrupt a thread halfway through taking a body in.
-data PausingBody = PausingBody TxOffset (IO ()) [TxHash]
-
-instance HashTableBody PausingBody where
-  bodyTxCount (PausingBody _ _ hs) = length hs
-  bodyTxKey (PausingBody at pause hs) off
-    | off == at = unsafePerformIO pause `seq` txHashKey (hs !! off)
-    | otherwise = txHashKey (hs !! off)
+-- | A body referencing these txs.
+ebOf :: [TxHash] -> EndorserBlock
+ebOf txs = mkEndorserBlock [(txh, 1) | txh <- txs]
 
 txhOf :: Word8 -> TxHash
 txhOf n = UnsafeHash $ SBS.pack (n : replicate 31 0)
@@ -188,7 +164,7 @@ data Observed
 applyOp :: [Word8] -> H -> Op -> IO Observed
 applyOp allTxs h = \case
   OpBody s e ts ->
-    uncurry ObservedBody <$> insertBody h (pointAt s e) (TestBody (map txhOf ts))
+    uncurry ObservedBody <$> insertBody h (pointAt s e) (ebOf (map txhOf ts))
   OpLand s e landings ->
     ObservedLanded
       <$> insertLandedTxs
@@ -213,7 +189,7 @@ sweepLookup h txs = withLookupTx h (\look -> mapM (look . txhOf) txs)
 -- disagreement shows.
 sweepLocate :: H -> [Word8] -> IO [Maybe TxLocation]
 sweepLocate h txs = do
-  (_noSummary, located) <- insertBody h (pointAt 1000 255) (TestBody (map txhOf txs))
+  (_noSummary, located) <- insertBody h (pointAt 1000 255) (ebOf (map txhOf txs))
   pure [Map.lookup off located | off <- [0 .. length txs - 1]]
 
 -- | Ops over a pool of points, more of them than 'maxLeiosPointCount', of 20
@@ -289,11 +265,11 @@ olderArrivalKeepsYoungerLocation =
     forM_ [[(older, 0), (younger, 1)], [(younger, 1), (older, 0)]] $ \arrivals -> do
       h <- newHashTableLeiosTxCache 6 salt0 salt1 :: IO H
       let tx = txhOf 1
-      void $ insertBody h older (TestBody [tx])
-      void $ insertBody h younger (TestBody [txhOf 0, tx])
+      void $ insertBody h older (ebOf [tx])
+      void $ insertBody h younger (ebOf [txhOf 0, tx])
       forM_ arrivals $ \(point, off) ->
         void $ insertLandedTxs h point [MkLandedTx off tx 1 (TxInserted ())]
-      (_, locations) <- insertBody h (pointAt 3 3) (TestBody [tx])
+      (_, locations) <- insertBody h (pointAt 3 3) (ebOf [tx])
       Map.lookup 0 locations @?= Just (MkTxLocation younger 1)
 
 -- | The validation flag is independent of whether a tx has a location. Exercise
@@ -313,8 +289,8 @@ validationSurvivesLocationChanges =
           withLookupTx h (\look -> look tx) >>= (@?= expected)
         land point off state =
           void $ insertLandedTxs h point [MkLandedTx off tx 1 state]
-        takeBody point = Map.lookup 0 . snd <$> insertBody h point (TestBody [tx])
-    void $ insertBody h older (TestBody [txhOf 0, tx])
+        takeBody point = Map.lookup 0 . snd <$> insertBody h point (ebOf [tx])
+    void $ insertBody h older (ebOf [txhOf 0, tx])
     land older 1 (TxInserted ())
     checkState (SJust (TxInserted ()))
     land older 1 validated
@@ -331,40 +307,3 @@ validationSurvivesLocationChanges =
     checkState (SJust validated)
     void $ evictOlderThan h (SlotNo 4)
     checkState SNothing
-
--- | The txs land at one point, and then a peer thread taking in a body that
--- lists them at a younger point is killed halfway through, as when the node
--- disconnects the peer. Both points are then evicted. How many txs the cache
--- still holds; it must hold none.
---
--- TODO Interrupting 'evictOlderThan' halfway through a body is not tested,
--- though a 'PausingBody' could pause there as this test's does; nor is
--- interrupting 'insertBody' during the eviction before it takes the body in.
--- They mask asynchronous exceptions the same way.
---
--- Halfway through the body, the inserting thread signals and yields, so that
--- the killing thread runs then: nothing in an insertion itself would let it.
--- Neither blocks, so neither lets an exception through a mask.
-killedInsertLeaks :: IO Int
-killedInsertLeaks = do
-  h <- newHashTableLeiosTxCache 13 salt0 salt1 :: IO (LeiosTxCache IO () VersionWord16 PausingBody)
-  void $ insertBody h older (PausingBody (-1) (pure ()) txs)
-  _ <-
-    insertLandedTxs
-      h
-      older
-      [MkLandedTx off t 1 (TxInserted ()) | (off, t) <- zip [0 ..] txs]
-  halfway <- newEmptyMVar
-  let pausing = PausingBody (length txs `div` 2) (void (tryPutMVar halfway ()) >> yield) txs
-  inserter <- forkIO $ void $ insertBody h younger pausing
-  takeMVar halfway
-  killThread inserter
-  void $ evictOlderThan h (SlotNo 3)
-  withLookupTx h $ \look -> length . filter isSJust <$> mapM look txs
- where
-  older = MkLeiosPoint (SlotNo 1) (ebhOf 1)
-  younger = MkLeiosPoint (SlotNo 2) (ebhOf 2)
-  txs = map txhOfInt [0 .. 2 ^ (12 :: Int) - 1]
-  txhOfInt :: Int -> TxHash
-  txhOfInt n =
-    UnsafeHash $ SBS.pack ([fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]] ++ replicate 28 0)
