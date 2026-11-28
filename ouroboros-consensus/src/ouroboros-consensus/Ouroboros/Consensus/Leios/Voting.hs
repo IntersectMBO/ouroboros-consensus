@@ -28,7 +28,6 @@ module Ouroboros.Consensus.Leios.Voting
 import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
 import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId, leiosSignContext)
 import Cardano.Ledger.BaseTypes (unboundRational)
-import Cardano.Ledger.Binary (Version)
 import Control.Applicative (empty, (<|>))
 import qualified Control.Concurrent.Class.MonadSTM as LazySTM
 import Control.Monad (mfilter, unless, void, when)
@@ -75,6 +74,7 @@ import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.Ledger.Abstract (LedgerConfig, LedgerState)
 import Ouroboros.Consensus.Ledger.Extended (ledgerState)
+import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol, ledgerViewForecastAt)
 import Ouroboros.Consensus.Leios.AnnounceState
   ( AnnounceState
@@ -129,7 +129,7 @@ data VotingEnv m blk = MkVotingEnv
   { votingConfig :: TopLevelConfig blk
   , votingChainDB :: ChainDB m blk
   , votingLeiosDb :: LeiosDbHandle m
-  , votingTxCache :: LeiosTxCache m () Version PackedEndorserBlock
+  , votingTxCache :: LeiosTxCache m () VersionWord16 PackedEndorserBlock
   -- ^ Which transactions the node validated already, and under which major
   -- protocol version.
   , votingAnnounceState :: AnnounceState m blk
@@ -493,7 +493,7 @@ validateAcquiredEb ::
   LedgerConfig blk ->
   ChainDB m blk ->
   LeiosDbHandle m ->
-  LeiosTxCache m () Version b ->
+  LeiosTxCache m () VersionWord16 b ->
   LeiosPoint ->
   -- | The block that announced it
   RealPoint blk ->

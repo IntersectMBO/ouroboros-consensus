@@ -13,7 +13,6 @@ import Cardano.Crypto.DSIGN.Class (genKeyDSIGN)
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
 import Cardano.Crypto.Leios (LeiosCert, LeiosSigningKey)
 import Cardano.Crypto.Seed (mkSeedFromBytes)
-import Cardano.Ledger.Binary (Version)
 import Control.Concurrent.Class.MonadSTM.Strict
   ( atomically
   , modifyTVar
@@ -44,6 +43,7 @@ import Ouroboros.Consensus.Block.Forging
   , ForgeStateUpdateInfo (..)
   , MkBlockForging (..)
   )
+import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..), LeiosAcquisitions (..))
 import Ouroboros.Consensus.Leios.TxCache
   ( LandedTx (..)
@@ -226,7 +226,7 @@ data Voting = Voting
   , validating :: SlotNo -> DiffTime
   -- ^ Beyond what validating takes in the simulation, by the slot of the
   -- endorser block.
-  , validatedBefore :: Map TxHash Version
+  , validatedBefore :: Map TxHash VersionWord16
   -- ^ The transactions the node validated before it acquires each endorser block.
   }
 
@@ -252,7 +252,7 @@ data Outcome = Outcome
   , validated :: [(Int, Int)]
   -- ^ For each endorser block the node validated, how many transactions it reapplied
   -- and how many it validated in full.
-  , validatedAfter :: Map TxHash Version
+  , validatedAfter :: Map TxHash VersionWord16
   -- ^ The transactions the node validated, once it stopped.
   }
 

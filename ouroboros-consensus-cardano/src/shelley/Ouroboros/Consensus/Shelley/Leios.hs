@@ -46,6 +46,7 @@ import qualified GHC.IsList as IsList
 import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Ledger.Abstract
+import Ouroboros.Consensus.Ledger.SupportsMempool (toVersionWord16)
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Leios.Types
   ( LeiosPoint (..)
@@ -186,7 +187,7 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised s
   -- The endorser block's slot is also its announcer's.
   slot = fromWithOrigin (SlotNo 0) (getTipSlot st)
 
-  protocolVersion = SL.pvMajor $ getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
+  protocolVersion = toVersionWord16 . SL.pvMajor $ getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
 
   go off reBuilder summary = \case
     [] -> case finalizeEbReBuilder reBuilder of
