@@ -97,7 +97,6 @@ import Cardano.Ledger.BaseTypes (Milliseconds32 (..))
 import Cardano.Ledger.Binary
   ( DecCBOR (..)
   , DecoderError (..)
-  , Version
   , decodeFullAnnotator
   )
 import Cardano.Ledger.Binary.Plain (decodeRecordNamed)
