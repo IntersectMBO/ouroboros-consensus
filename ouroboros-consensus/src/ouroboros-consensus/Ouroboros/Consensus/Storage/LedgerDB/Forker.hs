@@ -45,7 +45,7 @@ module Ouroboros.Consensus.Storage.LedgerDB.Forker
   , ResolveBlock
   , ResolveEndorserBlock
   , ExnUndecodableEndorserBlock (..)
-  , applyCertifiedEndorserBlock
+  , applyEndorserBlockIfCertified
   , SuccessForkerAction (..)
   , ValidateArgs (..)
   , ValidateResult (..)
@@ -119,7 +119,7 @@ data Forker m l blk = Forker
   -- and not by the LedgerDB.
   , -- Queries
 
-    forkerReadTables :: !(LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK))
+    forkerReadTables :: !(ReadLedgerTables m blk)
   -- ^ Read ledger tables from disk.
   , forkerRangeReadTables ::
       !(RangeQueryPrevious blk -> m (LedgerTables blk ValuesMK, Maybe (TxIn blk)))
@@ -262,7 +262,7 @@ type ReadOnlyForker :: (Type -> Type) -> StateKind -> Type -> Type
 data ReadOnlyForker m l blk = ReadOnlyForker
   { roforkerClose :: !(m ())
   -- ^ See 'forkerClose'
-  , roforkerReadTables :: !(LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK))
+  , roforkerReadTables :: !(ReadLedgerTables m blk)
   -- ^ See 'forkerReadTables'
   , roforkerRangeReadTables ::
       !(RangeQueryPrevious blk -> m (LedgerTables blk ValuesMK, Maybe (TxIn blk)))
@@ -505,7 +505,7 @@ applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
     m (Either (AnnLedgerError l blk) (l blk DiffMK))
   withValues blk f = do
     l <- atomically $ forkerGetLedgerState fo
-    (vs, finish) <- applyCertifiedEndorserBlock cfg doResolveEb (forkerReadTables fo) blk l
+    (vs, finish) <- applyEndorserBlockIfCertified cfg doResolveEb (forkerReadTables fo) blk l
     fmap finish <$> f vs
 
 -- | Prepare to apply a block on a state.
@@ -513,7 +513,7 @@ applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
 -- A block containing a Leios certificate applies after the endorser block it
 -- certifies, which applies on the state its predecessor left, and whose
 -- differences come first.
-applyCertifiedEndorserBlock ::
+applyEndorserBlockIfCertified ::
   (ApplyBlock l blk, BlockSupportsLeios blk, l ~ ExtLedgerState, MonadThrow m) =>
   LedgerCfg l blk ->
   ResolveEndorserBlock m ->
@@ -526,7 +526,7 @@ applyCertifiedEndorserBlock ::
     , -- Prepends the diffs of the endorser block once we have applied the blk.
       l blk DiffMK -> l blk DiffMK
     )
-applyCertifiedEndorserBlock cfg doResolveEb readTables blk st =
+applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
   case ledgerAnnouncedLeiosPoint (ledgerState st) <* blockLeiosCert blk of
     Nothing -> do
       values <- readTables keys

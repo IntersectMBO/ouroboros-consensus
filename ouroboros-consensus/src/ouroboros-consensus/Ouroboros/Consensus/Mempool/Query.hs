@@ -48,7 +48,7 @@ implGetSnapshotFor ::
   TickedLedgerState blk DiffMK ->
   -- | A function that returns values corresponding to the given keys for
   -- the unticked ledger state.
-  (LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)) ->
+  ReadLedgerTables m blk ->
   m (MempoolSnapshot blk)
 implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnvTracer, mpEnvStateVar, mpEnvTimeoutConfig} slot tickedLedgerSt readTables = do
   start <- getMonotonicTime
@@ -143,7 +143,7 @@ revalidateUntilTimeout ::
   -- | Transactions reapplied per step, bounding the time limit overshoot.
   Int ->
   -- | Read the values for the given keys at the (unticked) base ledger state.
-  (LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)) ->
+  ReadLedgerTables m blk ->
   -- | Revalidate state to step.
   RevalidateTxsResult blk ->
   -- | The transactions to reapply, in ticket order.

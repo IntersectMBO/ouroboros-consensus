@@ -186,7 +186,7 @@ data Mempool m blk = Mempool
   , getSnapshotFor ::
       SlotNo ->
       TickedLedgerState blk DiffMK ->
-      (LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)) ->
+      ReadLedgerTables m blk ->
       m (MempoolSnapshot blk)
   -- ^ Get a snapshot of the mempool state that is valid with respect to
   -- the given ledger state

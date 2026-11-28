@@ -61,7 +61,7 @@ import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Storage.LedgerDB.API
 import Ouroboros.Consensus.Storage.LedgerDB.Forker
   ( ResolveEndorserBlock
-  , applyCertifiedEndorserBlock
+  , applyEndorserBlockIfCertified
   )
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Network.AnchoredSeq hiding
@@ -259,7 +259,7 @@ reapplyBlock ::
   m (StateRef m l blk)
 reapplyBlock evs cfg doResolveEb b db = do
   let StateRef st tbs = currentHandle db
-  (vals, finish) <- applyCertifiedEndorserBlock cfg doResolveEb (read tbs st) b st
+  (vals, finish) <- applyEndorserBlockIfCertified cfg doResolveEb (read tbs st) b st
   let st' = finish $ tickThenReapply evs cfg b vals
       newst = forgetLedgerTables st'
 

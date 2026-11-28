@@ -377,7 +377,7 @@ applyShelleyTx cfg wti slot (ShelleyTx _ tx) st0 = do
       (SL.mkMempoolEnv innerSt slot)
       (SL.mkMempoolState innerSt)
       wti
-      tx
+      (SL.unwrapMempoolTx tx)
 
   let st' :: TickedLedgerState (ShelleyBlock proto era) DiffMK
       st' =

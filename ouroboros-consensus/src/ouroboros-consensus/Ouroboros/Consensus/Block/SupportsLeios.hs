@@ -3,7 +3,6 @@
 -- | See 'BlockSupportsLeios'.
 module Ouroboros.Consensus.Block.SupportsLeios
   ( BlockSupportsLeios (..)
-  , ReadLedgerTables
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
@@ -12,8 +11,8 @@ module Ouroboros.Consensus.Block.SupportsLeios
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Ledger.Binary (DecoderError (DecoderErrorCustom))
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
-import Ouroboros.Consensus.Ledger.Tables.Basics (LedgerTables)
-import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK, KeysMK, ValuesMK)
+import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
+import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
 import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
 
 -- | What a block and its ledger say about Leios.
@@ -22,13 +21,13 @@ class BlockSupportsLeios blk where
   -- endorser block its predecessor announced.
   blockLeiosCert :: blk -> Maybe LeiosCert
 
-  -- | The endorser block the tip of the ledger state announced, if any, as the
-  -- ledger records it to check a certificate against.
+  -- | The endorser block announced by the last block applied to reach this
+  -- state, if any, as the ledger records it to check a certificate against.
   ledgerAnnouncedLeiosPoint :: LedgerState blk mk -> Maybe LeiosPoint
 
-  -- | Apply the endorser block the tip of the ledger state announced, without
-  -- validating its transactions: the certificate of the next block vouches
-  -- for them.
+  -- | Apply the endorser block announced by the last block applied to reach
+  -- this state, without validating its transactions: the certificate of the
+  -- next block vouches for them.
   --
   -- The endorser block decodes in the era of the state, as certification never
   -- crosses eras.
@@ -39,12 +38,6 @@ class BlockSupportsLeios blk where
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
     m (Either DecoderError (LedgerState blk DiffMK))
-
--- | Read the values of the given keys from the ledger tables of a state.
---
--- Reading lives in @m@ because the tables may be on disk. It yields the
--- values of those keys that exist in the tables.
-type ReadLedgerTables m blk = LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)
 
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert

@@ -446,7 +446,7 @@ revalidateTxsFor ::
   (Monad m, LedgerSupportsMempool blk, HasTxId (GenTx blk)) =>
   -- | Read the values for the given keys at the base ledger state (e.g.
   -- 'roforkerReadTables' of a forker at that state).
-  (LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)) ->
+  ReadLedgerTables m blk ->
   MempoolCapacityBytesOverride ->
   LedgerConfig blk ->
   SlotNo ->
@@ -490,7 +490,7 @@ revalidateTxsFor' ::
   (Monad m, LedgerSupportsMempool blk, HasTxId (GenTx blk)) =>
   -- | Read the values for the given keys at the base ledger state (e.g.
   -- 'roforkerReadTables' of a forker at that state).
-  (LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)) ->
+  ReadLedgerTables m blk ->
   MempoolCapacityBytesOverride ->
   LedgerConfig blk ->
   SlotNo ->

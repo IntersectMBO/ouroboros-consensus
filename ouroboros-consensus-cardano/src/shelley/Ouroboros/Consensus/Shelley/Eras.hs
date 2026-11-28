@@ -74,7 +74,9 @@ import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
 import Lens.Micro
 import NoThunks.Class (NoThunks)
-import Ouroboros.Consensus.Ledger.SupportsMempool (WhetherToIntervene (..))
+import Ouroboros.Consensus.Ledger.SupportsMempool
+  ( WhetherToIntervene (..)
+  )
 import Ouroboros.Consensus.Peras.Params
   ( PerasEnabled
   , PerasRoundLength
@@ -134,7 +136,7 @@ class
     SL.LedgerEnv era ->
     SL.LedgerState era ->
     WhetherToIntervene ->
-    SL.MempoolTx era ->
+    Core.Tx TopTx era ->
     Except
       (SL.ApplyTxError era)
       ( SL.LedgerState era
@@ -194,7 +196,7 @@ defaultApplyShelleyBasedTx ::
   SL.LedgerEnv era ->
   SL.LedgerState era ->
   WhetherToIntervene ->
-  SL.MempoolTx era ->
+  Core.Tx TopTx era ->
   Except
     (SL.ApplyTxError era)
     ( SL.LedgerState era
@@ -202,7 +204,8 @@ defaultApplyShelleyBasedTx ::
     )
 defaultApplyShelleyBasedTx globals ledgerEnv mempoolState _wti tx =
   liftEither $
-    SL.applyTxWithFullValidation
+    SL.internalApplyTxWithValidation
+      ValidateAll
       globals
       ledgerEnv
       mempoolState
@@ -307,7 +310,7 @@ applyAlonzoBasedTx ::
   SL.LedgerEnv era ->
   SL.LedgerState era ->
   WhetherToIntervene ->
-  SL.MempoolTx era ->
+  Core.Tx TopTx era ->
   Except
     (SL.ApplyTxError era)
     ( SL.LedgerState era
@@ -315,21 +318,18 @@ applyAlonzoBasedTx ::
     )
 applyAlonzoBasedTx globals ledgerEnv mempoolState wti tx = do
   (mempoolState', vtx) <-
-    applyWithFullValidation intervenedTx
-      `catchError` handler
+    (`catchError` handler) $
+      defaultApplyShelleyBasedTx
+        globals
+        ledgerEnv
+        mempoolState
+        wti
+        intervenedTx
   pure (mempoolState', vtx)
  where
-  -- A corrected flag makes it a transaction the mempool cannot receive, so
-  -- it is applied as a plain transaction rather than a 'MempoolTx'.
-  applyWithFullValidation =
-    liftEither . SL.internalApplyTxWithValidation ValidateAll globals ledgerEnv mempoolState
-
   intervenedTx = case wti of
-    DoNotIntervene -> withPhase2Validity L.Phase2Valid
-    Intervene -> SL.unwrapMempoolTx tx
-
-  withPhase2Validity validity =
-    SL.unwrapMempoolTx tx & Core.isPhase2ValidTxL .~ validity
+    DoNotIntervene -> tx & Core.isPhase2ValidTxL .~ L.Phase2Valid
+    Intervene -> tx
 
   handler e = case (wti, e) of
     (DoNotIntervene, err)
@@ -343,7 +343,12 @@ applyAlonzoBasedTx globals ledgerEnv mempoolState wti tx = do
           -- TODO 'applyTx' et al needs to include a return value indicating
           -- whether we took this branch; it's a reason to disconnect from
           -- the peer who sent us the incorrect flag (ie Issue #3276)
-          applyWithFullValidation (withPhase2Validity L.Phase2Invalid)
+          defaultApplyShelleyBasedTx
+            globals
+            ledgerEnv
+            mempoolState
+            wti
+            (tx & Core.isPhase2ValidTxL .~ L.Phase2Invalid)
     _ -> throwError e
 
 -- reject the transaction, protecting the local wallet
