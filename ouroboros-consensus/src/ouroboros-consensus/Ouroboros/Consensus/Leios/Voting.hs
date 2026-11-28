@@ -349,6 +349,9 @@ runLeiosVoting env keys = do
               , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
               , voteWindow = electionWindow
               }
+      -- The vote state keeps one vote per seat and election slot. This is what
+      -- stops a target from voting again after a cancelled one in its slot has
+      -- already voted.
       case partition ((== Added) . snd) results of
         ([], (_, result) : _) -> throwError (VoteNotAdded result)
         (added, _) -> pure (map fst added)
