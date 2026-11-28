@@ -25,10 +25,14 @@ import qualified TextBuilder as Builder
 --
 -- Before those five operations run, the node reads the ledger tables
 -- that the block needs (e.g. the on-disk backend's UTxO-table, if the
--- on-disk backend is used). This is the tables read. 'totalTime',
+-- on-disk backend is used). This is the tables read. If the block
+-- certifies an endorser block, the node also resolves and applies that
+-- endorser block first, reading the tables it needs too. 'totalTime',
 -- 'mut', 'gc', 'majGcCount', 'minGcCount' and 'allocatedBytes' cover
--- the tables read and the five operations together. 'tableReadTime'
--- and 'mut_tableRead' report the costs of table read on its own.
+-- all of it together. 'tableReadTime' and 'mut_tableRead' report the
+-- costs of the tables reads on their own, and 'endorserBlockTime' and
+-- 'mut_endorserBlock' those of the endorser block apart from its tables
+-- read.
 --
 -- It is up to the user of a slot data point to decide which units the data
 -- represent (eg milliseconds, nanoseconds, etc)
@@ -56,6 +60,13 @@ data SlotDataPoint
   -- GC.mutator_elapsed_ns, which is elapsed time minus GC time.
   -- 'tableReadTime' minus this value is the GC time inside the table
   -- read.
+  , endorserBlockTime :: !Int64
+  -- ^ Elapsed time spent resolving and applying the endorser block the
+  -- block certifies, apart from its tables read. Zero if the block
+  -- certifies none. 'totalTime' already counts this time.
+  , mut_endorserBlock :: !Int64
+  -- ^ Time the mutator ran while resolving and applying the endorser
+  -- block, apart from its tables read.
   , majGcCount :: !Word32
   -- ^ Total number of __major__ garbage collections that took place
   -- during the tables read and the 5 ledger operations at 'slot'.
