@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 
-module Test.Consensus.Shelley.GenTxInBlock (tests) where
+module Test.Consensus.Shelley.GenBlockTx (tests) where
 
 import qualified Cardano.Ledger.Api as L
 import Cardano.Ledger.Core (TopTx, Tx, mkBasicBlockBody, txSeqBlockBodyL)
@@ -14,56 +14,56 @@ import qualified Data.Sequence.Strict as Seq
 import Lens.Micro ((&), (.~))
 import qualified Ouroboros.Consensus.HardFork.Combinator as HFC
 import qualified Ouroboros.Consensus.HardFork.Combinator.Embed.Unary as Unary
-import Ouroboros.Consensus.Ledger.SupportsMempool
-  ( HasTxs (..)
-  , extractAsMempoolTxs
-  )
 import Ouroboros.Consensus.Shelley.HFEras (StandardConwayBlock, StandardDijkstraBlock)
 import Ouroboros.Consensus.Shelley.Ledger.Block (ShelleyBlock (..), mkShelleyBlock)
-import Ouroboros.Consensus.Shelley.Ledger.Mempool
-  ( GenTx (ShelleyTx)
-  , GenTxInBlock (ShelleyTxInBlock)
-  )
+import Ouroboros.Consensus.Shelley.Ledger.Mempool (GenTx (ShelleyTx))
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
+import Test.Consensus.Shelley.BlockTxs (GenBlockTx (ShelleyBlockTx))
 import Test.Consensus.Shelley.Examples (examplesConway, examplesDijkstra)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
+import Test.Util.BlockTxs
+  ( GenBlockTx (HardForkGenBlockTx)
+  , HasBlockTxs (..)
+  , OneEraGenBlockTx (..)
+  )
 import Test.Util.Serialisation.Examples (Examples, Labelled)
 import qualified Test.Util.Serialisation.Examples as Examples
 
 tests :: TestTree
 tests =
   testGroup
-    "GenTxInBlock"
+    "GenBlockTx"
     [ testCase "extraction preserves full Dijkstra transactions and their validity flags" $
-        [tx | ShelleyTxInBlock tx <- extractTxs dijkstraBlock] @?= dijkstraTxs
+        [tx | ShelleyBlockTx tx <- extractTxs dijkstraBlock] @?= dijkstraTxs
     , testCase "Dijkstra resubmission resets the flag without changing other transaction fields" $ do
         let submitted :: GenTx StandardDijkstraBlock
-            submitted = txInBlockToMempoolTx (ShelleyTxInBlock invalidDijkstraTx)
+            submitted = blockTxToMempoolTx (ShelleyBlockTx invalidDijkstraTx)
             ShelleyTx _ tx = submitted
         unwrapMempoolTx tx @?= (invalidDijkstraTx & L.isPhase2ValidTxL .~ L.Phase2Valid)
     , testCase "Conway resubmission retains its accepted validity flag" $ do
         let ShelleyTx _ exampleTx = example Examples.exampleGenTx examplesConway
             invalidTx = unwrapMempoolTx exampleTx & L.isPhase2ValidTxL .~ L.Phase2Invalid
             submitted :: GenTx StandardConwayBlock
-            submitted = txInBlockToMempoolTx (ShelleyTxInBlock invalidTx)
+            submitted = blockTxToMempoolTx (ShelleyBlockTx invalidTx)
             ShelleyTx _ tx = submitted
         unwrapMempoolTx tx @?= invalidTx
     , testCase "the HFC preserves the era and dispatches the submission conversion" $ do
         let block :: HFC.HardForkBlock '[StandardConwayBlock, StandardDijkstraBlock]
             block = HFC.HardForkBlock (HFC.OneEraBlock (S (Z (I dijkstraBlock))))
         [ tx
-          | HFC.HardForkGenTxInBlock (HFC.OneEraGenTxInBlock (S (Z (ShelleyTxInBlock tx)))) <- extractTxs block
+          | HardForkGenBlockTx (OneEraGenBlockTx (S (Z (ShelleyBlockTx tx)))) <- extractTxs block
           ]
           @?= dijkstraTxs
         [ unwrapMempoolTx tx
-          | HFC.HardForkGenTx (HFC.OneEraGenTx (S (Z (ShelleyTx _ tx)))) <- extractAsMempoolTxs block
+          | HFC.HardForkGenTx (HFC.OneEraGenTx (S (Z (ShelleyTx _ tx)))) <-
+              map blockTxToMempoolTx (extractTxs block)
           ]
           @?= map (L.isPhase2ValidTxL .~ L.Phase2Valid) dijkstraTxs
     , testCase "unary HFC injection and projection preserve the full transaction" $ do
-        let injected :: GenTxInBlock (HFC.HardForkBlock '[StandardDijkstraBlock])
-            injected = Unary.inject (ShelleyTxInBlock invalidDijkstraTx)
-            ShelleyTxInBlock tx = Unary.project injected :: GenTxInBlock StandardDijkstraBlock
+        let injected :: GenBlockTx (HFC.HardForkBlock '[StandardDijkstraBlock])
+            injected = Unary.inject (ShelleyBlockTx invalidDijkstraTx)
+            ShelleyBlockTx tx = Unary.project injected :: GenBlockTx StandardDijkstraBlock
         tx @?= invalidDijkstraTx
     ]
 

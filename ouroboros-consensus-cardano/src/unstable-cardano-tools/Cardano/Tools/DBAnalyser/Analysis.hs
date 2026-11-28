@@ -90,6 +90,7 @@ import qualified Ouroboros.Consensus.Util.IOLike as IOLike
 import Ouroboros.Network.Protocol.LocalStateQuery.Type
 import Ouroboros.Network.SizeInBytes
 import qualified System.IO as IO
+import Test.Util.BlockTxs (HasBlockTxs (..))
 
 {-------------------------------------------------------------------------------
   Run the requested analysis
@@ -100,7 +101,7 @@ runAnalysis ::
   ( HasAnalysis blk
   , All Top (HardForkIndices blk)
   , LedgerSupportsMempool.HasTxId (LedgerSupportsMempool.GenTx blk)
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , LedgerSupportsMempool blk
   , LedgerSupportsProtocol blk
   , BlockSupportsPeras blk
@@ -915,7 +916,7 @@ reproMempoolForge ::
   forall blk.
   ( HasAnalysis blk
   , LedgerSupportsMempool.HasTxId (LedgerSupportsMempool.GenTx blk)
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , LedgerSupportsMempool blk
   , LedgerSupportsProtocol blk
   , Show (TxIn blk)
@@ -993,7 +994,9 @@ reproMempoolForge numBlks env = do
     (\() -> Just blk') <$> do
       -- add this block's transactions to the mempool
       do
-        results <- Mempool.addTxs mempool $ LedgerSupportsMempool.extractAsMempoolTxs blk'
+        results <-
+          Mempool.addTxs mempool $
+            map blockTxToMempoolTx (extractTxs blk')
         let rejs =
               [ (LedgerSupportsMempool.txId tx, rej)
               | rej@(Mempool.MempoolTxRejected tx _) <- results

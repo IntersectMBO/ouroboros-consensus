@@ -26,7 +26,6 @@
 -- ouroboros-consensus; ouroboros-consensus-cardano should just be "glue code".
 module Ouroboros.Consensus.Shelley.Ledger.Mempool
   ( GenTx (..)
-  , GenTxInBlock (..)
   , SL.ApplyTxError (..)
   , TxId (..)
   , DijkstraEbMeasure (..)
@@ -50,8 +49,7 @@ import Cardano.Ledger.Allegra (ApplyTxError (AllegraApplyTxError))
 import qualified Cardano.Ledger.Allegra.Rules as AllegraEra
 import Cardano.Ledger.Alonzo (ApplyTxError (AlonzoApplyTxError))
 import Cardano.Ledger.Alonzo.Core
-  ( BlockBody
-  , TopTx
+  ( TopTx
   , Tx
   , allInputsTxBodyF
   , bodyTxL
@@ -61,7 +59,6 @@ import Cardano.Ledger.Alonzo.Core
   , ppProtocolVersionL
   , sizeTxF
   , txIdTx
-  , txSeqBlockBodyL
   , wireSizeTxF
   )
 import qualified Cardano.Ledger.Alonzo.Rules as AlonzoEra
@@ -144,15 +141,6 @@ import Ouroboros.Network.Tx (HasRawTxId (..))
 
 data instance GenTx (ShelleyBlock proto era) = ShelleyTx !SL.TxId !(SL.MempoolTx era)
   deriving stock Generic
-
-newtype instance GenTxInBlock (ShelleyBlock proto era) = ShelleyTxInBlock (Tx TopTx era)
-  deriving stock Generic
-
-deriving instance ShelleyBasedEra era => Eq (GenTxInBlock (ShelleyBlock proto era))
-
-deriving instance ShelleyBasedEra era => Show (GenTxInBlock (ShelleyBlock proto era))
-
-deriving newtype instance ShelleyBasedEra era => NoThunks (GenTxInBlock (ShelleyBlock proto era))
 
 deriving instance ShelleyBasedEra era => NoThunks (GenTx (ShelleyBlock proto era))
 
@@ -302,18 +290,6 @@ instance ShelleyBasedEra era => ConvertRawTxId (GenTx (ShelleyBlock proto era)) 
 instance ShelleyBasedEra era => HasRawTxId (TxId (GenTx (ShelleyBlock proto era))) where
   type RawTxId (TxId (GenTx (ShelleyBlock proto era))) = ShortByteString
   getRawTxId = toRawTxIdHash
-
-instance ShelleyBasedEra era => HasTxs (ShelleyBlock proto era) where
-  extractTxs =
-    map ShelleyTxInBlock
-      . blockBodyToTxList
-      . SL.blockBody
-      . shelleyBlockRaw
-   where
-    blockBodyToTxList :: BlockBody era -> [Tx TopTx era]
-    blockBodyToTxList blockBody = toList $ blockBody ^. txSeqBlockBodyL
-
-  txInBlockToMempoolTx (ShelleyTxInBlock tx) = mkShelleyTx (eraTxInBlockToMempoolTx tx)
 
 {-------------------------------------------------------------------------------
   Serialisation

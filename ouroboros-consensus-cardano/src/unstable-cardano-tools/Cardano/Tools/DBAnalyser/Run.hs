@@ -27,9 +27,6 @@ import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Inspect
-import qualified Ouroboros.Consensus.Ledger.SupportsMempool as LedgerSupportsMempool
-  ( HasTxs
-  )
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Acquisitions (noLeiosAcquisitions)
 import Ouroboros.Consensus.Leios.NewValidClaims (ignoreNewLeiosValidClaim)
@@ -64,6 +61,7 @@ import System.FS.API (mkFsPath)
 import System.FilePath (splitDirectories, (</>))
 import System.IO
 import System.Random (genWord64, newStdGen)
+import Test.Util.BlockTxs (HasBlockTxs)
 import Text.Printf (printf)
 
 {-------------------------------------------------------------------------------
@@ -162,7 +160,7 @@ analyse ::
   , Show (TxOut blk)
   , HasAnalysis blk
   , HasProtocolInfo blk
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , CanStowLedgerTables (LedgerState blk)
   ) =>
   DBAnalyserConfig ->

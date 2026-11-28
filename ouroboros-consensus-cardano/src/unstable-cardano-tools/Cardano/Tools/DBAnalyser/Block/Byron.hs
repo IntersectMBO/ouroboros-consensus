@@ -15,6 +15,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as BL
 import Ouroboros.Consensus.Byron.Ledger (ByronBlock)
 import qualified Ouroboros.Consensus.Byron.Ledger as Byron
+import Test.Consensus.Byron.BlockTxs ()
 import TextBuilder (decimal)
 
 instance HasAnalysis ByronBlock where

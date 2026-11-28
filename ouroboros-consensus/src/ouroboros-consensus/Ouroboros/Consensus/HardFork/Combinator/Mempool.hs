@@ -16,7 +16,6 @@
 
 module Ouroboros.Consensus.HardFork.Combinator.Mempool
   ( GenTx (..)
-  , GenTxInBlock (..)
   , HardForkApplyTxErr (..)
   , TxId (..)
   , Validated (..)
@@ -84,11 +83,6 @@ newtype instance GenTx (HardForkBlock xs) = HardForkGenTx
   }
   deriving (Eq, Generic, Show)
   deriving anyclass NoThunks
-
--- | Full transactions retain the era of the block they were extracted from.
-newtype instance GenTxInBlock (HardForkBlock xs) = HardForkGenTxInBlock
-  { getHardForkGenTxInBlock :: OneEraGenTxInBlock xs
-  }
 
 newtype instance Validated (GenTx (HardForkBlock xs)) = HardForkValidatedGenTx
   { getHardForkValidatedGenTx :: OneEraValidatedGenTx xs
@@ -594,33 +588,6 @@ instance CanHardFork xs => HasTxId (GenTx (HardForkBlock xs)) where
 instance CanHardFork xs => HasRawTxId (TxId (GenTx (HardForkBlock xs))) where
   type RawTxId (TxId (GenTx (HardForkBlock xs))) = ShortByteString
   getRawTxId = rawHashNS . getOneEraGenTxId . getHardForkGenTxId
-
-{-------------------------------------------------------------------------------
-  HasTxs
-
-  This is not required by consensus itself, but is required by RunNode.
--------------------------------------------------------------------------------}
-
-instance All HasTxs xs => HasTxs (HardForkBlock xs) where
-  extractTxs =
-    hcollapse
-      . hcimap (Proxy @HasTxs) aux
-      . getOneEraBlock
-      . getHardForkBlock
-   where
-    aux ::
-      HasTxs blk =>
-      Index xs blk ->
-      I blk ->
-      K [GenTxInBlock (HardForkBlock xs)] blk
-    aux index = K . map (HardForkGenTxInBlock . OneEraGenTxInBlock . injectNS index) . extractTxs . unI
-
-  txInBlockToMempoolTx =
-    HardForkGenTx
-      . OneEraGenTx
-      . hcmap (Proxy @HasTxs) txInBlockToMempoolTx
-      . getOneEraGenTxInBlock
-      . getHardForkGenTxInBlock
 
 {-------------------------------------------------------------------------------
   Auxiliary
