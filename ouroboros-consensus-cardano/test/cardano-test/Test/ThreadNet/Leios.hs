@@ -63,7 +63,6 @@ import Ouroboros.Consensus.Block (GetHeader (..))
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock, pattern BlockDijkstra)
 import Ouroboros.Consensus.Cardano.Condense ()
 import Ouroboros.Consensus.Config (SecurityParam (..))
-import Ouroboros.Consensus.Ledger.SupportsMempool (extractAsMempoolTxs)
 import Ouroboros.Consensus.Node.ProtocolInfo (NumCoreNodes (..))
 import Ouroboros.Consensus.NodeId (CoreNodeId (..))
 import Ouroboros.Consensus.Protocol.PBFT (PBftSignatureThreshold (..))
@@ -75,11 +74,13 @@ import qualified Ouroboros.Network.Mock.Chain as Chain
 import System.FS.API (SomeHasFS (..))
 import qualified System.FS.Sim.MockFS as MockFS
 import qualified System.FS.Sim.STM as Sim
+import Test.Consensus.Byron.BlockTxs ()
 import Test.Consensus.Cardano.ProtocolInfo
   ( Era (Dijkstra)
   , hardForkInto
   , mkTestProtocolInfo
   )
+import Test.Consensus.Shelley.BlockTxs ()
 import Test.QuickCheck
   ( Property
   , conjoin
@@ -115,6 +116,7 @@ import Test.ThreadNet.Util.NodeRestarts (noRestarts)
 import Test.ThreadNet.Util.NodeToNodeVersion (newestVersion)
 import Test.ThreadNet.Util.NodeTopology (meshNodeTopology)
 import Test.ThreadNet.Util.Seed (Seed (..), runGen)
+import Test.Util.BlockTxs (extractTxs)
 import Test.Util.HardFork.Future (Future (EraFinal))
 import Test.Util.Slots (NumSlots (..))
 import Test.Util.TestEnv (adjustQuickCheckTests)
@@ -148,7 +150,7 @@ propLeiosCertify seed =
     , any certifies chain
         & counterexample "no block certifies an endorser block"
     ]
-    & counterexample ("transactions per block: " <> show (length . extractAsMempoolTxs <$> chain))
+    & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
  where
   nodeOutputs = Map.elems (testOutputNodes testOutput)
 
