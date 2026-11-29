@@ -158,7 +158,7 @@ data TraceLeiosVoting
     -- full or reapplied.
     TraceLeiosEbTxValidated !LeiosPoint !ValidationInfo
   | -- | The node voted for the endorser block of an announcement.
-    TraceLeiosVoted LeiosVote
+    TraceLeiosVoted !LeiosPoint LeiosVote
   | TraceLeiosNotVoted !LeiosPoint NotVotedReason
   deriving Show
 
@@ -389,7 +389,7 @@ voteInCurrentRounds env currentVar =
       Right votes -> for_ votes $ castVote current
 
   castVote MkCurrentRound{currentPoint, currentRound} vote = do
-    traceWith votingTracer (TraceLeiosVoted vote)
+    traceWith votingTracer (TraceLeiosVoted currentPoint vote)
     added <-
       addVote votingVoteState votingSystemTime $
         acceptVote currentPoint currentRound vote
