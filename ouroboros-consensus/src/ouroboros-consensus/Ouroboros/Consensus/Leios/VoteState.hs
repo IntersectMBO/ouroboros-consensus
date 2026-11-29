@@ -183,9 +183,9 @@ data TraceLeiosVoteState
     TraceLeiosVoteAwaitingWindow !LeiosVote !NominalDiffTime
   | -- | The node validated a vote, its seat and signature, and has yet to add it.
     TraceLeiosVoteValidated !LeiosVote
-  | -- | The votes for this announcement reached quorum, and the node aggregated
-    -- them into its certificate.
-    TraceLeiosCertified !RankingBlockHash !LeiosCert
+  | -- | The votes for the announcement in this election slot reached quorum,
+    -- and the node aggregated them into its certificate.
+    TraceLeiosCertified !SlotNo !RankingBlockHash !LeiosCert
   | -- | The node could not aggregate the votes for this announcement, though
     -- they reached quorum.
     TraceLeiosAggregationFailed !RankingBlockHash !AggregationError
@@ -274,7 +274,7 @@ addVote st systemTime accepted = do
           --  ^ Make sure not to store a thunk
           inserted <- atomically $ recordCertificate cert
           when inserted $
-            traceWith (tracer st) (TraceLeiosCertified rbHash cert)
+            traceWith (tracer st) (TraceLeiosCertified voteElectionSlot rbHash cert)
   pure result
  where
   hasCertificate = isJust <$> getCertificate st rbHash
