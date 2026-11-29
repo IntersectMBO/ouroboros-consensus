@@ -394,8 +394,9 @@ voteInCurrentRounds env currentVar =
     added <-
       addVote votingVoteState votingSystemTime $
         acceptVote currentPoint currentRound vote
-    unless (added == Added) $
-      traceNotVoted env currentPoint (VoteNotAdded added)
+    case added of
+      Added{} -> pure ()
+      _ -> traceNotVoted env currentPoint (VoteNotAdded added)
 
   -- Vote in the round with every key that holds a seat in its election, one
   -- step after the other, stopping at the first that rules the vote out.
