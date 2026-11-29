@@ -261,7 +261,7 @@ mkLeaderCredentials CoreNode{cnDelegateKey, cnVRF, cnKES, cnOCert, cnBLS} =
           , praosCanBeLeaderColdVerKey = SL.VKey $ deriveVerKeyDSIGN cnDelegateKey
           , praosCanBeLeaderSignKeyVRF = cnVRF
           }
-    , shelleyLeaderCredentialsBLSKey = Just cnBLS
+    , shelleyLeaderCredentialsBLSKeys = [cnBLS]
     , shelleyLeaderCredentialsLabel = "ThreadNet"
     }
 

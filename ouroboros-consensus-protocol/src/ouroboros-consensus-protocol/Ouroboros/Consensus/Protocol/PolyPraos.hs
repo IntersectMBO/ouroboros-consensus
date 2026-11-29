@@ -232,17 +232,17 @@ instance Crypto c => NoThunks (PraosToSign c)
 
 deriving instance Crypto c => Show (PraosToSign c)
 
--- | Praos's credentials to lead and, in a protocol with Leios, the BLS key to
+-- | Praos's credentials to lead and, in a protocol with Leios, the BLS keys to
 -- vote with.
 data PolyPraosCanBeLeader proto c = PolyPraosCanBeLeader
   { polyPraosCanBeLeaderPraos :: !(PraosCanBeLeader c)
-  , polyPraosCanBeLeaderBLSKey :: !(WhenLeios proto (StrictMaybe LeiosSigningKey))
+  , polyPraosCanBeLeaderBLSKeys :: !(WhenLeios proto [LeiosSigningKey])
   -- ^ None if the node does not vote.
   }
   deriving Generic
 
 instance
-  (NoThunks (PraosCanBeLeader c), NoThunks (WhenLeios proto (StrictMaybe LeiosSigningKey))) =>
+  (NoThunks (PraosCanBeLeader c), NoThunks (WhenLeios proto [LeiosSigningKey])) =>
   NoThunks (PolyPraosCanBeLeader proto c)
 
 forgePraosFields ::
