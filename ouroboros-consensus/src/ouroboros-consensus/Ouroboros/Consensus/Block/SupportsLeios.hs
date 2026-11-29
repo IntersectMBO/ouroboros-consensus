@@ -1,15 +1,14 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | See 'BlockSupportsLeios'.
 module Ouroboros.Consensus.Block.SupportsLeios
-  ( BlockSupportsLeios (..)
+  ( ApplyEndorserBlockError (..)
+  , BlockSupportsLeios (..)
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
-import Cardano.Ledger.Binary (DecoderError (DecoderErrorCustom))
+import Cardano.Ledger.Binary (DecoderError)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
 import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
@@ -37,7 +36,15 @@ class BlockSupportsLeios blk where
     ReadLedgerTables m blk ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either DecoderError (LedgerState blk DiffMK))
+    m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
+
+-- | Why an endorser block cannot be applied.
+data ApplyEndorserBlockError
+  = -- | The endorser block does not decode.
+    UndecodableEndorserBlock DecoderError
+  | -- | The block type, or the era of the ledger state, has no endorser blocks.
+    NotSupportedApplyEndorserBlock
+  deriving (Eq, Show)
 
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
@@ -54,6 +61,6 @@ defaultApplyEndorserBlock ::
   ReadLedgerTables m blk ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either DecoderError (LedgerState blk DiffMK))
+  m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 defaultApplyEndorserBlock _cfg _readTables _serialised _st =
-  pure . Left $ DecoderErrorCustom "EndorserBlock" "this block type has no endorser blocks"
+  pure $ Left NotSupportedApplyEndorserBlock

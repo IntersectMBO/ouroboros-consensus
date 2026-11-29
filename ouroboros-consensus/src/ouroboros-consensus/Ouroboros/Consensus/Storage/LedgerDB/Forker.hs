@@ -44,7 +44,7 @@ module Ouroboros.Consensus.Storage.LedgerDB.Forker
   , AnnLedgerError'
   , ResolveBlock
   , ResolveEndorserBlock
-  , ExnUndecodableEndorserBlock (..)
+  , ExnCannotApplyEndorserBlock (..)
   , applyEndorserBlockIfCertified
   , SuccessForkerAction (..)
   , ValidateArgs (..)
@@ -58,7 +58,6 @@ module Ouroboros.Consensus.Storage.LedgerDB.Forker
   , TraceValidateEvent (..)
   ) where
 
-import Cardano.Ledger.Binary (DecoderError)
 import Control.Monad.Except
   ( runExcept
   )
@@ -535,7 +534,7 @@ applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
       serialised <- doResolveEb point
       ebDiffs <-
         applyEndorserBlock (configLedger (getExtLedgerCfg cfg)) readTables serialised (ledgerState st)
-          >>= either (throwIO . ExnUndecodableEndorserBlock point) pure
+          >>= either (throwIO . ExnCannotApplyEndorserBlock point) pure
       let ebSt = st{ledgerState = ebDiffs}
       values <- readTables keys
       pure (applyDiffForKeysOnTables values keys ebSt, Just ebSt)
@@ -642,9 +641,9 @@ type ResolveBlock m blk = RealPoint blk -> m blk
 -- happened.
 type ResolveEndorserBlock m = LeiosPoint -> m SerialisedEndorserBlock
 
--- | An endorser block a block certifies does not decode, so
--- data corruption must have happened.
-data ExnUndecodableEndorserBlock = ExnUndecodableEndorserBlock LeiosPoint DecoderError
+-- | An endorser block a block certifies cannot be applied. If it does not
+-- decode, data corruption must have happened.
+data ExnCannotApplyEndorserBlock = ExnCannotApplyEndorserBlock LeiosPoint ApplyEndorserBlockError
   deriving Show
   deriving anyclass Exception
 

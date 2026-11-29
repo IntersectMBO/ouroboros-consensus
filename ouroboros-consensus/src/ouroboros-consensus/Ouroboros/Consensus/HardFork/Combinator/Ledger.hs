@@ -47,7 +47,6 @@ module Ouroboros.Consensus.HardFork.Combinator.Ledger
   , injectHardForkTxOutDefault
   ) where
 
-import Cardano.Ledger.Binary (DecoderError)
 import Control.Monad (guard)
 import Control.Monad.Except (throwError, withExcept)
 import qualified Control.State.Transition.Extended as STS
@@ -345,7 +344,7 @@ instance
     ReadLedgerTables m (HardForkBlock xs) ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m (Either DecoderError (LedgerState (HardForkBlock xs) DiffMK))
+    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK))
   applyEndorserBlock cfg readTables serialised (HardForkLedgerState st) =
     unComp . fmap HardForkLedgerState . sequenceHardForkState $
       hcizipWith proxySingle applyIn cfgs st
@@ -357,7 +356,7 @@ instance
       Index xs x ->
       WrapLedgerConfig x ->
       Flip LedgerState EmptyMK x ->
-      ((m :.: Either DecoderError) :.: Flip LedgerState DiffMK) x
+      ((m :.: Either ApplyEndorserBlockError) :.: Flip LedgerState DiffMK) x
     applyIn idx (WrapLedgerConfig cfg') (Flip st') =
       Comp . Comp . fmap (fmap Flip) $
         applyEndorserBlock

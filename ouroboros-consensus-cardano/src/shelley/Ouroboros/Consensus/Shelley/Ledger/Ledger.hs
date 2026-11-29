@@ -62,7 +62,6 @@ import qualified Cardano.Ledger.BaseTypes as SL (TxIx (..), epochInfoPure, stric
 import Cardano.Ledger.BaseTypes.NonZero (unNonZero)
 import Cardano.Ledger.Binary.Decoding
   ( DecCBOR (decCBOR)
-  , DecoderError (DecoderErrorCustom)
   , decShareCBOR
   , decodeFullAnnotator
   , decodeMap
@@ -663,7 +662,7 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
   -- Only an era with a 'LeiosEraDict' has endorser blocks.
   applyEndorserBlock cfg readTables serialised st =
     case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure . Left $ DecoderErrorCustom "EndorserBlock" "an era without Leios"
+      Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just dict -> applyEraEndorserBlock dict cfg readTables serialised st
 
 -- | 'applyEndorserBlock' in an era with endorser blocks.
@@ -675,10 +674,10 @@ applyEraEndorserBlock ::
   ReadLedgerTables m (ShelleyBlock proto era) ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either DecoderError (LedgerState (ShelleyBlock proto era) DiffMK))
+  m (Either ApplyEndorserBlockError (LedgerState (ShelleyBlock proto era) DiffMK))
 applyEraEndorserBlock LeiosEraDict cfg readTables serialised st =
   case goDecode serialised of
-    Left err -> pure $ Left err
+    Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> do
       values <- readTables $ keys eb
       pure . Right $ apply eb values
