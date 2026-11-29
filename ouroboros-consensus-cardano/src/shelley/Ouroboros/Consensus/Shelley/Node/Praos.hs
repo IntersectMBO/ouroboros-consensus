@@ -17,7 +17,6 @@ import qualified Cardano.Ledger.Api.Era as L
 import qualified Cardano.Protocol.TPraos.OCert as Absolute
 import qualified Cardano.Protocol.TPraos.OCert as SL
 import Control.Exception (assert)
-import Data.Maybe.Strict (maybeToStrictMaybe)
 import qualified Data.Text as T
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config (configConsensus, configLedger)
@@ -113,7 +112,7 @@ basePraosSharedBlockForging
   slotToPeriod
   ShelleyLeaderCredentials
     { shelleyLeaderCredentialsCanBeLeader
-    , shelleyLeaderCredentialsBLSKey
+    , shelleyLeaderCredentialsBLSKeys
     , shelleyLeaderCredentialsLabel = label
     } =
     BlockForging
@@ -133,8 +132,8 @@ basePraosSharedBlockForging
     canBeLeader =
       PolyPraosCanBeLeader
         { polyPraosCanBeLeaderPraos = shelleyLeaderCredentialsCanBeLeader
-        , polyPraosCanBeLeaderBLSKey =
-            pureLeiosOnly @proto (maybeToStrictMaybe shelleyLeaderCredentialsBLSKey)
+        , polyPraosCanBeLeaderBLSKeys =
+            pureLeiosOnly @proto shelleyLeaderCredentialsBLSKeys
         }
 
 -- | As 'praosSharedBlockForging', for 'Praos2'.
