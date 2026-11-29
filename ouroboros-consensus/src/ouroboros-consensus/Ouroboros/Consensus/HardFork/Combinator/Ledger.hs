@@ -374,7 +374,7 @@ instance
     RecordTxCache m ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m (Either InvalidEndorserBlock ValidationSummary)
+    m (Either ValidateEndorserBlockError ValidationSummary)
   validateEndorserBlock cfg readTables lookupTxCache recordTxCache serialised (HardForkLedgerState st) =
     hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
    where
@@ -385,7 +385,7 @@ instance
       Index xs x ->
       WrapLedgerConfig x ->
       Flip LedgerState EmptyMK x ->
-      K (m (Either InvalidEndorserBlock ValidationSummary)) x
+      K (m (Either ValidateEndorserBlockError ValidationSummary)) x
     validateIn idx (WrapLedgerConfig cfg') (Flip st') =
       K $
         validateEndorserBlock
