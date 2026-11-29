@@ -78,7 +78,7 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
 
   validateEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st =
     case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure $ Left EndorserBlocksUnsupported
+      Nothing -> pure $ Left NotSupportedValidateEndorserBlock
       Just LeiosEraDict ->
         validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st
 
@@ -164,7 +164,7 @@ validateEraEndorserBlock ::
   RecordTxCache m ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either InvalidEndorserBlock ValidationSummary)
+  m (Either ValidateEndorserBlockError ValidationSummary)
 validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st =
   case decodeEndorserBlock serialised of
     Left err -> invalid err
@@ -213,7 +213,7 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised s
          in Left $ SL.unsafeMakeValidatedTx globals (SL.mkMempoolEnv nes slot) (SL.mkMempoolState nes) tx
     | otherwise = Right tx
 
-  invalid :: (Eq e, Show e, Typeable e) => e -> m (Either InvalidEndorserBlock a)
+  invalid :: (Eq e, Show e, Typeable e) => e -> m (Either ValidateEndorserBlockError a)
   invalid = pure . Left . InvalidEndorserBlock
 
 referencesOf :: EraEndorserBlock era => EndorserBlock era -> [(SafeHash EraIndependentTx, Word32)]
