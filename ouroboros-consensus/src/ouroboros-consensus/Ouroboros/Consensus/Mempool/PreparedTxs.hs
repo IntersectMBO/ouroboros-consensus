@@ -26,7 +26,7 @@ module Ouroboros.Consensus.Mempool.PreparedTxs
 import qualified Data.Foldable as Foldable
 import qualified Data.Measure as Measure
 import NoThunks.Class (NoThunks, OnlyCheckWhnfNamed (..))
-import Ouroboros.Consensus.Block (SlotNo)
+import Ouroboros.Consensus.Block (Proxy (..), SlotNo)
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.Tables.Utils (rawPrependDiffs)
@@ -69,21 +69,24 @@ data Fill blk
 
 -- | No transactions prepared yet for forging at a slot on a ledger state ticked to it, for a
 -- block that can carry this much itself: nothing if it certifies an endorser
--- block.
+-- block. The endorser block it announces takes the given share of what the
+-- protocol allows.
 emptyPreparedTxs ::
+  forall blk.
   TxLimits blk =>
   LedgerConfig blk ->
   SlotNo ->
   TxMeasure blk ->
+  Rational ->
   TickedLedgerState blk DiffMK ->
   PreparedTxs blk
-emptyPreparedTxs cfg slot blockCapacity st =
+emptyPreparedTxs cfg slot blockCapacity ebCapacityScale st =
   PreparedTxs
     { ptConfig = cfg
     , ptSlot = slot
     , ptLedger = st
     , ptBlockCapacity = blockCapacity
-    , ptEbCapacity = ebCapacityTxMeasure cfg st
+    , ptEbCapacity = scaleEbCapacity (Proxy @blk) ebCapacityScale (ebCapacityTxMeasure cfg st)
     , ptTxs = TxSeq.Empty
     , ptFill = InBlock Measure.zero
     , ptLastTicket = zeroTicketNo
