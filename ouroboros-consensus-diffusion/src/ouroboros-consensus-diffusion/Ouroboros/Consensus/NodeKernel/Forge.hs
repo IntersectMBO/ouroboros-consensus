@@ -458,9 +458,11 @@ prepareBlock ::
   -- | The Leios certificate that the block contains, if any. The arguments are
   -- the point of the tip and the announcement in its header.
   (RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)) ->
+  -- | The share of the protocol's endorser-block capacity to forge with.
+  STM m Rational ->
   SlotNo ->
   m (Maybe (PreparedBlock blk))
-prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging getLeiosCert slot = prepare
+prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging getLeiosCert readEbCapacityScale slot = prepare
  where
   lcfg = configLedger cfg
 
@@ -485,6 +487,7 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
   -- What was prepared on the tip of the forker when the slot begins.
   prepareOn forker = do
     unticked <- lift . atomically $ LedgerDB.roforkerGetLedgerState forker
+    ebCapacityScale <- lift $ atomically readEbCapacityScale
     let tip = castPoint (ledgerTipPoint (ledgerState unticked))
         ticked = applyChainTick OmitLedgerEvents lcfg slot (ledgerState unticked)
         block cert = PreparedBlock slot tip (forgetLedgerTables ticked) cert noTransactionsToForge
@@ -502,7 +505,7 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
         fmap (\c -> (c, (announcingPoint, announcement)))
           <$> getLeiosCert announcingPoint announcement
     case cert of
-      Nothing -> fill tip forker (block Nothing) ticked zeroTicketNo
+      Nothing -> fill ebCapacityScale tip forker (block Nothing) ticked zeroTicketNo
       Just (_, (RealPoint announcingSlot _, announcement)) ->
         lift
           ( race
@@ -513,25 +516,26 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
             Left interrupted -> stop (block cert) interrupted
             -- Without the closure, the block announces no endorser block.
             Right Nothing -> lift (atomically (untilInterrupted tip)) >>= stop (block cert)
-            Right (Just st) -> keep tip forker (block cert) st st [] zeroTicketNo
+            Right (Just st) -> keep ebCapacityScale tip forker (block cert) st st [] zeroTicketNo
 
   -- Take in the mempool's transactions after the last one considered, a chunk
   -- at a time, re-applied on the ledger state after the block's transactions
   -- so far, until the block is full. Then build the endorser block from the
   -- transactions after them. The chunk in hand when the slot begins is
   -- finished.
-  fill tip forker block st lastTicket =
+  fill ebCapacityScale tip forker block st lastTicket =
     lift (atomically ((Left <$> untilInterrupted tip) `orElse` (Right <$> nextChunk)))
       >>= \case
         Left interrupted -> stop block interrupted
         Right (txs, size) -> case fitting (rankingBlockMeasure (preparedTxs block)) txs of
           [] -> do
             after <- lift . atomically $ (`snapshotTxsWithDiffsAfter` lastTicket) <$> getSnapshot mempool
-            buildEb tip forker block st (withinEbCapacity st [] after)
+            buildEb tip forker block st (withinEbCapacity ebCapacityScale st [] after)
           chunk -> do
             (kept, st') <- lift $ reapply forker st chunk
             let selected = preparedTxs block
             fill
+              ebCapacityScale
               tip
               forker
               block
@@ -570,12 +574,16 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
   --
   -- TODO The ledger's builder may take in the mempool's transactions itself,
   -- leaving out those that do not apply, once it can add to its UTxO.
-  keep tip forker block closure st kept lastTicket =
+  keep ebCapacityScale tip forker block closure st kept lastTicket =
     lift (atomically ((Left <$> untilInterrupted tip) `orElse` (Right <$> getSnapshot mempool)))
       >>= \case
         Left interrupted -> stop block interrupted
         Right snapshot ->
-          case withinEbCapacity closure kept (take chunkSize (snapshotTxsWithDiffsAfter snapshot lastTicket)) of
+          case withinEbCapacity
+            ebCapacityScale
+            closure
+            kept
+            (take chunkSize (snapshotTxsWithDiffsAfter snapshot lastTicket)) of
             [] ->
               buildEb
                 tip
@@ -585,7 +593,7 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
                 kept
             chunk -> do
               (kept', st') <- lift $ reapply forker st chunk
-              keep tip forker block closure st' (kept ++ kept') (txTicketNo (last chunk))
+              keep ebCapacityScale tip forker block closure st' (kept ++ kept') (txTicketNo (last chunk))
 
   -- Re-apply the transactions on the ledger state, keeping those that apply,
   -- with the ledger state after them.
@@ -604,19 +612,20 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
   -- The longest prefix of the transactions that the endorser block on the
   -- ledger state holds, after the given ones, by the mempool's measure, so
   -- that no more inputs are read, and transactions tried, than the builder
-  -- could add.
+  -- could add. It holds the given share of what the protocol allows.
   withinEbCapacity ::
+    Rational ->
     Ticked LedgerState blk DiffMK ->
     [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)] ->
     [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)] ->
     [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)]
-  withinEbCapacity st taken =
+  withinEbCapacity ebCapacityScale st taken =
     go (Foldable.foldl' Measure.plus Measure.zero (map (mmTxEbMeasure . txTicketSize) taken))
    where
     go used = \case
       tx : txs
         | let used' = used `Measure.plus` mmTxEbMeasure (txTicketSize tx)
-        , used' Measure.<= ebCapacityTxMeasure lcfg st ->
+        , used' Measure.<= scaleEbCapacity (Proxy @blk) ebCapacityScale (ebCapacityTxMeasure lcfg st) ->
             tx : go used' txs
       _ -> []
 
