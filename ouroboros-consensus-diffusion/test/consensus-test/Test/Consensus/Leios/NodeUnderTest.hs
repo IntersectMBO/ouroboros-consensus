@@ -405,6 +405,8 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               genesisArgs
               DiffusionPipeliningOn
               Nothing
+              -- How many slots ahead to prepare a block.
+              1
               NoTxSubmissionInitDelay
         kernel <- initNodeKernel kernelArgs
         peerMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration

@@ -1089,6 +1089,7 @@ runThreadNetwork
               , blockFetchSize = estimateBlockSize
               , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
               , mempoolTimeoutConfig = Nothing
+              , preparedForgingLeadSlots = 1
               , keepAliveRng = kaRng
               , peerSharingRng = psRng
               , leiosAcquisitions
@@ -1695,6 +1696,8 @@ data NodeOutput blk = NodeOutput
   , nodeOutputFinalChain :: Chain blk
   , nodeOutputFinalLedger :: LedgerState blk EmptyMK
   , nodeOutputForges :: Map SlotNo blk
+  , nodeOutputForgeEvents :: [TraceForgeEvent blk]
+  -- ^ Every 'TraceForgeEvent', oldest first.
   , nodeOutputHeaderAdds :: Map SlotNo [(RealPoint blk, BlockNo)]
   , nodeOutputInvalids :: Map (RealPoint blk) [ExtValidationError blk]
   , nodeOutputNodeDBs :: NodeDBs MockFS
@@ -1752,6 +1755,7 @@ mkTestOutput vertexInfos = do
                 , nodeOutputForges =
                     Map.fromList $
                       [(s, b) | TraceForgedBlock s _ b _ _ <- nodeEventsForges]
+                , nodeOutputForgeEvents = nodeEventsForges
                 , nodeOutputHeaderAdds =
                     Map.fromListWith (flip (++)) $
                       [ (s, [(p, bno)])

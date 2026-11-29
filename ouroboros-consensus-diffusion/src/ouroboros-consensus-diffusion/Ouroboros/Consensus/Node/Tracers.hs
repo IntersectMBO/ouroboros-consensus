@@ -427,6 +427,15 @@ data TraceForgeEvent blk
     -- We record the the point of the state we are starting from (ie the point
     -- from 'TraceLedgerState') and point the mempool had most last synced wrt.
     TraceForgingMempoolSnapshot SlotNo (Point blk) (ChainHash blk) SlotNo
+  | -- | We forge the block prepared for this slot, with this many
+    -- transactions.
+    TraceForgePrepared SlotNo MempoolSize
+  | -- | The block for this slot was not prepared in time, so we forge it with
+    -- the transactions that are ready, this many.
+    TraceForgePreparedPartial SlotNo MempoolSize
+  | -- | No block is prepared for this slot on its predecessor, so we forge one
+    -- that announces no endorser block.
+    TraceForgeUnprepared SlotNo
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block

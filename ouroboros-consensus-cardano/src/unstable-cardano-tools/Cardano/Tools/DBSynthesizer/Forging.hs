@@ -177,7 +177,8 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
     results <-
       mapM
         ( \bf ->
-            -- The synthesizer neither stores endorser blocks nor certifies them.
+            -- The synthesizer neither stores endorser blocks nor certifies them,
+            -- and prepares no blocks.
             withEarlyExit $
               forge
                 nullTracer
@@ -188,6 +189,7 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
                 bf
                 (\_ _ -> pure Nothing)
                 (\_ _ _ -> pure ())
+                Nothing
                 currentSlot
         )
         blockForging

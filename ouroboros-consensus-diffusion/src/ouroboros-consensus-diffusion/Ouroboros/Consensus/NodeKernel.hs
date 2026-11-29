@@ -157,7 +157,7 @@ import Ouroboros.Consensus.Node.Genesis
   )
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
-import Ouroboros.Consensus.NodeKernel.Forge (forge)
+import Ouroboros.Consensus.NodeKernel.Forge (forge, lookedAheadSlot, prepareForging)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -330,6 +330,8 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , blockFetchSize :: Header blk -> SizeInBytes
   , mempoolCapacityOverride :: MempoolCapacityBytesOverride
   , mempoolTimeoutConfig :: Maybe MempoolTimeoutConfig
+  , preparedForgingLeadSlots :: Word
+  -- ^ How many slots before a slot the node leads it starts preparing the block.
   , miniProtocolParameters :: MiniProtocolParameters
   , blockFetchConfiguration :: BlockFetchConfiguration
   , keepAliveRng :: StdGen
@@ -376,6 +378,7 @@ initNodeKernel
     , getDiffusionPipeliningSupport
     , miniProtocolParameters
     , systemTime
+    , preparedForgingLeadSlots
     } = do
     -- using a lazy 'TVar', 'BlockForging' does not have a 'NoThunks' instance.
     blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <- LazySTM.newTMVarIO []
@@ -681,7 +684,13 @@ initNodeKernel
             atomically $ writeTVar votingKeys []
             blockForging' <-
               traverse
-                (forkBlockForging st onForgedEb (votingVoteState votingEnv) votingKeys)
+                ( forkBlockForging
+                    st
+                    preparedForgingLeadSlots
+                    onForgedEb
+                    (votingVoteState votingEnv)
+                    votingKeys
+                )
                 blockForging
             voting' <-
               forkLinkedThread registry "NodeKernel.leiosVoting" $ do
@@ -840,6 +849,8 @@ forkBlockForging ::
   forall m addrNTN addrNTC blk.
   (IOLike m, RunNode blk) =>
   InternalState m addrNTN addrNTC blk ->
+  -- | How many slots before a slot the node leads it starts preparing the block.
+  Word ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
@@ -849,14 +860,19 @@ forkBlockForging ::
   StrictTVar m [[LeiosSigningKey]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
-forkBlockForging IS{..} onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
+forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) = do
+  varLookedAhead <- uncheckedNewTVarM Map.empty
   forkLinkedWatcherAllocate
     registry
     label
     blockForgingMLabel
     finalize
     ( \bf -> knownSlotWatcher btime $
-        \currentSlot slotOnset ->
+        \currentSlot slotOnset -> do
+          lookedAhead <- atomically $ do
+            found <- readTVar varLookedAhead
+            writeTVar varLookedAhead (snd (Map.split currentSlot found))
+            pure (Map.lookup currentSlot found)
           withEarlyExit_ $
             forge
               (forgeTracer tracers)
@@ -865,15 +881,33 @@ forkBlockForging IS{..} onForgedEb voteState votingKeys (MkBlockForging blockFor
               chainDB
               mempool
               bf
-              ( getLeiosCertToForge
-                  (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
-                  chainDB
-                  voteState
-              )
+              (getLeiosCert bf)
               (onForgedEb slotOnset)
+              lookedAhead
+              currentSlot
+          -- Then look the lead time ahead, preparing a block for that slot
+          -- until it begins if the node leads it.
+          traverse_
+            (\found -> atomically $ modifyTVar varLookedAhead (Map.insert (lookedAheadSlot found) found))
+            =<< prepareForging
+              (forgeTracer tracers)
+              cfg
+              btime
+              chainDB
+              leiosDB
+              mempool
+              bf
+              (getLeiosCert bf)
+              preparedForgingLeadSlots
               currentSlot
     )
  where
+  getLeiosCert bf =
+    getLeiosCertToForge
+      (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
+      chainDB
+      voteState
+
   label :: String
   label = "NodeKernel.blockForging"
 
