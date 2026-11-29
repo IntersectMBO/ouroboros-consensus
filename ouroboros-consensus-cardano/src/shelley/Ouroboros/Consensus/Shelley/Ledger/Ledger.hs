@@ -114,6 +114,7 @@ import Data.Functor.Identity
 import qualified Data.List.NonEmpty as NE
 import Data.MemPack
 import qualified Data.Sequence.Strict as StrictSeq
+import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text as Text
 import Data.Word
@@ -691,11 +692,15 @@ applyEraEndorserBlock LeiosEraDict cfg readTables serialised st =
         & referencesEndorserBlockL .~ references
         & transactionsEndorserBlockL .~ EbTransactions (StrictSeq.fromList txs)
 
+  -- Like 'Core.neededTxInsForBlock': only the inputs the endorser block does
+  -- not produce itself.
   keys eb =
     LedgerTables . KeysMK . coerceSet $
-      foldMap
-        (^. Core.bodyTxL . Core.allInputsTxBodyF)
-        (unEbTransactions (eb ^. transactionsEndorserBlockL))
+      Set.filter (\(SL.TxIn txId _) -> txId `Set.notMember` ownTxIds) allTxIns
+   where
+    txs = unEbTransactions (eb ^. transactionsEndorserBlockL)
+    allTxIns = foldMap (^. Core.bodyTxL . Core.allInputsTxBodyF) txs
+    ownTxIds = foldMap (Set.singleton . Core.txIdTx) txs
 
   apply eb values =
     let before = st `withLedgerTables` values
