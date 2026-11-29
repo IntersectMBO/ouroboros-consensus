@@ -304,8 +304,13 @@ applyAlonzoBasedTx globals ledgerEnv mempoolState wti tx = do
         intervenedTx
   pure (mempoolState', vtx)
  where
+  -- NOTE: Setting the flag re-encodes the whole transaction, even to the value
+  -- it already has. Most received transactions already claim to be valid, and
+  -- all of them do from Dijkstra on, so only a different flag is set.
   intervenedTx = case wti of
-    DoNotIntervene -> tx & Core.isPhase2ValidTxL .~ L.Phase2Valid
+    DoNotIntervene
+      | tx ^. Core.isPhase2ValidTxL == L.Phase2Valid -> tx
+      | otherwise -> tx & Core.isPhase2ValidTxL .~ L.Phase2Valid
     Intervene -> tx
 
   handler e = case (wti, e) of
