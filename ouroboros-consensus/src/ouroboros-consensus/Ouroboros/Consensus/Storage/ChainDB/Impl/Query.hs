@@ -106,9 +106,7 @@ import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.LeiosDB.API
-  ( LeiosDbHandle
-  , LeiosDbReader (..)
-  , withReader
+  ( LeiosDbReader (..)
   )
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
 import Ouroboros.Consensus.Storage.PerasCertDB.API
@@ -569,9 +567,9 @@ getAnyKnownBlock immutableDB volatileDB =
 getKnownEndorserBlock ::
   forall blk m.
   (IOLike m, HasHeader blk) =>
-  LeiosDbHandle m ->
+  LeiosDbReader m ->
   ResolveEndorserBlock m
-getKnownEndorserBlock leiosDb point = withReader leiosDb $ \reader -> do
+getKnownEndorserBlock reader point = do
   body <- lookupEbBody reader point
   txs <- lookupEbClosure reader point
   maybe (throwIO $ ChainDbMissingEndorserBlock @blk point) pure $

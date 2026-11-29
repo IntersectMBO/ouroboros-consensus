@@ -52,7 +52,7 @@ import qualified Ouroboros.Consensus.Storage.LedgerDB.V2 as LedgerDB.V2
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.Backend as LedgerDB.V2
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory as InMemory
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.LSM as LSM
-import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBSQLite)
+import Ouroboros.Consensus.Storage.LeiosDB (allocateReader, newLeiosDBSQLite)
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
@@ -186,6 +186,7 @@ analyse dbaConfig args =
     -- certifies, created empty if the node has none.
     leiosDb <-
       newLeiosDBSQLite registry nullTracer (dbDir </> "leios.vol.db") (dbDir </> "leios.imm.db")
+    ebReader <- allocateReader registry leiosDb
     let shfs = Node.stdMkChainDbHasFS dbDir
         chunkInfo = Node.nodeImmutableDbChunkInfo (configStorage cfg)
         flavargs = case backend of
@@ -254,7 +255,7 @@ analyse dbaConfig args =
             Origin -> pure GenesisPoint
             NotOrigin slot -> getPointForSlot slot
         SStartFromLedgerState -> do
-          let resolveEb = getKnownEndorserBlock @blk leiosDb
+          let resolveEb = getKnownEndorserBlock @blk ebReader
           (ledgerDB, intLedgerDB) <-
             openLedgerDB ldbArgs immutableDB resolveEb =<< case startSlot of
               Origin -> pure genesisPoint
