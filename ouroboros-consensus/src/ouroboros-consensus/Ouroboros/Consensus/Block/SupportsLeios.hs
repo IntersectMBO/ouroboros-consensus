@@ -10,7 +10,7 @@ module Ouroboros.Consensus.Block.SupportsLeios
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
   , defaultValidateEndorserBlock
-  , InvalidEndorserBlock (..)
+  , ValidateEndorserBlockError (..)
   , ValidationSummary (..)
   ) where
 
@@ -64,7 +64,7 @@ class BlockSupportsLeios blk where
     RecordTxCache m ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either InvalidEndorserBlock ValidationSummary)
+    m (Either ValidateEndorserBlockError ValidationSummary)
 
 -- | What validating a valid endorser block took.
 data ValidationSummary = MkValidationSummary
@@ -84,19 +84,19 @@ data ApplyEndorserBlockError
   deriving (Eq, Show)
 
 -- | Why an endorser block is not one to vote for, as the block type tells.
-data InvalidEndorserBlock
+data ValidateEndorserBlockError
   = forall e. (Eq e, Show e, Typeable e) => InvalidEndorserBlock e
   | -- | The block type, or the era of the ledger state, has no endorser blocks.
-    EndorserBlocksUnsupported
+    NotSupportedValidateEndorserBlock
 
-instance Eq InvalidEndorserBlock where
+instance Eq ValidateEndorserBlockError where
   InvalidEndorserBlock e == InvalidEndorserBlock e' = Just e == cast e'
-  EndorserBlocksUnsupported == EndorserBlocksUnsupported = True
+  NotSupportedValidateEndorserBlock == NotSupportedValidateEndorserBlock = True
   _ == _ = False
 
-instance Show InvalidEndorserBlock where
+instance Show ValidateEndorserBlockError where
   showsPrec d (InvalidEndorserBlock e) = showsPrec d e
-  showsPrec _ EndorserBlocksUnsupported = showString "EndorserBlocksUnsupported"
+  showsPrec _ NotSupportedValidateEndorserBlock = showString "NotSupportedValidateEndorserBlock"
 
 -- | Which of the given transactions the node's tx cache holds as validated
 -- under the given major protocol version.
@@ -137,6 +137,6 @@ defaultValidateEndorserBlock ::
   RecordTxCache m ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either InvalidEndorserBlock ValidationSummary)
+  m (Either ValidateEndorserBlockError ValidationSummary)
 defaultValidateEndorserBlock _cfg _readTables _lookupTxCache _recordTxCache _eb _st =
-  pure $ Left EndorserBlocksUnsupported
+  pure $ Left NotSupportedValidateEndorserBlock
