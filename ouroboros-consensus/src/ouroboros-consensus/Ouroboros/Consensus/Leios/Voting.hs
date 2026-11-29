@@ -156,7 +156,7 @@ data TraceLeiosVoting
     -- it validates.
     TraceLeiosEbTxApplying !LeiosPoint
   | -- | The node voted for the endorser block of an announcement.
-    TraceLeiosVoted LeiosVote
+    TraceLeiosVoted !LeiosPoint LeiosVote
   | TraceLeiosNotVoted !LeiosPoint NotVotedReason
   deriving Show
 
@@ -397,7 +397,7 @@ voteInCurrentRounds env currentVar =
                     castVotes current >>= \case
                       Left reason -> notVoted current reason
                       Right votes -> do
-                        for_ votes $ traceWith votingTracer . TraceLeiosVoted
+                        for_ votes $ traceWith votingTracer . TraceLeiosVoted currentPoint
                         conclude current True
 
   notVoted current@MkCurrentRound{currentPoint} reason = do
