@@ -362,9 +362,11 @@ prepareForging ::
   (RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)) ->
   -- | How many slots ahead to look; none if zero.
   Word ->
+  -- | The share of the protocol's endorser-block capacity to forge with.
+  STM m Rational ->
   SlotNo ->
   m (Maybe (LookedAhead blk))
-prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging getLeiosCert leadSlots currentSlot
+prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging getLeiosCert leadSlots readEbCapacityScale currentSlot
   | leadSlots == 0 = pure Nothing
   | otherwise = do
       st <- atomically $ ChainDB.getCurrentLedger chainDB
@@ -406,6 +408,7 @@ prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging g
       Nothing -> pure (Just Nothing)
       Just (ledgerView, tickedChainDepState) -> do
         let ticked = applyChainTick OmitLedgerEvents lcfg s (ledgerState unticked)
+        ebCapacityScale <- atomically readEbCapacityScale
         cert <- case certifiableTip cfg s tip tickedChainDepState of
           Left notCertifiable -> do
             trace $ TraceForgeNotCertifiable s notCertifiable
@@ -415,7 +418,7 @@ prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging g
               <$> getLeiosCert announcingPoint announcement
         mPrepTxs <- case cert of
           Nothing ->
-            pure $ Just $ emptyPreparedTxs lcfg s (blockCapacityTxMeasure lcfg ticked) ticked
+            pure $ Just $ emptyPreparedTxs lcfg s (blockCapacityTxMeasure lcfg ticked) ebCapacityScale ticked
           -- Applying the closure takes no longer than until the slot; a block
           -- certifying without it announces no endorser block.
           Just (_, (RealPoint announcingSlot _, announcement)) ->
@@ -425,6 +428,7 @@ prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging g
                 ( certifying
                     forker
                     unticked
+                    ebCapacityScale
                     (MkLeiosPoint announcingSlot (announcementEbHash announcement))
                 )
         let prepared prepTxs =
@@ -472,7 +476,7 @@ prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging g
 
   -- Prepared transactions on the tip with the closure of the endorser block it
   -- announced applied, ticked to the slot, if the node holds that closure.
-  certifying forker unticked point = do
+  certifying forker unticked ebCapacityScale point = do
     mClosure <- withReader leiosDb $ \reader ->
       liftA2 MkSerialisedEndorserBlock
         <$> lookupEbBody reader point
@@ -485,7 +489,7 @@ prepareForging forgeEventTracer cfg btime chainDB leiosDb mempool blockForging g
           Right withClosure ->
             let ticked = applyChainTick OmitLedgerEvents lcfg s (forgetLedgerTables withClosure)
              in -- A certifying block carries no transactions of its own.
-                pure $ Just $ emptyPreparedTxs lcfg s Measure.zero (prependDiffs withClosure ticked)
+                pure $ Just $ emptyPreparedTxs lcfg s Measure.zero ebCapacityScale (prependDiffs withClosure ticked)
 
   -- How many transactions preparing takes in at a time, so that it is ready
   -- in part when the slot begins.
