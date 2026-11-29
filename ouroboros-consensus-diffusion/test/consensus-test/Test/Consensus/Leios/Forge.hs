@@ -324,6 +324,7 @@ preparedFromFullMempool = withNode $ \node -> do
       mempool
       (txsForging forged)
       (const $ pure Nothing)
+      (pure 1)
       1
       (slotOnset 1)
   _ <- atomically $ waitForSlot (getBlockchainTime kernel) 1
@@ -523,6 +524,7 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       (getMempool (nodeKernel node))
       certForging
       recordingCallback
+      (pure 1)
       slotAfterTip
       (slotOnset slotAfterTip)
   _ <- atomically $ waitForSlot (getBlockchainTime (nodeKernel node)) slotAfterTip
