@@ -7,12 +7,12 @@ import Cardano.Ledger.Binary (DecoderError (DecoderErrorCustom))
 import Control.Exception (SomeException, toException)
 import qualified Data.ByteString.Short as SBS
 import Data.Proxy (Proxy (..))
-import Ouroboros.Consensus.Block (SlotNo (..))
+import Ouroboros.Consensus.Block (ApplyEndorserBlockError (..), SlotNo (..))
 import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Node.Exit (ExitReason (DatabaseCorruption), toExitReason)
 import Ouroboros.Consensus.Node.RethrowPolicy (consensusRethrowPolicy)
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDbFailure (ChainDbMissingEndorserBlock))
-import Ouroboros.Consensus.Storage.LedgerDB.Forker (ExnUndecodableEndorserBlock (..))
+import Ouroboros.Consensus.Storage.LedgerDB.Forker (ExnCannotApplyEndorserBlock (..))
 import Ouroboros.Network.RethrowPolicy
   ( ErrorCommand (ShutdownNode)
   , ErrorContext (..)
@@ -53,6 +53,10 @@ tests =
       )
     ,
       ( "undecodable endorser block"
-      , toException (ExnUndecodableEndorserBlock point (DecoderErrorCustom "Tx" "corrupt bytes"))
+      , toException
+          ( ExnCannotApplyEndorserBlock
+              point
+              (UndecodableEndorserBlock (DecoderErrorCustom "Tx" "corrupt bytes"))
+          )
       )
     ]
