@@ -122,6 +122,7 @@ import Ouroboros.Consensus.Config.SupportsNode
 import Ouroboros.Consensus.Ledger.Abstract (ValuesMK)
 import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (..))
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions (..), newLeiosAcquisitions)
+import Ouroboros.Consensus.Leios.AdaptiveEndorsements (LeiosAdaptiveEbConfig)
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
 import Ouroboros.Consensus.Leios.NewValidClaims (NewLeiosValidClaims (..), mkNewLeiosValidClaims)
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement)
@@ -416,6 +417,10 @@ data StdRunNodeArgs m blk
   -- ^ Determine whether to use the system default mempool capacity or explicitly set
   -- capacity of the mempool.
   , srnChainSyncIdleTimeout :: ChainSyncIdleTimeout
+  , srnLeiosAdaptiveEb :: Maybe LeiosAdaptiveEbConfig
+  -- ^ Scale the endorser blocks this node forges down after announcements
+  -- miss their quorum; 'Nothing' forges them at the capacity the protocol
+  -- allows.
   , srnLeiosAnnouncementAgeLimits :: Maybe LeiosAnnouncementAgeLimits
   -- ^ Overrides 'defaultLeiosAnnouncementAgeLimits', how old an announcement
   -- the node relays or accepts. A network whose immutable tip is only minutes
@@ -1149,6 +1154,7 @@ mkNodeKernelArgs
           , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
           , mempoolTimeoutConfig = mempoolTimeoutConfig
           , preparedForgingLeadSlots
+          , leiosAdaptiveEb = Nothing
           , miniProtocolParameters = defaultMiniProtocolParameters
           , blockFetchConfiguration = Diffusion.defaultBlockFetchConfiguration bfcSalt
           , gsmArgs =
@@ -1381,6 +1387,7 @@ stdLowLevelRunNodeArgsIO
           id
           (\limits nka -> nka{leiosAnnouncementAgeLimits = limits})
           srnLeiosAnnouncementAgeLimits
+          . (\nka -> nka{leiosAdaptiveEb = srnLeiosAdaptiveEb})
 
     -- Limit the node version unless srnEnableInDevelopmentVersions is set
     limitToLatestReleasedVersion ::

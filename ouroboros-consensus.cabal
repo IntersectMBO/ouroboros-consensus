@@ -203,6 +203,7 @@ library
     Ouroboros.Consensus.Ledger.Tables.MapKind
     Ouroboros.Consensus.Ledger.Tables.Utils
     Ouroboros.Consensus.Leios.Acquisitions
+    Ouroboros.Consensus.Leios.AdaptiveEndorsements
     Ouroboros.Consensus.Leios.AnnounceState
     Ouroboros.Consensus.Leios.Cert
     Ouroboros.Consensus.Leios.NewValidClaims
@@ -838,6 +839,7 @@ test-suite consensus-test
     Test.Consensus.HardFork.Infra
     Test.Consensus.HardFork.Summary
     Test.Consensus.HeaderValidation
+    Test.Consensus.Leios.AdaptiveEndorsements
     Test.Consensus.Ledger.Tables.Diff
     Test.Consensus.Mempool
     Test.Consensus.Mempool.Capacity

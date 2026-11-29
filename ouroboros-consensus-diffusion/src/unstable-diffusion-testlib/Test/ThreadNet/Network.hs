@@ -1090,6 +1090,7 @@ runThreadNetwork
               , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
               , mempoolTimeoutConfig = Nothing
               , preparedForgingLeadSlots = 1
+              , leiosAdaptiveEb = Nothing
               , keepAliveRng = kaRng
               , peerSharingRng = psRng
               , leiosAcquisitions
