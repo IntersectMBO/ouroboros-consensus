@@ -192,6 +192,11 @@ class ConsensusProtocol p => LeiosProtocol p where
   getCertifiableLeiosAnnouncement :: proxy p -> ChainDepState p -> Maybe LeiosAnnouncement
 
   -- | The BLS keys to vote with, of the node's credentials to lead.
+  --
+  -- A list, as in a key rotation the credentials hold the old and the new key:
+  -- an epoch's committee comes from an earlier stake snapshot, so the node
+  -- keeps voting with whichever key that committee holds. A bundle of several
+  -- pools' keys works the same way.
   getLeiosKeys :: proxy p -> CanBeLeader p -> [LeiosSigningKey]
   getLeiosKeys _ _ = []
 

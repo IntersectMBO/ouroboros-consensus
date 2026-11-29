@@ -32,7 +32,7 @@ import qualified Cardano.Ledger.Shelley.API as SL
 import Cardano.Ledger.State (emptyLeiosCommittee)
 import Cardano.Protocol.Crypto (Crypto, StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as LeiosCodec
-import Data.Foldable (toList)
+import Data.Foldable (fold)
 import Data.Kind (Type)
 import Data.Proxy (Proxy (Proxy))
 import qualified Data.Strict.Either as Strict
@@ -159,7 +159,7 @@ instance LeiosCrypto c => LeiosProtocol (Praos2 c) where
   getLeiosAnnouncement _proxy = getLeiosAnnouncementPolyPraos
   getContainsLeiosCert _proxy = getContainsLeiosCertPolyPraos
   getCertifiableLeiosAnnouncement _proxy = getCertifiableLeiosAnnouncementPolyPraos
-  getLeiosKeys _proxy = foldMap toList . polyPraosCanBeLeaderBLSKey
+  getLeiosKeys _proxy = fold . polyPraosCanBeLeaderBLSKeys
   validateLeiosAnnouncement (LeiosConfig (PraosConfig prms _ei)) b _slot =
     validateLeiosAnnouncementPolyPraos prms b
   leiosAnnouncementToCertify (LeiosConfig (PraosConfig _prms ei)) slot st =

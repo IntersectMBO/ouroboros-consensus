@@ -56,8 +56,8 @@ import Ouroboros.Consensus.Storage.ImmutableDB
 
 data ShelleyLeaderCredentials c = ShelleyLeaderCredentials
   { shelleyLeaderCredentialsCanBeLeader :: PraosCanBeLeader c
-  , shelleyLeaderCredentialsBLSKey :: Maybe LeiosSigningKey
-  -- ^ The BLS key to vote in Leios with, if any.
+  , shelleyLeaderCredentialsBLSKeys :: [LeiosSigningKey]
+  -- ^ The BLS keys to vote in Leios with, none if the node does not vote.
   , shelleyLeaderCredentialsLabel :: Text
   -- ^ Identifier for this set of credentials.
   --
