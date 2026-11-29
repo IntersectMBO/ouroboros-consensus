@@ -205,6 +205,7 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       certForging
       recordingCallback
       (\_ _ _ -> pure ())
+      Nothing
       slotAfterTip
   forgeEvents <- reverse <$> readTVarIO events
   certRequests <- reverse <$> readTVarIO requests

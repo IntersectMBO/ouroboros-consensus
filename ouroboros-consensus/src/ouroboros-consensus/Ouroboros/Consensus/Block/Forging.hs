@@ -19,6 +19,7 @@ module Ouroboros.Consensus.Block.Forging
   , ShouldForge (..)
   , castForgeStateUpdateInfo
   , checkShouldForge
+  , checkShouldForgeWith
   , forgeStateUpdateInfoFromUpdateInfo
 
     -- * 'UpdateInfo'
@@ -180,32 +181,44 @@ checkShouldForge ::
   SlotNo ->
   Ticked (ChainDepState (BlockProtocol blk)) ->
   m (ShouldForge blk)
-checkShouldForge
+checkShouldForge blockForging forgeStateInfoTracer cfg slot tickedChainDepState =
+  checkShouldForgeWith blockForging forgeStateInfoTracer cfg slot tickedChainDepState $
+    -- WARNING: It is critical that we do not depend on the 'BlockForging'
+    -- record for the implementation of 'checkIsLeader'. Doing so would
+    -- make composing multiple 'BlockForging' values responsible for also
+    -- composing the 'checkIsLeader' checks, but that should be the
+    -- responsibility of the 'ConsensusProtocol' instance for the
+    -- composition of those blocks.
+    checkIsLeader
+      (configConsensus cfg)
+      (canBeLeader blockForging)
+      slot
+      tickedChainDepState
+
+-- | 'checkShouldForge' with what 'checkIsLeader' gave earlier for the slot.
+checkShouldForgeWith ::
+  forall m blk.
+  Monad m =>
+  BlockForging m blk ->
+  Tracer m (ForgeStateInfo blk) ->
+  TopLevelConfig blk ->
+  SlotNo ->
+  Ticked (ChainDepState (BlockProtocol blk)) ->
+  Maybe (IsLeader (BlockProtocol blk)) ->
+  m (ShouldForge blk)
+checkShouldForgeWith
   BlockForging{..}
   forgeStateInfoTracer
   cfg
   slot
-  tickedChainDepState =
+  tickedChainDepState
+  mbIsLeader =
     updateForgeState cfg slot tickedChainDepState >>= \updateInfo ->
       case updateInfo of
         ForgeStateUpdated info -> handleUpdated info
         ForgeStateUpdateFailed err -> return $ ForgeStateUpdateError err
         ForgeStateUpdateSuppressed -> return NotLeader
    where
-    mbIsLeader :: Maybe (IsLeader (BlockProtocol blk))
-    mbIsLeader =
-      -- WARNING: It is critical that we do not depend on the 'BlockForging'
-      -- record for the implementation of 'checkIsLeader'. Doing so would
-      -- make composing multiple 'BlockForging' values responsible for also
-      -- composing the 'checkIsLeader' checks, but that should be the
-      -- responsibility of the 'ConsensusProtocol' instance for the
-      -- composition of those blocks.
-      checkIsLeader
-        (configConsensus cfg)
-        canBeLeader
-        slot
-        tickedChainDepState
-
     handleUpdated :: ForgeStateInfo blk -> m (ShouldForge blk)
     handleUpdated info = do
       traceWith forgeStateInfoTracer info
