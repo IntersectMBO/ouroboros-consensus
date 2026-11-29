@@ -32,8 +32,8 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SJust))
 import Data.Traversable (for)
 import Ouroboros.Consensus.Block
-  ( InvalidEndorserBlock (..)
-  , SlotNo
+  ( SlotNo
+  , ValidateEndorserBlockError (..)
   , ValidationSummary (..)
   , WithOrigin (..)
   , blockSlot

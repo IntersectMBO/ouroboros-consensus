@@ -53,9 +53,9 @@ import Ouroboros.Consensus.Block
   , BlockSupportsLeios (..)
   , BlockSupportsProtocol (..)
   , ConvertRawHash
-  , InvalidEndorserBlock (..)
   , RealPoint
   , SlotNo
+  , ValidateEndorserBlockError (..)
   , ValidationSummary (..)
   , blockSlot
   , headerRealPoint
@@ -170,7 +170,7 @@ data NotVotedReason
   | -- | The node does not hold all transactions of the block after all.
     TxsUnavailable
   | -- | The block is not one to vote for.
-    EbInvalid !InvalidEndorserBlock
+    EbInvalid !ValidateEndorserBlockError
   | -- | The node saw another announcement of the election.
     Equivocated
   | -- | The window to vote closed before the node was ready to.
