@@ -208,8 +208,9 @@ data AddVoteResult
   | -- | Its seat has no key in the committee, or its signature does not verify
     -- under it.
     VoteInvalid !InvalidVoteReason
-  | -- | The node keeps the vote and relays it.
-    Added
+  | -- | The node keeps the vote and relays it. With the weight of its seat,
+    -- and the weight now voting for its announcement.
+    Added !Weight !Weight
   deriving stock (Eq, Show)
 
 -- | Add a vote, if it is the first valid vote of its seat in its election, for
@@ -255,7 +256,7 @@ addVote st systemTime accepted = do
               atomically $
                 recordVote st validVote >>= \case
                   Left notAdded -> pure (notAdded, Nothing)
-                  Right quorum -> pure (Added, quorum)
+                  Right (tally, quorum) -> pure (Added (validatedSeatWeight validVote) tally, quorum)
   -- Aggregate outside the STM transaction that recorded a vote. We often
   -- receive many votes in quick succession, even duplicates via different
   -- peers. Having it recorded early will not have them validated again. Every
@@ -349,7 +350,7 @@ recordVote ::
   IOLike m =>
   VoteState m blk ->
   ValidatedVote ->
-  STM m (Either AddVoteResult (Maybe (Map LeiosSeatId LeiosSignature)))
+  STM m (Either AddVoteResult (Weight, Maybe (Map LeiosSeatId LeiosSignature)))
 recordVote st validatedVote = do
   vs <- readTVar (votes st)
   let before = Map.lookup validatedElectionSlot (votesBySlot vs)
@@ -361,7 +362,7 @@ recordVote st validatedVote = do
     | otherwise -> do
         writeTVar (votes st) vs{votesBySlot = Map.insert validatedElectionSlot after (votesBySlot vs)}
         appendNotifyLog (relayLog st) (NotifyVote vote) voteValidUntil
-        pure . Right $
+        pure . Right . (,) weightOfAfter $
           if validatedQuorum <= weightOfAfter
             then
               Just $
