@@ -145,7 +145,7 @@ data TraceLeiosVoting
     -- for it.
     TraceLeiosEbValidated !LeiosPoint !ValidationSummary
   | -- | The node voted for the endorser block of an announcement.
-    TraceLeiosVoted !LeiosVote
+    TraceLeiosVoted !LeiosPoint !LeiosVote
   | TraceLeiosNotVoted !LeiosPoint !NotVotedReason
   deriving Show
 
@@ -278,7 +278,7 @@ runLeiosVoting env keys = do
               closing <- delayUntil votingSystemTime (electionEnds election)
               pure voter{voterRounds = Map.insert point (MkVoteRound election closing Nothing) voterRounds}
     TargetVoted point votes -> do
-      for_ votes $ traceWith votingTracer . TraceLeiosVoted
+      for_ votes $ traceWith votingTracer . TraceLeiosVoted point
       closeVoteRound
         point
         -- No other vote in this election.
