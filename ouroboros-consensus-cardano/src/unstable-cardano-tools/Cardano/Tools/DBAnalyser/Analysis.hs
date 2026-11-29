@@ -462,11 +462,11 @@ storeLedgerStateAt slotNo ledgerAppMode env = do
     LedgerDB.withTipForker
       ldb
       ( \frk -> do
-          (oldLedger', finish) <-
+          (oldLedger', ebDiffs) <-
             applyEndorserBlockIfCertified ledgerCfg resolveEb (LedgerDB.forkerReadTables frk) blk oldLedger
           case runExcept $ tickThenXApply OmitLedgerEvents ledgerCfg blk oldLedger' of
             Right newLedger -> do
-              LedgerDB.forkerPush frk (finish newLedger)
+              LedgerDB.forkerPush frk (maybe id prependDiffs ebDiffs newLedger)
               join $ IOLike.atomically $ LedgerDB.forkerCommit frk
               when (blockSlot blk > slotNo) $ issueWarning blk
               when ((unBlockNo $ blockNo blk) `mod` 1000 == 0) $ reportProgress blk
@@ -548,7 +548,7 @@ checkNoThunksEvery
     process :: () -> blk -> IO ()
     process _ blk = do
       oldLedger <- IOLike.atomically $ LedgerDB.getVolatileTip ldb
-      (oldLedger', finish) <-
+      (oldLedger', ebDiffs) <-
         LedgerDB.withTipForker
           ldb
           ( \frk ->
@@ -575,7 +575,7 @@ checkNoThunksEvery
         -- should catch any additional thunks in the values tables.
         IOLike.evaluate (ledgerState newLedger') >>= checkNoThunks bn
 
-      LedgerDB.push internal (finish newLedger)
+      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
 
     checkNoThunks :: NoThunksMK mk => BlockNo -> LedgerState blk mk -> IO ()
     checkNoThunks bn ls =
@@ -612,7 +612,7 @@ traceLedgerProcessing
       blk ->
       IO ()
     process _ blk = do
-      (oldLedger, finish) <-
+      (oldLedger, ebDiffs) <-
         LedgerDB.withTipForker
           ldb
           ( \frk -> do
@@ -635,7 +635,7 @@ traceLedgerProcessing
             )
       mapM_ Debug.traceMarkerIO traces
 
-      LedgerDB.push internal (finish newLedger)
+      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
 
 {-------------------------------------------------------------------------------
   Analysis: maintain a ledger state and time the five major ledger calculations
@@ -708,10 +708,10 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
           ((tbs, tMut), tElapsed) <- clock $ LedgerDB.forkerReadTables frk keys
           IORef.modifyIORef' tableReads (bimap (+ tMut) (+ tElapsed))
           pure tbs
-    ((((prevLedgerState, tables), finish), tBeforeMut), tBeforeElapsed) <- clock $ LedgerDB.withTipForker ledgerDB $ \frk -> do
+    ((((prevLedgerState, tables), ebDiffs), tBeforeMut), tBeforeElapsed) <- clock $ LedgerDB.withTipForker ledgerDB $ \frk -> do
       st <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-      (st', finish) <- applyEndorserBlockIfCertified (ExtLedgerCfg cfg) resolveEb (readTables frk) blk st
-      pure ((forgetLedgerTables st', projectLedgerTables st'), finish)
+      (st', ebDiffs) <- applyEndorserBlockIfCertified (ExtLedgerCfg cfg) resolveEb (readTables frk) blk st
+      pure ((forgetLedgerTables st', projectLedgerTables st'), ebDiffs)
     (tTableReadMut, tTableReadElapsed) <- IORef.readIORef tableReads
 
     let slot = blockSlot blk
@@ -758,7 +758,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
 
     F.writeDataPoint outFileHandle outFormat slotDataPoint
 
-    LedgerDB.push intLedgerDB . finish $
+    LedgerDB.push intLedgerDB . maybe id prependDiffs ebDiffs $
       let ledgerState = (prependDiffs tkLdgrSt newLedger)
           headerState = newHeader
           perasState = initPerasState lcfg ledgerState headerState
@@ -873,7 +873,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
     blk ->
     IO ()
   process outFileHandle _ blk = do
-    (oldLedger, finish) <-
+    (oldLedger, ebDiffs) <-
       LedgerDB.withTipForker
         ldb
         ( \frk -> do
@@ -902,7 +902,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
 
       IO.hFlush outFileHandle
 
-    LedgerDB.push intLedgerDB (finish nextLedgerSt)
+    LedgerDB.push intLedgerDB (maybe id prependDiffs ebDiffs nextLedgerSt)
 
     pure ()
 
