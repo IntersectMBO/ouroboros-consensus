@@ -351,7 +351,7 @@ runLeiosVoting env keys = do
       -- The vote state keeps one vote per seat and election slot. This is what
       -- stops a target from voting again after a cancelled one in its slot has
       -- already voted.
-      case partition ((== Added) . snd) results of
+      case partition (isAdded . snd) results of
         ([], (_, result) : _) -> throwError (VoteNotAdded result)
         (added, _) -> pure (map fst added)
 
@@ -360,6 +360,10 @@ runLeiosVoting env keys = do
     when equivocated $ throwError Equivocated
 
   stm = lift . atomically
+
+  isAdded = \case
+    Added{} -> True
+    _ -> False
 
   -- The tip of the selection, if it announces the block.
   announcedBy point =
