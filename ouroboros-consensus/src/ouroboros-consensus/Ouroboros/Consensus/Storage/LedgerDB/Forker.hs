@@ -505,14 +505,14 @@ applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
     m (Either (AnnLedgerError l blk) (l blk DiffMK))
   withValues blk f = do
     l <- atomically $ forkerGetLedgerState fo
-    (vs, finish) <- applyEndorserBlockIfCertified cfg doResolveEb (forkerReadTables fo) blk l
-    fmap finish <$> f vs
+    (vs, ebDiffs) <- applyEndorserBlockIfCertified cfg doResolveEb (forkerReadTables fo) blk l
+    fmap (maybe id prependDiffs ebDiffs) <$> f vs
 
 -- | Prepare to apply a block on a state.
 --
 -- A block containing a Leios certificate applies after the endorser block it
--- certifies, which applies on the state its predecessor left, and whose
--- differences come first.
+-- certifies, which applies on the state its predecessor left. The caller
+-- prepends the differences of the endorser block to those of the block.
 applyEndorserBlockIfCertified ::
   (ApplyBlock l blk, BlockSupportsLeios blk, l ~ ExtLedgerState, MonadThrow m) =>
   LedgerCfg l blk ->
@@ -523,14 +523,14 @@ applyEndorserBlockIfCertified ::
   m
     ( -- The resulting ledger state with values loaded for blk.
       l blk ValuesMK
-    , -- Prepends the diffs of the endorser block once we have applied the blk.
-      l blk DiffMK -> l blk DiffMK
+    , -- The differences of the endorser block, if blk certifies one.
+      Maybe (l blk DiffMK)
     )
 applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
   case ledgerAnnouncedLeiosPoint (ledgerState st) <* blockLeiosCert blk of
     Nothing -> do
       values <- readTables keys
-      pure (st `withLedgerTables` values, id)
+      pure (st `withLedgerTables` values, Nothing)
     Just point -> do
       serialised <- doResolveEb point
       ebDiffs <-
@@ -538,7 +538,7 @@ applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
           >>= either (throwIO . ExnUndecodableEndorserBlock point) pure
       let ebSt = st{ledgerState = ebDiffs}
       values <- readTables keys
-      pure (applyDiffForKeysOnTables values keys ebSt, prependDiffs ebSt)
+      pure (applyDiffForKeysOnTables values keys ebSt, Just ebSt)
  where
   keys = getBlockKeySets blk
 
