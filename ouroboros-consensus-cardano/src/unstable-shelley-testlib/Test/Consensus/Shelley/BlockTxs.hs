@@ -55,17 +55,30 @@ instance (ShelleyBasedEra era, EraBlockTxToMempoolTx era) => HasBlockTxs (Shelle
 
 -- | Construct a fresh submission from a full transaction. The ledger does not
 -- expose this conversion, so the internal constructor is confined here.
--- Earlier eras have identical block and submission transaction formats.
 class EraBlockTxToMempoolTx era where
   eraBlockTxToMempoolTx :: Tx TopTx era -> MempoolTx era
-  eraBlockTxToMempoolTx = UnsafeMkMempoolTx
 
-instance EraBlockTxToMempoolTx ShelleyEra
-instance EraBlockTxToMempoolTx AllegraEra
-instance EraBlockTxToMempoolTx MaryEra
-instance EraBlockTxToMempoolTx AlonzoEra
-instance EraBlockTxToMempoolTx BabbageEra
-instance EraBlockTxToMempoolTx ConwayEra
+-- | For eras whose block and submission transaction formats are identical.
+defaultBlockTxToMempoolTx :: Tx TopTx era -> MempoolTx era
+defaultBlockTxToMempoolTx = UnsafeMkMempoolTx
+
+instance EraBlockTxToMempoolTx ShelleyEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
+
+instance EraBlockTxToMempoolTx AllegraEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
+
+instance EraBlockTxToMempoolTx MaryEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
+
+instance EraBlockTxToMempoolTx AlonzoEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
+
+instance EraBlockTxToMempoolTx BabbageEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
+
+instance EraBlockTxToMempoolTx ConwayEra where
+  eraBlockTxToMempoolTx = defaultBlockTxToMempoolTx
 
 -- | Set the phase-2 validity flag to 'L.Phase2Valid' to ensure the invariant of
 -- @'MempoolTx' 'DijkstraEra'@.
