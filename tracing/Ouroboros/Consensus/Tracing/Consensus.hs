@@ -1749,8 +1749,10 @@ instance
       <> " cannot certify an endorser block: "
       <> showT notCertifiable
   forHuman (TraceForgeNoLeiosCert announcingPoint) =
-    "No Leios certificate for the endorser block announced by "
+    "Not certifying the endorser block announced by "
       <> renderRealPointAsPhrase announcingPoint
+      <> ", because the node did not aggregate a quorum of votes for it before"
+      <> " the vote deadline"
   forHuman (TraceForgedEndorserBlock slotNo rbHash eb _) =
     "Forged endorser block in slot "
       <> showT (unSlotNo slotNo)
@@ -2115,7 +2117,8 @@ instance MetaTrace (TraceForgeEvent blk) where
     Just $
       mconcat
         [ "The block in this slot can certify the endorser block that the block"
-        , "  at this point announces. But the node has no certificate for it, so"
+        , "  at this point announces. But the node did not aggregate a quorum of"
+        , "  votes for it before the vote deadline, so it has no certificate and"
         , "  the forged block certifies nothing."
         ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =

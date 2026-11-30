@@ -453,8 +453,9 @@ data TraceForgeEvent blk
     -- The node checks this first, in each slot where it leads.
     TraceForgeNotCertifiable SlotNo NotCertifiable
   | -- | The block in this slot can certify the endorser block that the block
-    -- at this point announces. But the vote state has no certificate for it,
-    -- so the forged block certifies nothing.
+    -- at this point announces. But the node did not aggregate a quorum of
+    -- votes for it before the vote deadline ('voteUntil'), so it has no
+    -- certificate and the forged block certifies nothing.
     TraceForgeNoLeiosCert (RealPoint blk)
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
