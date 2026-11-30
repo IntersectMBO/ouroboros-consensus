@@ -1102,6 +1102,23 @@ test-suite leios-txcache-specialization
     cardano-strict-containers,
     ouroboros-consensus,
 
+benchmark leios-txcache-bench
+  import: common-bench
+  type: exitcode-stdio-1.0
+  hs-source-dirs: ouroboros-consensus/bench/leios-txcache-bench
+  main-is: Main.hs
+  ghc-options: -with-rtsopts=-T
+  build-depends:
+    base,
+    bytestring,
+    cardano-crypto-class,
+    cardano-slotting,
+    cardano-strict-containers,
+    containers,
+    deepseq,
+    ouroboros-consensus,
+    vector,
+
 benchmark mempool-bench
   import: common-bench
   type: exitcode-stdio-1.0
