@@ -390,4 +390,5 @@ instance
   ) =>
   IOLike (WithEarlyExit m)
   where
+  checkIfIO _ = Nothing
   forgetSignKeyKES = lift . forgetSignKeyKES
