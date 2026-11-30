@@ -107,7 +107,7 @@ import Ouroboros.Network.Protocol.LocalTxSubmission.Type
 -- | Protocol handlers for node-to-client (local) communication
 data Handlers m peer blk = Handlers
   { hChainSyncServer ::
-      ChainDB.Follower m blk (ChainDB.WithPoint blk (Serialised blk)) ->
+      ChainDB.Follower m blk (ChainDB.WithPoint blk (Header blk, Serialised blk)) ->
       ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
   , hTxSubmissionServer ::
       LocalTxSubmissionServer (GenTx blk) (ApplyTxErr blk) m ()
