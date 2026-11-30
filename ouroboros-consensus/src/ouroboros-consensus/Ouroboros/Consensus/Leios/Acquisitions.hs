@@ -6,6 +6,7 @@
 -- holds that endorser block's closure.
 module Ouroboros.Consensus.Leios.Acquisitions
   ( LeiosAcquisition (..)
+  , AcquiredFrom (..)
   , LeiosAcquisitions (..)
   , newLeiosAcquisitions
   , noLeiosAcquisitions
@@ -21,6 +22,8 @@ import Control.Concurrent.Class.MonadSTM.Strict
   , retry
   , writeTChan
   )
+import Data.Maybe.Strict (StrictMaybe)
+import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime)
 import Ouroboros.Consensus.Leios.Types (BytesSize, LeiosPoint)
 
 -- | Something LeiosFetch acquired at a 'LeiosPoint'.
@@ -41,10 +44,24 @@ data LeiosAcquisition
       LeiosPoint
       -- | the size of its body
       BytesSize
+      -- | the sum of the sizes of the txs it lists, its closure
+      Int
+      -- | whether the node forged the EB or fetched it
+      AcquiredFrom
   | -- | The node holds the EB's body and every tx it lists.
     AcquiredEbTxs
       -- | the EB's point
       LeiosPoint
+
+-- | Where an acquired endorser block's body came from.
+data AcquiredFrom
+  = -- | The node forged it.
+    AcquiredForged
+  | -- | The node fetched it, with its slot's wall-clock onset if an
+    -- announcement gave one; 'Data.Maybe.Strict.SNothing' for a point named
+    -- only by a certificate, or seeded at start-up.
+    AcquiredFetched !(StrictMaybe RelativeTime)
+  deriving (Eq, Show)
 
 -- | A broadcast of the node's acquisitions.
 --

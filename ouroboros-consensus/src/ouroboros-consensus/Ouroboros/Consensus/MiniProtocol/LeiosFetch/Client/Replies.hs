@@ -53,7 +53,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   , diffRelTime
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
@@ -410,7 +410,13 @@ settleBody mark ctx peer point eb heldOffs fromMempool = do
                 lfcStaticEnv
                 (refs `IntMap.withoutKeys` toIntSet (heldOffs <> Map.keysSet fromMempool))
             noJobs = Jobs.nullJobPool jobPool
-          atomically $ lfcNotify $ AcquiredEb point (encodeEndorserBlockSize eb)
+          atomically $
+            lfcNotify $
+              AcquiredEb
+                point
+                (encodeEndorserBlockSize eb)
+                (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+                (AcquiredFetched onset)
           when (noJobs && Map.null fromMempool) $
             atomically $
               lfcNotify $
@@ -582,7 +588,13 @@ acquireForgedEb ctx elId forged = do
   mark "writeLanded"
   (onset, acquired, written) <- modifyMVar lfcOutstanding $ \outstanding -> do
     mark "locked"
-    let (outstanding', acquired) = holdForgedEb elId ebHash (encodeEndorserBlockSize eb) outstanding
+    let (outstanding', acquired) =
+          holdForgedEb
+            elId
+            ebHash
+            (encodeEndorserBlockSize eb)
+            (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+            outstanding
     atomically $ mapM_ lfcNotify [a | a@AcquiredEb{} <- acquired]
     -- Submitted under the lock, as in 'settleBody'.
     written <- writeTxs lfcWriter point (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
