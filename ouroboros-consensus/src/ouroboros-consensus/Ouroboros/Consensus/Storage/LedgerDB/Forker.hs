@@ -86,7 +86,11 @@ import Ouroboros.Consensus.Ledger.SupportsProtocol
   ( LedgerSupportsProtocol
   , leiosLedgerViewAtTip
   )
-import Ouroboros.Consensus.Ledger.Tables.Utils (applyDiffForKeysOnTables, prependDiffs)
+import Ouroboros.Consensus.Ledger.Tables.Utils
+  ( emptyLedgerTables
+  , forgetLedgerTables
+  , prependDiffs
+  )
 import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
 import Ouroboros.Consensus.Storage.ChainDB.Impl.BlockCache
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.BlockCache as BlockCache
@@ -511,7 +515,8 @@ applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
 --
 -- A block containing a Leios certificate applies after the endorser block it
 -- certifies, which applies on the state its predecessor left. The caller
--- prepends the differences of the endorser block to those of the block.
+-- prepends the differences of the endorser block to those of the block. A block
+-- that certifies holds no transactions, so it reads no values.
 applyEndorserBlockIfCertified ::
   (ApplyBlock l blk, BlockSupportsLeios blk, l ~ ExtLedgerState, MonadThrow m) =>
   LedgerCfg l blk ->
@@ -536,8 +541,7 @@ applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
         applyEndorserBlock (configLedger (getExtLedgerCfg cfg)) readTables serialised (ledgerState st)
           >>= either (throwIO . ExnCannotApplyEndorserBlock point) pure
       let ebSt = st{ledgerState = ebDiffs}
-      values <- readTables keys
-      pure (applyDiffForKeysOnTables values keys ebSt, Just ebSt)
+      pure (forgetLedgerTables ebSt `withLedgerTables` emptyLedgerTables, Just ebSt)
  where
   keys = getBlockKeySets blk
 
