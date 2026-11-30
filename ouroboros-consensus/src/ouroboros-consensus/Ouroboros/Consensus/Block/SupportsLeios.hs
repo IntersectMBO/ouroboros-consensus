@@ -43,7 +43,11 @@ class BlockSupportsLeios blk where
   -- | Put the transactions of an endorser block into the body of the block
   -- that certifies it. This is the form node-to-client ChainSync sends.
   --
-  -- The header stays the same, so its body hash doesn't match the body.
+  -- Only for a block that certifies an endorser block: any transactions
+  -- already in the body are replaced.
+  --
+  -- The header stays the same, so its body hash and body size don't match the
+  -- body.
   -- The transactions are decoded in the era of the block: an endorser block
   -- is always certified in the same era it was announced in.
   --
