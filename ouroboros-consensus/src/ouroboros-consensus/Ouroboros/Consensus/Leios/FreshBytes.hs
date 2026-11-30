@@ -79,17 +79,15 @@ adoptedBytes window lastSlot chain =
       [] -> lastSlot
   )
 
--- | Add what 'adoptedBytes' finds; returns what it added and the new total.
--- Only a change is written, since the egress rule reads the total in
+-- | Add what 'adoptedBytes' finds. Only a change is written, since the egress rule reads the total in
 -- transactions of its own.
 addAdopted ::
-  IOLike m => FreshBytes m -> [(SlotNo, NominalDiffTime, Int)] -> STM m (Int, Int)
+  IOLike m => FreshBytes m -> [(SlotNo, NominalDiffTime, Int)] -> STM m ()
 addAdopted FreshBytes{fbWindow, fbBytes, fbLastSlot} chain = do
   lastSlot <- readTVar fbLastSlot
   let (n, lastSlot') = adoptedBytes fbWindow lastSlot chain
   when (lastSlot' /= lastSlot) $ writeTVar fbLastSlot lastSlot'
   when (n > 0) $ modifyTVar fbBytes (+ n)
-  (,) n <$> readTVar fbBytes
 
 -- | What an endorser block's closure adds when the node first holds the
 -- body, at @now@: all of its bytes if the node forged it, or if an

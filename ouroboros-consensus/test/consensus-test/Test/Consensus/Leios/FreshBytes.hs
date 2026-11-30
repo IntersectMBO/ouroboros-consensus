@@ -1,26 +1,37 @@
 {-# LANGUAGE LambdaCase #-}
 
--- | 'adoptedBytes' replayed over generated chain histories: blocks adopted one
--- at a time under a clock that only moves forward, each seen some time after
--- its slot's onset, with forks that replace the newest blocks. At every
--- adoption the whole chain is handed over newest first with each block's age,
--- as the node's watcher does; the exact oracle counts each block once, when it
--- is first adopted, if it was within the window then and newer than every
--- block adopted before it. The slot length varies between histories and must
--- not matter.
+-- | 'adoptedBytes' replayed over generated chain histories: under a clock
+-- that only moves forward, each step drops some of the newest blocks (a
+-- fork) and adopts one to four new blocks at once, as a chain switch does,
+-- each seen some time after its slot's onset. At every adoption the whole
+-- chain is handed over newest first with each block's age, as the node's
+-- watcher does; the exact oracle counts each block once, when it is first
+-- adopted, if it was within the window then and newer than every block
+-- adopted before it. The window and the slot length vary between histories.
 module Test.Consensus.Leios.FreshBytes (tests) where
 
 import Cardano.Slotting.Slot (SlotNo (..), WithOrigin (..))
+import Control.Monad.Class.MonadSTM (atomically)
+import Control.Monad.IOSim (runSimOrThrow)
+import Data.Foldable (for_)
 import Data.List as List (foldl')
 import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Time.Clock (NominalDiffTime)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime (..), addRelTime)
 import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..))
-import Ouroboros.Consensus.Leios.FreshBytes (adoptedBytes, closureCredit, newestFirst)
+import Ouroboros.Consensus.Leios.FreshBytes
+  ( addAdopted
+  , adoptedBytes
+  , closureCredit
+  , newFreshBytes
+  , newestFirst
+  , readFreshBytes
+  )
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Test.QuickCheck
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.QuickCheck (testProperty)
+import Test.Util.Orphans.IOLike ()
 import Test.Util.TestBlock (TestBlock, firstBlock, successorBlock)
 
 tests :: TestTree
@@ -29,80 +40,109 @@ tests =
     "FreshBytes"
     [ testProperty "replay matches the first-adoption oracle" prop_replay
     , testProperty "the same chain again adds nothing" prop_again
+    , testProperty "the counter replays as the oracle" prop_counter
     , testProperty "the lazy walk lists the fragment newest first" prop_newestFirst
     , testProperty "a closure counts if forged, or announced at most the window ago" prop_closureCredit
     ]
 
--- | The window every history is judged by.
-window :: NominalDiffTime
-window = 300
-
--- | One step of a history: drop this many of the newest blocks (a fork), then
--- a block this many slots after the tip, of this size, seen this many seconds
--- after its slot's onset (negative: a block from the near future, as clock
--- skew allows).
-data Step = Step Word Word Int Int
+-- | A newly adopted block: this many slots after the block before it, of
+-- this size, seen this many seconds after its slot's onset (negative: from
+-- the near future, as clock skew allows).
+data NewBlock = NewBlock Word Int Int
   deriving (Eq, Show)
 
--- | A history and the length of its slots in seconds.
-data History = History NominalDiffTime [Step]
+-- | One step of a history: drop this many of the newest blocks, then adopt
+-- these, oldest first.
+data Step = Step Word [NewBlock]
+  deriving (Eq, Show)
+
+-- | A history: the window, the length of its slots in seconds, and its steps.
+data History = History NominalDiffTime NominalDiffTime [Step]
   deriving (Eq, Show)
 
 instance Arbitrary History where
-  arbitrary = History <$> elements [0.5, 1, 2, 20] <*> listOf step
+  arbitrary = do
+    w <- elements [1, 20, 300, 900]
+    History w <$> elements [0.5, 1, 2, 20] <*> listOf (step (round w))
    where
-    step =
+    step w =
       Step
         <$> frequency [(6, pure 0), (1, choose (1, 4))]
-        <*> choose (1, 40)
-        <*> choose (0, 90000)
-        <*> delay
+        <*> (choose (1, 4) >>= \k -> vectorOf k (newBlock w))
+    newBlock w = NewBlock <$> choose (1, 40) <*> choose (0, 90000) <*> delay w
     -- straddle the window: on it, just past it, around it, and early
-    w = round window
-    delay = oneof [pure w, pure (w + 1), choose (-2, w + 30), choose (0, 5)]
-  shrink (History slotLength steps) =
-    [History slotLength steps' | steps' <- shrinkList shrinkStep steps]
+    delay w = oneof [pure w, pure (w + 1), choose (-2, w + 30), choose (0, 5)]
+  shrink (History w slotLength steps) =
+    [History w slotLength steps' | steps' <- shrinkList shrinkStep steps]
    where
-    shrinkStep (Step dropped gap size delay) =
-      [Step dropped' gap size delay | dropped' <- shrink dropped]
-        ++ [Step dropped gap' size delay | gap' <- shrink gap, gap' > 0]
-        ++ [Step dropped gap size' delay | size' <- shrink size]
-        ++ [Step dropped gap size delay' | delay' <- shrink delay]
+    shrinkStep (Step dropped new) =
+      [Step dropped' new | dropped' <- shrink dropped]
+        ++ [Step dropped new' | new' <- shrinkList shrinkNew new, not (null new')]
+    shrinkNew (NewBlock gap size delay) =
+      [NewBlock gap' size delay | gap' <- shrink gap, gap' > 0]
+        ++ [NewBlock gap size' delay | size' <- shrink size]
+        ++ [NewBlock gap size delay' | delay' <- shrink delay]
 
--- | What a replay leaves: the counter, the oracle, the last slot considered
--- and the final chain with its ages.
-data Replay = Replay Int Int (WithOrigin SlotNo) [(SlotNo, NominalDiffTime, Int)]
+-- | What a replay leaves: the counter, the oracle, the last slot considered,
+-- the final chain with its ages, and every chain handed over, in order.
+data Replay
+  = Replay
+      Int
+      Int
+      (WithOrigin SlotNo)
+      [(SlotNo, NominalDiffTime, Int)]
+      [[(SlotNo, NominalDiffTime, Int)]]
 
 -- | Replay a history through 'adoptedBytes' and through the oracle. The clock
 -- is the latest instant any block has been seen at, and a block's age is the
 -- clock less its slot's onset.
 replayHistory :: History -> Replay
-replayHistory (History slotLength steps) = Replay got expected lastSlot aged
+replayHistory (History w slotLength steps) = Replay got expected lastSlot aged (reverse handed)
  where
-  (got, expected, lastSlot, _, _, aged) = List.foldl' step (0, 0, Origin, Origin, 0, []) steps
+  (got, expected, lastSlot, _, _, aged, handed) =
+    List.foldl' step (0, 0, Origin, Origin, 0, [], []) steps
   onset (SlotNo s) = fromIntegral s * slotLength
-  -- (counter, oracle, last considered, newest ever adopted, clock, chain newest first with ages)
-  step (n, o, considered, newest, clock, chain) (Step dropped gap size delay) =
+  -- (counter, oracle, last considered, newest ever adopted, clock, chain
+  -- newest first with ages, chains handed over newest first)
+  step (n, o, considered, newest, clock, chain, hs) (Step dropped new) =
     let keep = drop (fromIntegral dropped) chain
         tipSlot = case keep of
           (s, _, _) : _ -> unSlotNo s
           [] -> 0
-        slot = SlotNo (tipSlot + fromIntegral gap)
-        clock' = max clock (onset slot + fromIntegral delay)
-        chain' = [(s, clock' - onset s, b) | (s, _, b) <- (slot, 0, size) : keep]
-        (added, considered') = adoptedBytes window considered chain'
-        counts = At slot > newest && clock' - onset slot <= window
-     in (n + added, o + (if counts then size else 0), considered', max newest (At slot), clock', chain')
+        -- the new blocks, oldest first, with their slots
+        slotted = zip (tail (scanl (\s (NewBlock gap _ _) -> s + fromIntegral gap) tipSlot new)) new
+        clock' = maximum (clock : [onset (SlotNo s) + fromIntegral delay | (s, NewBlock _ _ delay) <- slotted])
+        chain' =
+          [ (s, clock' - onset s, b)
+          | (s, _, b) <- reverse [(SlotNo s, 0, size) | (s, NewBlock _ size _) <- slotted] ++ keep
+          ]
+        (added, considered') = adoptedBytes w considered chain'
+        (o', newest') = List.foldl' oracle (o, newest) slotted
+        oracle (acc, nw) (s, NewBlock _ size _)
+          | At (SlotNo s) > nw && clock' - onset (SlotNo s) <= w = (acc + size, At (SlotNo s))
+          | otherwise = (acc, max nw (At (SlotNo s)))
+     in (n + added, o', considered', newest', clock', chain', chain' : hs)
 
 prop_replay :: History -> Property
 prop_replay h =
-  let Replay got expected _ _ = replayHistory h
+  let Replay got expected _ _ _ = replayHistory h
    in counterexample (show (got, expected)) (got === expected)
 
 prop_again :: History -> Property
-prop_again h =
-  let Replay _ _ lastSlot aged = replayHistory h
-   in fst (adoptedBytes window lastSlot aged) === 0
+prop_again h@(History w _ _) =
+  let Replay _ _ lastSlot aged _ = replayHistory h
+   in fst (adoptedBytes w lastSlot aged) === 0
+
+-- | The counter itself, fed every chain the replay hands over, ends at the
+-- oracle's total.
+prop_counter :: History -> Property
+prop_counter h@(History w _ _) =
+  let Replay _ expected _ _ handed = replayHistory h
+      got = runSimOrThrow $ do
+        fb <- newFreshBytes w Origin
+        for_ handed $ atomically . addAdopted fb
+        atomically (readFreshBytes fb)
+   in got === expected
 
 -- | A fragment of this many blocks, anchored this many blocks into a chain
 -- (zero: at genesis), so the anchor is sometimes a block and the fragment is

@@ -123,7 +123,6 @@ import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (..))
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions (..), newLeiosAcquisitions)
 import Ouroboros.Consensus.Leios.AdaptiveEndorsements (LeiosAdaptiveEbConfig)
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
-import Ouroboros.Consensus.Leios.FreshBytes (readFreshBytes)
 import Ouroboros.Consensus.Leios.NewValidClaims (NewLeiosValidClaims (..), mkNewLeiosValidClaims)
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement)
 import qualified Ouroboros.Consensus.Mempool as Mempool
@@ -705,7 +704,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                                 }
                           }
                     , Cardano.Diffusion.readUseBootstrapPeers = rnGetUseBootstrapPeers
-                    , Cardano.Diffusion.freshBytes = readFreshBytes (getFreshBytes nodeKernel)
+                    , Cardano.Diffusion.freshBytes = getFreshBytes nodeKernel
                     , Cardano.Diffusion.freshMaxBytes = getFreshMaxBytes nodeKernel
                     }
 
