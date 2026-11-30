@@ -636,6 +636,7 @@ instance MonadSay m => MonadSay (OverrideDelay m) where
   say = OverrideDelay . lift . say
 
 instance (IOLike m, MonadDelay (OverrideDelay m)) => IOLike (OverrideDelay m) where
+  checkIfIO _ = Nothing
   forgetSignKeyKES = OverrideDelay . lift . forgetSignKeyKES
 
 overrideDelay ::

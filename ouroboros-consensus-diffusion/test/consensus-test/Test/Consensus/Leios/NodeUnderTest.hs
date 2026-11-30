@@ -364,6 +364,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
             <$> mkNodeKernelArgs
               kernelRegistry
               (mkUnsafeSalt (fst (random (seedBlockFetchSalt seeds))))
+              (0, 1) -- Deterministic cache salt for the simulation.
               (seedGsmAntiThunderingHerd seeds)
               (seedKeepAliveAndPeerSharing seeds)
               (topLevelConfigOf cfg)

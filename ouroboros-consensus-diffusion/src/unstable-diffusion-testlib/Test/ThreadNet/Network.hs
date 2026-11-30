@@ -1094,6 +1094,7 @@ runThreadNetwork
               , leiosAcquisitions
               , nextNewLeiosValidClaims = consumeNewLeiosValidClaims newLeiosValidClaims
               , leiosFetchRng = lfRng
+              , leiosTxCacheSalt = (0, 1) -- Deterministic simulation fixture.
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
               , miniProtocolParameters = defaultMiniProtocolParameters
               , blockFetchConfiguration =

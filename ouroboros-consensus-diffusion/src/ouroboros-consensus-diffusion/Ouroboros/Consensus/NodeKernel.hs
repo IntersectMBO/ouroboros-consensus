@@ -42,6 +42,7 @@ import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
+import Data.Bits (finiteBitSize)
 import Data.Data (Typeable)
 import Data.Either (partitionEithers)
 import Data.Foldable (for_, traverse_)
@@ -56,6 +57,7 @@ import Data.Set (Set)
 import qualified Data.Text as Text
 import Data.Time.Clock (NominalDiffTime)
 import Data.Void (Void)
+import Data.Word (Word64)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import Ouroboros.Consensus.BlockchainTime
 import Ouroboros.Consensus.Config
@@ -79,7 +81,12 @@ import Ouroboros.Consensus.Leios.NotifyLog
   , pruneNotifyLog
   )
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement, LeiosLedgerView)
-import Ouroboros.Consensus.Leios.TxCache (defaultLeiosTxCacheShift, newPureLeiosTxCache)
+import Ouroboros.Consensus.Leios.TxCache
+  ( defaultLeiosTxCacheShift
+  , newHashTableLeiosTxCache
+  , worstCaseCacheTxCount
+  )
+import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types (ForgedEndorserBlock)
 import Ouroboros.Consensus.Leios.VoteState (VoteState, newVoteState, pruneVotes)
 import Ouroboros.Consensus.Mempool
@@ -191,7 +198,7 @@ import Ouroboros.Network.TxSubmission.Mempool.Reader
   ( TxSubmissionMempoolReader
   )
 import qualified Ouroboros.Network.TxSubmission.Mempool.Reader as MempoolReader
-import System.Random (StdGen)
+import System.Random (StdGen, splitGen)
 
 {-------------------------------------------------------------------------------
   Relay node
@@ -282,6 +289,10 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- The node kernel is its only consumer.
   , leiosFetchRng :: StdGen
   -- ^ Seeds the LeiosFetch decision loop's PRNG.
+  , leiosTxCacheSalt :: (Word64, Word64)
+  -- ^ Secret salt for the cache's SipHash, independent of the decision-loop
+  -- PRNG. The standard IO node arguments obtain it from OS entropy; tests
+  -- supply it explicitly so simulations remain deterministic.
   , leiosAnnouncementAgeLimits :: LeiosAnnouncementAgeLimits
   -- ^ How old an announcement the node relays or accepts.
   , initChainDB :: StorageConfig blk -> InitChainDB m blk -> m ()
@@ -329,6 +340,7 @@ initNodeKernel
     , leiosAcquisitions
     , nextNewLeiosValidClaims
     , leiosFetchRng
+    , leiosTxCacheSalt
     , leiosAnnouncementAgeLimits
     , initChainDB
     , blockFetchConfiguration
@@ -472,10 +484,25 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.leiosDeadlinePruner" $
         leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState
 
-    leiosTxCache <- newPureLeiosTxCache defaultLeiosTxCacheShift
+    -- Keep the decision-loop generator separate from the independently
+    -- supplied secret salt: peers choose the cache's keys and can observe
+    -- outputs of other protocol PRNGs.
+    let (leiosFetchPrng, _) = splitGen leiosFetchRng
+        (salt0, salt1) = leiosTxCacheSalt
+    -- Preallocate the cache's backing arrays here: at the default shift of 22,
+    -- entries take 160 MiB and the occupancy bitset another 0.5 MiB.
+    -- Keep at least one bucket free for backward-shift deletion. Check the
+    -- production configuration here; tests deliberately use smaller tables.
+    when
+      ( defaultLeiosTxCacheShift < 6
+          || defaultLeiosTxCacheShift > finiteBitSize (0 :: Int) - 7
+          || toInteger worstCaseCacheTxCount >= 2 ^ defaultLeiosTxCacheShift
+      )
+      $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
+    leiosTxCache <- newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
     leiosWriter <- allocateWriter registry leiosDB
     leiosFetchKernel <-
-      newLeiosFetchKernel chainDB leiosDB leiosFetchRng $ \outstanding ready ->
+      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
         MkLeiosFetchClientContext
           { lfcStaticEnv = defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes)
           , lfcOutstanding = outstanding

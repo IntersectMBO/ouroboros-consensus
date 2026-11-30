@@ -79,15 +79,28 @@ maxLeiosPointCount = 128
 worstCaseCacheTxCount :: Int
 worstCaseCacheTxCount = maxLeiosPointCount * maxTxsPerEndorserBlock
 
--- | The capacity the node's Leios tx cache is sized for: @2 ^@ this many
--- txs, which it reports as 'ibsCacheCapacity'. It covers
--- 'worstCaseCacheTxCount' about twice over.
+-- | The table shift the node allocates its Leios tx cache with: @2 ^@ this
+-- many buckets. The pure reference handle reports the same capacity as
+-- 'ibsCacheCapacity', so the load means one thing across both handles. The
+-- worst case occupies about 52.3% of the table (35-byte references).
+--
+-- The latency profile of accessing the hash table is part of the overall
+-- diffusion correctness, and that begins to degrade when the load factor
+-- exceeds ~50%. So that degradation is already a limiting factor even before it
+-- risks a total failure (at >100%). Keep this in mind before lowering this or
+-- raising 'maxTxsPerEndorserBlock'.
 defaultLeiosTxCacheShift :: Int
 defaultLeiosTxCacheShift = 22
 
 -- | A handle on the LeiosTxCache. Its operations are atomic with respect to
 -- each other: each holds the handle's lock while it runs, including any
 -- continuation it is given.
+--
+-- Body traversals and caller-supplied fold functions must be total: they must
+-- terminate and must not throw. The mutable handle changes entries in place,
+-- so a synchronous exception cannot roll back the changes made before it.
+-- Keep lookup actions inside 'withLookupTx'; its rank-n continuation prevents
+-- ordinary reentrant calls or running an escaped lookup in the caller's monad.
 --
 -- The cache holds a tx for as long as it retains a point that the tx landed at
 -- ('insertLandedTxs'), or whose body it took in while holding the tx

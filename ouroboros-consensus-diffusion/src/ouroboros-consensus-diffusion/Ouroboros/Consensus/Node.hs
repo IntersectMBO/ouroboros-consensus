@@ -64,6 +64,8 @@ module Ouroboros.Consensus.Node
   ) where
 
 import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
+import Cardano.Crypto.Seed (readSeedFromSystemEntropy, runMonadRandomWithSeed)
+import Cardano.Crypto.Util (getRandomWord64)
 import qualified Cardano.Network.Diffusion as Cardano.Diffusion
 import Cardano.Network.Diffusion.Configuration (ChainSyncIdleTimeout (..))
 import qualified Cardano.Network.Diffusion.Configuration as Diffusion
@@ -111,6 +113,7 @@ import Data.Set (Set)
 import Data.Time (NominalDiffTime)
 import Data.Typeable (Typeable)
 import Data.Void (Void)
+import Data.Word (Word64)
 import qualified Network.Mux as Mux
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime hiding (getSystemStart)
@@ -317,6 +320,10 @@ data LowLevelRunNodeArgs m addrNTN addrNTC blk
   , llrnRng :: StdGen
   -- ^ StdGen for various applications, e.g. keep-alive, chain-sync, gsm anti
   -- thundering herd
+  , llrnLeiosTxCacheSalt :: (Word64, Word64)
+  -- ^ Secret 128-bit salt for the Leios transaction cache. Generate it
+  -- independently of 'llrnRng'; 'stdLowLevelRunNodeArgsIO' reads OS entropy.
+  -- Simulations may supply a deterministic salt.
   , llrnCustomiseHardForkBlockchainTimeArgs ::
       HardForkBlockchainTimeArgs m blk ->
       HardForkBlockchainTimeArgs m blk
@@ -624,6 +631,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                 mkNodeKernelArgs
                   registry
                   llrnBfcSalt
+                  llrnLeiosTxCacheSalt
                   gsmAntiThunderingHerd
                   keepAliveRng
                   cfg
@@ -1060,6 +1068,8 @@ mkNodeKernelArgs ::
   (RunNode blk, IOLike m) =>
   ResourceRegistry m ->
   Diffusion.Salt ->
+  -- | Secret Leios transaction-cache salt, independent of the PRNGs below.
+  (Word64, Word64) ->
   StdGen ->
   StdGen ->
   TopLevelConfig blk ->
@@ -1088,6 +1098,7 @@ mkNodeKernelArgs ::
 mkNodeKernelArgs
   registry
   bfcSalt
+  leiosTxCacheSalt
   gsmAntiThunderingHerd
   rng
   cfg
@@ -1148,6 +1159,7 @@ mkNodeKernelArgs
           , leiosAcquisitions
           , nextNewLeiosValidClaims
           , leiosFetchRng = lfRng
+          , leiosTxCacheSalt
           , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
           , publicPeerSelectionStateVar
           , genesisArgs
@@ -1257,10 +1269,17 @@ stdLowLevelRunNodeArgsIO
     }
   $(SafeWildCards.fields 'StdRunNodeArgs) = do
     llrnBfcSalt <- stdBfcSaltIO
+    -- This salt protects against peer-chosen hash-table keys. Read fresh OS
+    -- entropy rather than deriving it from the StdGen used for peer-visible
+    -- protocols such as keep-alive. Entropy acquisition failure aborts startup.
+    cacheSeed <- readSeedFromSystemEntropy 16
+    let llrnLeiosTxCacheSalt =
+          runMonadRandomWithSeed cacheSeed ((,) <$> getRandomWord64 <*> getRandomWord64)
     (ldbBackendArgs, llrnRng) <- srnLedgerDbBackendArgs <$> newStdGen
     pure
       LowLevelRunNodeArgs
         { llrnBfcSalt
+        , llrnLeiosTxCacheSalt
         , llrnChainSyncIdleTimeout = srnChainSyncIdleTimeout
         , llrnGenesisConfig = rnGenesisConfig
         , llrnCustomiseHardForkBlockchainTimeArgs = id
