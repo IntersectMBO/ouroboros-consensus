@@ -221,6 +221,11 @@ class ConsensusProtocol p => LeiosProtocol p where
   -- protocol has no Leios.
   getLeiosLedgerView :: proxy p -> LedgerView p -> Maybe LeiosLedgerView
 
+  -- | The most bytes a block body may have under this ledger view, or
+  -- 'Nothing' if the view does not carry it.
+  getMaxBlockBodySize :: proxy p -> LedgerView p -> Maybe BytesSize
+  getMaxBlockBodySize _proxy _view = Nothing
+
 -- | 'getLeiosAnnouncement' for a protocol whose headers never carry an
 -- announcement.
 defaultGetLeiosAnnouncement :: proxy p -> ValidateView p -> Maybe LeiosAnnouncement

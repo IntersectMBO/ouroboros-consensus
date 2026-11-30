@@ -1,3 +1,5 @@
+{-# LANGUAGE LambdaCase #-}
+
 -- | 'adoptedBytes' replayed over generated chain histories: blocks adopted one
 -- at a time under a clock that only moves forward, each seen some time after
 -- its slot's onset, with forks that replace the newest blocks. At every
@@ -10,8 +12,11 @@ module Test.Consensus.Leios.FreshBytes (tests) where
 
 import Cardano.Slotting.Slot (SlotNo (..), WithOrigin (..))
 import Data.List as List (foldl')
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Time.Clock (NominalDiffTime)
-import Ouroboros.Consensus.Leios.FreshBytes (adoptedBytes, newestFirst)
+import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime (..), addRelTime)
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..))
+import Ouroboros.Consensus.Leios.FreshBytes (adoptedBytes, closureCredit, newestFirst)
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Test.QuickCheck
 import Test.Tasty (TestTree, testGroup)
@@ -25,6 +30,7 @@ tests =
     [ testProperty "replay matches the first-adoption oracle" prop_replay
     , testProperty "the same chain again adds nothing" prop_again
     , testProperty "the lazy walk lists the fragment newest first" prop_newestFirst
+    , testProperty "a closure counts if forged, or announced at most the window ago" prop_closureCredit
     ]
 
 -- | The window every history is judged by.
@@ -130,3 +136,57 @@ prop_newestFirst f =
   newestFirst af === AF.toNewestFirst af
  where
   af = fragmentOf f
+
+-- | An acquired closure: the window, when it was acquired, where its body came
+-- from, and its bytes. A fetched body's onset is given as its age at
+-- acquisition, which straddles the window.
+data Closure = Closure NominalDiffTime RelativeTime ClosureFrom Int
+  deriving (Eq, Show)
+
+data ClosureFrom = Forged | Unannounced | AnnouncedAgo NominalDiffTime
+  deriving (Eq, Show)
+
+instance Arbitrary Closure where
+  arbitrary = do
+    w <- elements [1, 7, 300]
+    now <- RelativeTime . fromIntegral <$> choose (0 :: Int, 100000)
+    from <-
+      frequency
+        [ (1, pure Forged)
+        , (1, pure Unannounced)
+        , (6, AnnouncedAgo <$> age w)
+        ]
+    Closure w now from <$> choose (0, 2000000)
+   where
+    -- on the window, just past it, just inside it, anywhere around it, and a
+    -- clock skewed into the future
+    age w =
+      oneof
+        [ pure w
+        , pure (w + 0.001)
+        , pure (w - 0.001)
+        , fromIntegral <$> choose (0 :: Int, 2 * round w)
+        , negate . fromIntegral <$> choose (1 :: Int, 2)
+        ]
+  shrink (Closure w now from n) =
+    [Closure w now from n' | n' <- shrink n]
+      ++ [Closure w now from' n | from' <- shrinkFrom from]
+   where
+    shrinkFrom = \case
+      Forged -> []
+      Unannounced -> [Forged]
+      AnnouncedAgo a -> Forged : Unannounced : [AnnouncedAgo w | a /= w]
+
+-- | The oracle: all of the closure if forged or announced at most the window
+-- ago, else nothing.
+prop_closureCredit :: Closure -> Property
+prop_closureCredit (Closure w now from n) =
+  closureCredit w now acquired n === expected
+ where
+  (acquired, expected) = case from of
+    Forged -> (AcquiredForged, n)
+    Unannounced -> (AcquiredFetched SNothing, 0)
+    AnnouncedAgo a ->
+      ( AcquiredFetched (SJust (addRelTime (negate a) now))
+      , if a <= w then n else 0
+      )

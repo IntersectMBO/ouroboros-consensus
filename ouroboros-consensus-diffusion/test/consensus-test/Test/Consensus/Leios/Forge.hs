@@ -337,7 +337,7 @@ forgedEbs = withNode $ \node -> do
       Nothing -> pure []
       Just notification -> (acquiredOf notification :) <$> drain next
   acquiredOf = \case
-    AcquiredEb point _size -> AcquiredBody point
+    AcquiredEb point _size _closure _from -> AcquiredBody point
     AcquiredEbTxs point -> AcquiredClosure point
   notifications notifyLog cursor =
     ( nextNotifyLog notifyLog cursor >>= \(n, cursor') ->

@@ -209,6 +209,7 @@ instance PraosCrypto c => LeiosProtocol (Praos c) where
   validateLeiosAnnouncement = defaultValidateLeiosAnnouncement
   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
   getLeiosLedgerView = defaultGetLeiosLedgerView
+  getMaxBlockBodySize _proxy = Just . Views.plvMaxBodySize
 
 instance PraosCrypto c => PerasProtocol (Praos c) where
   getPerasLedgerView = defaultGetPerasLedgerView

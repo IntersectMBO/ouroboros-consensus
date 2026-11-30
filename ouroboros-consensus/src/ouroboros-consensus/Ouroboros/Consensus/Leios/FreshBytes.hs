@@ -4,20 +4,27 @@
 -- counter, read by the egress scheduler's credit buckets, which refill by what
 -- the chain announces rather than by a clock.
 --
--- An adopted block adds to it, once and only while fresh, its size plus the
--- size of the endorser block its header announces, if any ('adoptedBytes'):
--- adoption counts each block once, only once it is validated and servable,
--- and only one of two equivocating announcements.
+-- Two things add to it, each once and only while fresh:
+--
+-- * an adopted block, by its size plus the size of the endorser block its
+--   header announces, if any ('adoptedBytes'): adoption counts each block
+--   once, only once it is validated and servable, and only one of two
+--   equivocating announcements;
+-- * an endorser block's closure, the sum of its transactions' sizes, when the
+--   node first holds its body ('closureCredit'), since an announcement does not
+--   carry it.
 --
 -- Fresh means at most the window after the slot's wall-clock onset, the age up
 -- to which endorser block announcements are relayed; older blocks are catch-up
--- and refill nothing.
+-- and refill nothing. Both halves judge by that one window.
 module Ouroboros.Consensus.Leios.FreshBytes
   ( FreshBytes
   , newFreshBytes
   , readFreshBytes
   , adoptedBytes
   , addAdopted
+  , closureCredit
+  , addFresh
   , newestFirst
   , freshMaxBytesFromView
   , maxBlockBodyBytes
@@ -25,7 +32,10 @@ module Ouroboros.Consensus.Leios.FreshBytes
 
 import Cardano.Slotting.Slot (SlotNo, WithOrigin (..))
 import Control.Monad (when)
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Time.Clock (NominalDiffTime)
+import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime, diffRelTime)
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..))
 import Ouroboros.Consensus.Leios.Protocol (LeiosLedgerView (..), LeiosProtocol (..))
 import Ouroboros.Consensus.Protocol.Abstract (LedgerView)
 import Ouroboros.Consensus.Util.IOLike
@@ -81,6 +91,32 @@ addAdopted FreshBytes{fbWindow, fbBytes, fbLastSlot} chain = do
   when (n > 0) $ modifyTVar fbBytes (+ n)
   (,) n <$> readTVar fbBytes
 
+-- | What an endorser block's closure adds when the node first holds the
+-- body, at @now@: all of its bytes if the node forged it, or if an
+-- announcement gave its slot's onset and that is at most the window ago;
+-- nothing otherwise, for a body fetched for catch-up or for a certificate
+-- alone.
+closureCredit ::
+  NominalDiffTime ->
+  -- | now
+  RelativeTime ->
+  AcquiredFrom ->
+  -- | the closure's bytes
+  Int ->
+  Int
+closureCredit window now from bytes
+  | fresh = bytes
+  | otherwise = 0
+ where
+  fresh = case from of
+    AcquiredForged -> True
+    AcquiredFetched (SJust onset) -> now `diffRelTime` onset <= window
+    AcquiredFetched SNothing -> False
+
+-- | Add bytes; only a change is written.
+addFresh :: IOLike m => FreshBytes m -> Int -> STM m ()
+addFresh FreshBytes{fbBytes} n = when (n > 0) $ modifyTVar fbBytes (+ n)
+
 -- | The fragment's blocks newest first, lazily, so a walk that stops early
 -- (as 'adoptedBytes' does at the first block past the window) never builds
 -- the whole list the way 'AF.toNewestFirst' does. 'AF.head' is the newest
@@ -95,12 +131,12 @@ newestFirst af = case AF.head af of
 -- its closure at theirs. Diffusion sizes its egress credit buckets by it.
 freshMaxBytesFromView :: LeiosProtocol p => proxy p -> LedgerView p -> Int
 freshMaxBytesFromView p lv =
-  maxBlockBodyBytes + maybe 0 leiosMaxBytes (getLeiosLedgerView p lv)
+  maybe maxBlockBodyBytes fromIntegral (getMaxBlockBodySize p lv)
+    + maybe 0 leiosMaxBytes (getLeiosLedgerView p lv)
  where
   leiosMaxBytes llv = fromIntegral (llvMaxEbBodySize llv) + fromIntegral (llvMaxEbTxsSize llv)
 
--- | The block body's maximum. A stand-in for the ledger's own parameter,
--- which the protocol-generic ledger view does not carry; small beside the
--- endorser block terms.
+-- | The block body's maximum for a view that does not carry it, as Byron's
+-- and the mock protocols' do not: mainnet's parameter at the time of writing.
 maxBlockBodyBytes :: Int
 maxBlockBodyBytes = 90112

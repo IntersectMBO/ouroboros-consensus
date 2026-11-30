@@ -1164,7 +1164,7 @@ lastPoint = maybe GenesisPoint blockPoint . listToMaybe . reverse
 
 acquiredOf :: LeiosAcquisition -> Acquired
 acquiredOf = \case
-  AcquiredEb point _bodySize -> AcquiredBody point
+  AcquiredEb point _bodySize _closure _from -> AcquiredBody point
   AcquiredEbTxs point -> AcquiredClosure point
 
 -- | A peer listening to what the node relays, as a receiving node would.

@@ -86,6 +86,7 @@ import Data.Proxy (Proxy (..))
 import Data.Ratio ((%))
 import qualified Data.Set as Set
 import Data.Time.Clock (NominalDiffTime)
+import Data.Traversable (for)
 import Data.Void (Void)
 import Data.Word (Word16)
 import Ouroboros.Consensus.Block (Header, SlotNo (..), blockHash, blockSlot)
@@ -94,7 +95,8 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime (..), Sy
 import Ouroboros.Consensus.Config (SecurityParam (..), TopLevelConfig)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.Leios.Acquisitions
-  ( LeiosAcquisition (..)
+  ( AcquiredFrom (..)
+  , LeiosAcquisition (..)
   , LeiosAcquisitions (..)
   , newLeiosAcquisitions
   )
@@ -104,6 +106,7 @@ import Ouroboros.Consensus.Leios.AnnounceState
   , onValidAnnouncement
   , pruneAnnounceState
   )
+import Ouroboros.Consensus.Leios.FreshBytes (closureCredit, readFreshBytes)
 import Ouroboros.Consensus.Leios.NotifyLog
   ( NotifyLog
   , appendNotifyLog
@@ -141,6 +144,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   , ValidAnnouncement (..)
   , defaultLeiosAnnouncementAgeLimits
   , maxAnnouncementAgeRecv
+  , maxAnnouncementAgeSend
   , mkAnnouncingHeader
   , mkLeiosAnnouncementAgeLimits
   )
@@ -200,7 +204,8 @@ import Test.Consensus.Leios.TestBlock
   , successorLeiosBlock
   )
 import Test.QuickCheck
-  ( Gen
+  ( Arbitrary (..)
+  , Gen
   , Property
   , checkCoverage
   , choose
@@ -388,6 +393,9 @@ tests =
     , testProperty
         "the node relays the first valid vote of each seat it has by its deadline, no later than the log is pruned past it, only what a peer accepts, and certifies what reaches quorum"
         $ forAllShow genVotingPeers showVotingPeers prop_relay
+    , testProperty
+        "the node's fresh bytes grow by each acquired closure the node forged or saw announced within the window"
+        prop_closureFreshBytes
     ]
  where
   -- Seat 0 votes for 'someAnnouncingBlock' 5 seconds in, a second into its
@@ -1029,7 +1037,7 @@ offersRelayed = runSimOrThrow $ do
   next <- subscribeLeiosAcquisitions acquisitions
   withAsync (leiosOfferRelay next notifyLog) $ \_ -> do
     atomically $ do
-      emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000)
+      emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000 0 (AcquiredFetched SNothing))
       emitLeiosAcquisition acquisitions (AcquiredEbTxs somePoint)
     threadDelay 1
     atomically $ concatMap offered <$> notifyLogNotifications notifyLog
@@ -1161,3 +1169,49 @@ thirdAnnouncement =
 -- | Announces an endorser block in slot 349.
 lateAnnouncingBlock :: LeiosTestBlock
 lateAnnouncingBlock = setAnnouncement (UnsafeHash (SBS.replicate 32 4)) 1000 (setSlot 349 (firstLeiosBlock 1))
+
+-- | A closure the node acquires: this many seconds after the previous one,
+-- of these bytes, from where.
+data AcquiredClosure = AcquiredClosure Int Int ClosureOrigin
+  deriving (Eq, Show)
+
+-- | A fetched one's announcement is given by its age at acquisition.
+data ClosureOrigin = Forged | Unannounced | AnnouncedAgo Int
+  deriving (Eq, Show)
+
+instance Arbitrary AcquiredClosure where
+  arbitrary =
+    AcquiredClosure
+      <$> choose (0, 400)
+      <*> choose (0, 2000000)
+      <*> frequency
+        [ (1, pure Forged)
+        , (1, pure Unannounced)
+        , (4, AnnouncedAgo <$> oneof [pure w, pure (w + 1), pure (w - 1), choose (0, 2 * w)])
+        ]
+   where
+    w = round (maxAnnouncementAgeSend defaultLeiosAnnouncementAgeLimits)
+  shrink (AcquiredClosure gap n from) =
+    [AcquiredClosure gap' n from | gap' <- shrink gap]
+      ++ [AcquiredClosure gap n' from | n' <- shrink n]
+      ++ [AcquiredClosure gap n Forged | from /= Forged]
+
+-- | Emitted as LeiosFetch would, the acquisitions refill the running node's
+-- fresh bytes by what 'closureCredit' gives at each one's time, under the
+-- node's announcement relay age.
+prop_closureFreshBytes :: [AcquiredClosure] -> Property
+prop_closureFreshBytes closures =
+  runSimOrThrow $ withNode (VerifyingTime 0) nullTracer $ \node -> do
+    credits <- for closures $ \(AcquiredClosure gap n origin) -> do
+      threadDelay (fromIntegral gap)
+      Time now <- getMonotonicTime
+      let at = RelativeTime (realToFrac now)
+          from = case origin of
+            Forged -> AcquiredForged
+            Unannounced -> AcquiredFetched SNothing
+            AnnouncedAgo a -> AcquiredFetched (SJust (RelativeTime (realToFrac now - fromIntegral a)))
+      atomically $ emitLeiosAcquisition (nodeLeiosAcquisitions node) (AcquiredEb somePoint 1000 n from)
+      pure (closureCredit (maxAnnouncementAgeSend defaultLeiosAnnouncementAgeLimits) at from n)
+    threadDelay 0.001
+    got <- atomically $ readFreshBytes (getFreshBytes (nodeKernel node))
+    pure $ counterexample (show credits) (got === sum credits)

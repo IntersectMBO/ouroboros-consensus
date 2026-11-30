@@ -68,6 +68,7 @@ import Ouroboros.Consensus.HardFork.Combinator.State
 import qualified Ouroboros.Consensus.HardFork.Combinator.State as State
 import Ouroboros.Consensus.HardFork.Combinator.Translation as HFTranslation
 import Ouroboros.Consensus.Leios.Protocol
+import Ouroboros.Consensus.Leios.Types (BytesSize)
 import Ouroboros.Consensus.Peras.Protocol (PerasLedgerView, PerasProtocol (..))
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.TypeFamilyWrappers
@@ -493,6 +494,17 @@ instance CanHardFork xs => LeiosProtocol (HardForkProtocol xs) where
       WrapLedgerView blk ->
       K (Maybe LeiosLedgerView) blk
     getOne (WrapLedgerView v) = K $ getLeiosLedgerView (Proxy @(BlockProtocol blk)) v
+  getMaxBlockBodySize _proxy view =
+    hcollapse $
+      hcmap proxySingle getOne $
+        State.tip (hardForkLedgerViewPerEra view)
+   where
+    getOne ::
+      forall blk.
+      SingleEraBlock blk =>
+      WrapLedgerView blk ->
+      K (Maybe BytesSize) blk
+    getOne (WrapLedgerView v) = K $ getMaxBlockBodySize (Proxy @(BlockProtocol blk)) v
 
 -- | The current era's answer.
 announcementToCertify ::

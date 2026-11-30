@@ -2093,6 +2093,7 @@ test-suite cardano-test
   build-depends:
     base,
     base16-bytestring,
+    bimap,
     bytestring,
     cardano-crypto-class,
     cardano-crypto-leios,
@@ -2108,6 +2109,7 @@ test-suite cardano-test
     cardano-ledger-mary:testlib,
     cardano-ledger-shelley:{cardano-ledger-shelley, testlib},
     cardano-protocol,
+    cardano-protocol-tpraos,
     cardano-slotting,
     cardano-strict-containers,
     cborg,

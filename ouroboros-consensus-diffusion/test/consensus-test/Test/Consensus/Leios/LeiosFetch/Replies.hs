@@ -38,7 +38,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
   , SystemTime (..)
   )
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache
   ( LeiosTxCache (..)
   , defaultLeiosTxCacheShift
@@ -171,6 +171,12 @@ tests =
         "the client emits nothing more for an endorser block the node forged again at a point whose closure it already acquired"
         test_forgedAgain
     , testCase
+        "a fetched body's acquisition carries its closure's size and the onset its announcement recorded"
+        test_fetchedClosureSize
+    , testCase
+        "a forged body's acquisition carries its closure's size and that the node forged it"
+        test_forgedClosureSize
+    , testCase
         "the client counts transactions a peer sends after the node's own forge acquired them as redundant, and acquires nothing more"
         test_txsAfterForged
     ]
@@ -230,7 +236,7 @@ newContextGated point gate = do
   ready <- uncheckedNewEmptyMVar
   notes <- newTVarIO []
   let note = \case
-        AcquiredEb p _bodySize -> AcquiredBody p
+        AcquiredEb p _bodySize _closure _from -> AcquiredBody p
         AcquiredEbTxs p -> AcquiredClosure p
   pure
     ( MkLeiosFetchClientContext
@@ -483,6 +489,47 @@ test_forgedAgain = do
   acquireForgedEb ctx (fixtureElection point) fixtureForged
   reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
   readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+
+-- | The 'fixture''s closure: the bytes of its transactions.
+fixtureClosure :: Int
+fixtureClosure = sum (BS8.length . leiosTxBytes <$> fixtureTxs)
+
+-- | The context, with every body acquisition also collected as its closure
+-- size and origin, newest first.
+withBodyAcquisitions ::
+  LeiosFetchClientContext IO Int ->
+  IO (LeiosFetchClientContext IO Int, StrictTVar IO [(Int, AcquiredFrom)])
+withBodyAcquisitions ctx = do
+  bodies <- newTVarIO []
+  let notify a = do
+        case a of
+          AcquiredEb _point _bodySize closure from -> modifyTVar bodies ((closure, from) :)
+          AcquiredEbTxs{} -> pure ()
+        lfcNotify ctx a
+  pure (ctx{lfcNotify = notify}, bodies)
+
+test_fetchedClosureSize :: Assertion
+test_fetchedClosureSize = do
+  let (point, eb, _txs) = fixture
+      onset = RelativeTime 42
+  (ctx0, notes) <- newContext
+  modifyMVar_ (lfcOutstanding ctx0) (pure . recordReferencedPoint point (SJust onset))
+  (ctx, bodies) <- withBodyAcquisitions ctx0
+  processLeiosBlock
+    ctx
+    peer
+    (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
+    (serialiseEndorserBlock eb)
+  _ <- awaitNotes notes 1
+  readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredFetched (SJust onset))])
+
+test_forgedClosureSize :: Assertion
+test_forgedClosureSize = do
+  let (point, _eb, _txs) = fixture
+  (ctx0, _notes) <- newContext
+  (ctx, bodies) <- withBodyAcquisitions ctx0
+  acquireForgedEb ctx (fixtureElection point) fixtureForged
+  readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredForged)])
 
 assertNoBody :: LeiosPoint -> LeiosOutstanding peer -> Assertion
 assertNoBody point outstanding = case Map.lookup point (ebState outstanding) of
