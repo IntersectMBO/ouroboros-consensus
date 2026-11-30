@@ -180,8 +180,13 @@ class ConsensusProtocol p => LeiosProtocol p where
   -- certify, if any.
   --
   -- If a valid header claims that its block contains a Leios certificate, then
-  -- that certificate certifies exactly this announcement. Ticking the state can still rule it out, at an epoch
-  -- boundary for example.
+  -- that certificate certifies exactly this announcement. Ticking the state can
+  -- still rule it out, at an epoch boundary for example.
+  --
+  -- Use this only for a header that header validation accepted. It does not
+  -- tick the state, so it does not apply the checks that depend on the slot.
+  -- To decide whether a new block can certify, use
+  -- 'leiosAnnouncementToCertify'.
   getCertifiableLeiosAnnouncement :: proxy p -> ChainDepState p -> Maybe LeiosAnnouncement
 
   -- | The protocol-level validation of a relayed announcement's header, done
@@ -205,7 +210,9 @@ class ConsensusProtocol p => LeiosProtocol p where
   --
   -- The protocol's header validation rejects a header that contains a Leios
   -- certificate exactly when this gives 'Left', so a forger that asks first
-  -- never forges a header that its own validation rejects.
+  -- never forges a header that its own validation rejects. Unlike
+  -- 'getCertifiableLeiosAnnouncement', this also applies the checks that
+  -- depend on the slot.
   leiosAnnouncementToCertify ::
     ConsensusConfig p ->
     SlotNo ->
