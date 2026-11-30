@@ -11,6 +11,10 @@ module Test.Consensus.Cardano.SupportsLeios
   , genEbTxs
   , serialisedEb
   , firstExample
+
+    -- * Checks, also used by the ChainSync server tests
+  , txIdsOf
+  , bodyHashMatches
   ) where
 
 import Cardano.Ledger.BaseTypes (StrictMaybe (..))
