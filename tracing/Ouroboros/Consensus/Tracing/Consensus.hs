@@ -2102,24 +2102,24 @@ instance MetaTrace (TraceForgeEvent blk) where
     Just $
       mconcat
         [ "We forged a block that contains a Leios certificate. We record the"
-        , "  current slot number, the hash of the forged block, the point of the"
-        , "  block that announces the certified endorser block, and the hash of"
-        , "  that endorser block."
+        , " current slot number, the hash of the forged block, the point of the"
+        , " block that announces the certified endorser block, and the hash of"
+        , " that endorser block."
         ]
   documentFor (Namespace _ ["ForgeNotCertifiable"]) =
     Just $
       mconcat
         [ "The block in this slot cannot certify an endorser block. We record"
-        , "  the current slot number and the reason. The node checks this first,"
-        , "  in each slot where it leads."
+        , " the current slot number and the reason. The node checks this first,"
+        , " in each slot where it leads."
         ]
   documentFor (Namespace _ ["ForgeNoLeiosCert"]) =
     Just $
       mconcat
         [ "The block in this slot can certify the endorser block that the block"
-        , "  at this point announces. But the node did not aggregate a quorum of"
-        , "  votes for it before the vote deadline, so it has no certificate and"
-        , "  the forged block certifies nothing."
+        , " at this point announces. But the node did not aggregate a quorum of"
+        , " votes for it before the vote deadline, so it has no certificate and"
+        , " the forged block certifies nothing."
         ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =
     Just $
