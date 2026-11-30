@@ -2,6 +2,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE QuantifiedConstraints #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Ouroboros.Consensus.Util.IOLike
@@ -73,6 +74,7 @@ import Control.Monad.Class.MonadTimer.SI
 import Control.Monad.Primitive
 import Data.Functor (void)
 import Data.Proxy (Proxy (..))
+import Data.Type.Equality ((:~:) (Refl))
 import NoThunks.Class (NoThunks (..))
 import Ouroboros.Consensus.Util.MonadSTM.NormalForm
 import Ouroboros.Consensus.Util.NormalForm.StrictMVar
@@ -113,12 +115,20 @@ class
   ) =>
   IOLike m
   where
+  -- | Identify IO when selecting an implementation that must be compiled at
+  -- that concrete monad. IO returns a witness; other monads return Nothing.
+  --
+  -- This is intended to enable SPECIALIZE pragmas to fire. It is not intended to
+  -- introduce different outputs/side-effects, merely different performance.
+  checkIfIO :: proxy m -> Maybe (IO :~: m)
+
   -- | Securely forget a KES signing key.
   --
   -- No-op for the IOSim, but 'KES.forgetSignKeyKES' for IO.
   forgetSignKeyKES :: KESAlgorithm v => SignKeyKES v -> m ()
 
 instance IOLike IO where
+  checkIfIO _ = Just Refl
   forgetSignKeyKES = KES.forgetSignKeyKES
 
 -- | Generalization of 'link' that links an async to an arbitrary thread.
