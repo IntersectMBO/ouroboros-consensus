@@ -37,7 +37,8 @@ import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
 import Ouroboros.Consensus.Leios.Types (LeiosPoint)
 import Ouroboros.Consensus.Storage.ChainDB.API
-  ( ChainDB
+  ( BlockComponent (GetHeader)
+  , ChainDB
   , Follower
   , WithPoint (..)
   , getSerialisedBlockWithPoint
@@ -67,12 +68,17 @@ chainSyncHeaderServerFollower ::
 chainSyncHeaderServerFollower chainDB chainType registry =
   ChainDB.newFollower chainDB registry chainType getSerialisedHeaderWithPoint
 
+-- | A follower for 'chainSyncBlocksServer'. Each block comes with its header,
+-- so the server can read the header without decoding the block.
 chainSyncBlockServerFollower ::
   ChainDB m blk ->
   ResourceRegistry m ->
-  m (Follower m blk (WithPoint blk (Serialised blk)))
+  m (Follower m blk (WithPoint blk (Header blk, Serialised blk)))
 chainSyncBlockServerFollower chainDB registry =
-  ChainDB.newFollower chainDB registry ChainDB.SelectedChain getSerialisedBlockWithPoint
+  ChainDB.newFollower chainDB registry ChainDB.SelectedChain $
+    (\hdr (WithPoint blk pt) -> WithPoint (hdr, blk) pt)
+      <$> GetHeader
+      <*> getSerialisedBlockWithPoint
 
 -- | Chain Sync Server for block headers for a given a 'ChainDB'.
 --
@@ -94,15 +100,18 @@ chainSyncHeadersServer tracer chainDB flr =
 --
 -- The local node-to-client protocol uses the chain sync mini-protocol with
 -- chains of full blocks (rather than a header \/ body split).
+--
+-- Each block is sent as stored. The header from the follower is not used yet.
 chainSyncBlocksServer ::
   forall m blk.
   (IOLike m, HasHeader (Header blk)) =>
   Tracer m (TraceChainSyncServerEvent blk) ->
   ChainDB m blk ->
-  Follower m blk (WithPoint blk (Serialised blk)) ->
+  Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
 chainSyncBlocksServer tracer chainDB flr =
-  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) flr
+  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) $
+    fmap (\(WithPoint (_hdr, blk) pt) -> WithPoint blk pt) flr
 
 {-------------------------------------------------------------------------------
   Certified endorser blocks
