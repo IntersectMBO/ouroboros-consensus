@@ -95,6 +95,8 @@ import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
 import Ouroboros.Consensus.Leios.FreshBytes
   ( FreshBytes
   , addAdopted
+  , addFresh
+  , closureCredit
   , freshMaxBytesFromView
   , maxBlockBodyBytes
   , newFreshBytes
@@ -541,6 +543,8 @@ initNodeKernel
     -- Before anything that acquires runs, so that the offer relay misses no
     -- acquisition.
     nextLeiosAcquisition <- subscribeLeiosAcquisitions leiosAcquisitions
+    -- Likewise for the closures' egress credit, read once 'freshBytes' exists.
+    nextClosureAcquisition <- subscribeLeiosAcquisitions leiosAcquisitions
 
     -- Run the block fetch logic in the background. This will call
     -- 'addFetchedBlock' whenever a new block is downloaded.
@@ -734,6 +738,23 @@ initNodeKernel
                     )
               void $ atomically $ addAdopted freshBytes (map aged (newestFirst chain))
           }
+    -- Each endorser block body the node first holds refills it by its
+    -- closure's size, once and while fresh ('closureCredit'): LeiosFetch
+    -- emits 'AcquiredEb' once per point, and never for a point held at start.
+    void $
+      forkLinkedThread registry "NodeKernel.freshClosureBytes" $
+        forever $
+          atomically nextClosureAcquisition >>= \case
+            AcquiredEb _point _bodySize closure from -> do
+              now <- systemTimeCurrent systemTime
+              atomically $
+                addFresh freshBytes $
+                  closureCredit
+                    (maxAnnouncementAgeSend leiosAnnouncementAgeLimits)
+                    now
+                    from
+                    closure
+            AcquiredEbTxs{} -> pure ()
 
     -- The most one announcement can carry follows the ledger: a parameter
     -- change arrives with a block, so it is recomputed when the ledger's tip

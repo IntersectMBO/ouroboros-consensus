@@ -75,7 +75,7 @@ import qualified Data.Set.NonEmpty as NESet
 import Data.Word (Word64)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime)
 import Ouroboros.Consensus.Forecast (OutsideForecastRange)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
   , ElectionId (..)
@@ -392,9 +392,11 @@ holdForgedEb ::
   EndorserBlockHash ->
   -- | the size of the body
   BytesSize ->
+  -- | the sum of the sizes of the txs it lists
+  Int ->
   LeiosOutstanding peer ->
   (LeiosOutstanding peer, [LeiosAcquisition])
-holdForgedEb elId ebHash size outstanding
+holdForgedEb elId ebHash size closure outstanding
   | electionSlot elId < outstandingPrunedSlot outstanding = (outstanding, [])
   | otherwise =
       ( focusElectionIfUnfocused elId ebHash $
@@ -414,8 +416,8 @@ holdForgedEb elId ebHash size outstanding
       -- prop_dijkstraEbTxSizeBounded checks for Dijkstra.
       | Jobs.nullJobPool jobPool -> (onset', [])
       | otherwise -> (onset', [AcquiredEbTxs point])
-    Just (MkEbState onset' NoBody) -> (onset', [AcquiredEb point size, AcquiredEbTxs point])
-    Nothing -> (SNothing, [AcquiredEb point size, AcquiredEbTxs point])
+    Just (MkEbState onset' NoBody) -> (onset', [AcquiredEb point size closure AcquiredForged, AcquiredEbTxs point])
+    Nothing -> (SNothing, [AcquiredEb point size closure AcquiredForged, AcquiredEbTxs point])
 
 -- | Record that this point is referenced --- announced, or named by a verified
 -- certificate --- along with its slot's wall-clock onset if known. A
