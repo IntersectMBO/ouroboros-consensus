@@ -94,7 +94,6 @@ import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
   , LeiosMempoolTxs (..)
-  , LeiosPoint (..)
   , TxHash
   , toRankingBlockHash
   )
@@ -806,7 +805,6 @@ forkBlockForging IS{..} onForgedEb voteState (MkBlockForging blockForgingM) =
               bf
               ( getLeiosCertToForge
                   (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
-                  chainDB
                   voteState
               )
               (onForgedEb slotOnset)
@@ -822,34 +820,29 @@ forkBlockForging IS{..} onForgedEb voteState (MkBlockForging blockForgingM) =
     pure bf
 
 -- | The certificate of the endorser block that the block at this point
--- announced, if the node aggregated one and holds the endorser block's
--- closure. ChainSel parks a block that certifies a closure the node does not
--- hold.
+-- announced, if the node aggregated one.
 --
--- If there is no certificate, this traces why.
+-- The node can have the certificate but not the endorser block's closure.
+-- Then ChainSel parks the forged block until LeiosFetch acquires the closure.
+--
+-- If there is no certificate, this traces 'TraceForgeNoLeiosCert'.
 getLeiosCertToForge ::
   forall m blk.
   (IOLike m, ConvertRawHash blk) =>
   Tracer m (TraceForgeEvent blk) ->
-  ChainDB m blk ->
   VoteState m blk ->
   RealPoint blk ->
   LeiosAnnouncement ->
   m (Maybe LeiosCert)
-getLeiosCertToForge tracer chainDB voteState announcingPoint announcement = do
-  result <- atomically $ do
-    acquired <- ChainDB.getIsLeiosClosureAcquired chainDB
-    if acquired point
-      then
-        maybe (Left $ TraceForgeNoLeiosCert announcingPoint) Right
-          <$> getCertificate voteState (toRankingBlockHash (Proxy @blk) announcingHash)
-      else pure $ Left $ TraceForgeLeiosClosureNotAcquired point
-  case result of
-    Left event -> Nothing <$ traceWith tracer event
-    Right cert -> pure $ Just cert
+getLeiosCertToForge tracer voteState announcingPoint _announcement = do
+  mbCert <-
+    atomically $
+      getCertificate voteState (toRankingBlockHash (Proxy @blk) announcingHash)
+  case mbCert of
+    Nothing -> Nothing <$ traceWith tracer (TraceForgeNoLeiosCert announcingPoint)
+    Just cert -> pure $ Just cert
  where
-  RealPoint announcingSlot announcingHash = announcingPoint
-  point = MkLeiosPoint announcingSlot (announcementEbHash announcement)
+  RealPoint _ announcingHash = announcingPoint
 
 -- | For the subset of these txs the Mempool currently holds, their bytes as an
 -- endorser block references them; and the major protocol version the Mempool

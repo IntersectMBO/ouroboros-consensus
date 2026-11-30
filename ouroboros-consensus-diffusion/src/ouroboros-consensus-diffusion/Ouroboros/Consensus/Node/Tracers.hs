@@ -31,7 +31,7 @@ import Ouroboros.Consensus.Ledger.Extended (ExtValidationError)
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
-import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash, LeiosPoint)
+import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Mempool (MempoolSize, TraceEventMempool)
 import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
@@ -456,10 +456,6 @@ data TraceForgeEvent blk
     -- at this point announces. But the vote state has no certificate for it,
     -- so the forged block certifies nothing.
     TraceForgeNoLeiosCert (RealPoint blk)
-  | -- | The node does not hold the closure of this endorser block, so the
-    -- forged block does not certify it. ChainSel parks a block that certifies
-    -- a closure the node does not hold.
-    TraceForgeLeiosClosureNotAcquired LeiosPoint
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
       -- | The current slot.

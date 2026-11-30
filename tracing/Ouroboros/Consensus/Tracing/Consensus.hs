@@ -65,7 +65,6 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
-  , LeiosPoint (..)
   , encodeEndorserBlockSize
   , endorserBlockHash
   , endorserBlockReferences
@@ -1614,12 +1613,6 @@ instance
       [ "kind" .= String "TraceForgeNoLeiosCert"
       , "announcingBlock" .= String (renderRealPoint announcingPoint)
       ]
-  forMachine _dtal (TraceForgeLeiosClosureNotAcquired point) =
-    mconcat
-      [ "kind" .= String "TraceForgeLeiosClosureNotAcquired"
-      , "announcingSlot" .= toJSON (unSlotNo (pointSlotNo point))
-      , "endorserBlock" .= String (Crypto.hashToTextAsHex (pointEbHash point))
-      ]
   forMachine _dtal (TraceForgedEndorserBlock slotNo rbHash eb ebMeasure) =
     mconcat
       [ "kind" .= String "TraceForgedEndorserBlock"
@@ -1758,10 +1751,6 @@ instance
   forHuman (TraceForgeNoLeiosCert announcingPoint) =
     "No Leios certificate for the endorser block announced by "
       <> renderRealPointAsPhrase announcingPoint
-  forHuman (TraceForgeLeiosClosureNotAcquired point) =
-    "Not certifying endorser block "
-      <> Crypto.hashToTextAsHex (pointEbHash point)
-      <> ", because the node does not hold its closure"
   forHuman (TraceForgedEndorserBlock slotNo rbHash eb _) =
     "Forged endorser block in slot "
       <> showT (unSlotNo slotNo)
@@ -1834,7 +1823,6 @@ instance
   asMetrics TraceForgedCertifyingBlock{} = []
   asMetrics TraceForgeNotCertifiable{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
-  asMetrics TraceForgeLeiosClosureNotAcquired{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
     [CounterM "Forge.didnt-adopt" Nothing]
@@ -1882,8 +1870,6 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgeNotCertifiable"]
   namespaceFor TraceForgeNoLeiosCert{} =
     Namespace [] ["ForgeNoLeiosCert"]
-  namespaceFor TraceForgeLeiosClosureNotAcquired{} =
-    Namespace [] ["ForgeLeiosClosureNotAcquired"]
   namespaceFor TraceForgedEndorserBlock{} =
     Namespace [] ["ForgedEndorserBlock"]
   namespaceFor TraceDidntAdoptBlock{} =
@@ -1913,7 +1899,6 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgedCertifyingBlock"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNotCertifiable"]) _ = Just Debug
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
-  severityFor (Namespace _ ["ForgeLeiosClosureNotAcquired"]) _ = Just Info
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
   severityFor (Namespace _ ["ForgedInvalidBlock"]) _ = Just Error
@@ -2133,12 +2118,6 @@ instance MetaTrace (TraceForgeEvent blk) where
         , "  at this point announces. But the node has no certificate for it, so"
         , "  the forged block certifies nothing."
         ]
-  documentFor (Namespace _ ["ForgeLeiosClosureNotAcquired"]) =
-    Just $
-      mconcat
-        [ "The node does not hold the closure of this endorser block, so the"
-        , "  forged block does not certify it."
-        ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =
     Just $
       mconcat
@@ -2199,7 +2178,6 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgedCertifyingBlock"]
     , Namespace [] ["ForgeNotCertifiable"]
     , Namespace [] ["ForgeNoLeiosCert"]
-    , Namespace [] ["ForgeLeiosClosureNotAcquired"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
     , Namespace [] ["ForgedInvalidBlock"]
