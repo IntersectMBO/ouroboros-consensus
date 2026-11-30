@@ -106,7 +106,7 @@ import Ouroboros.Consensus.Leios.AnnounceState
   , onValidAnnouncement
   , pruneAnnounceState
   )
-import Ouroboros.Consensus.Leios.FreshBytes (closureCredit, readFreshBytes)
+import Ouroboros.Consensus.Leios.FreshBytes (closureCredit)
 import Ouroboros.Consensus.Leios.NotifyLog
   ( NotifyLog
   , appendNotifyLog
@@ -1213,5 +1213,5 @@ prop_closureFreshBytes closures =
       atomically $ emitLeiosAcquisition (nodeLeiosAcquisitions node) (AcquiredEb somePoint 1000 n from)
       pure (closureCredit (maxAnnouncementAgeSend defaultLeiosAnnouncementAgeLimits) at from n)
     threadDelay 0.001
-    got <- atomically $ readFreshBytes (getFreshBytes (nodeKernel node))
+    got <- atomically $ getFreshBytes (nodeKernel node)
     pure $ counterexample (show credits) (got === sum credits)

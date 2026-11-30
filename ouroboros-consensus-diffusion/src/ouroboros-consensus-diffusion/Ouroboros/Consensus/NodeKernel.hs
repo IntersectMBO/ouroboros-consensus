@@ -86,14 +86,14 @@ import Ouroboros.Consensus.Leios.AnnounceState
   )
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
 import Ouroboros.Consensus.Leios.FreshBytes
-  ( FreshBytes
-  , addAdopted
+  ( addAdopted
   , addFresh
   , closureCredit
   , freshMaxBytesFromView
   , maxBlockBodyBytes
   , newFreshBytes
   , newestFirst
+  , readFreshBytes
   )
 import Ouroboros.Consensus.Leios.NotifyLog
   ( NotifyLog
@@ -310,7 +310,7 @@ data NodeKernel m addrNTN addrNTC blk = NodeKernel
   , getTxSubmissionConfig :: NodeToNodeVersion -> TxSubmissionConfig
   -- ^ The tx-submission configuration of a connection, by its negotiated
   -- version.
-  , getFreshBytes :: FreshBytes m
+  , getFreshBytes :: STM m Int
   -- ^ The bytes the chain has freshly announced (see
   -- 'Ouroboros.Consensus.Leios.FreshBytes'), read by diffusion's egress credit.
   , getFreshMaxBytes :: STM m Int
@@ -692,7 +692,7 @@ initNodeKernel
                     , now `diffRelTime` onset
                     , fromIntegral (getSizeInBytes (blockFetchSize hdr)) + ebBytes hdr
                     )
-              void $ atomically $ addAdopted freshBytes (map aged (newestFirst chain))
+              atomically $ addAdopted freshBytes (map aged (newestFirst chain))
           }
     -- Each endorser block body the node first holds refills it by its
     -- closure's size, once and while fresh ('closureCredit'): LeiosFetch
@@ -724,10 +724,12 @@ initNodeKernel
           { wFingerprint = ledgerTipPoint . ledgerState
           , wInitial = Nothing
           , wReader = ChainDB.getCurrentLedger chainDB
-          , wNotify = \ledger ->
-              atomically $
-                writeTVar freshMaxBytesVar $
-                  freshMaxBytesOf (configLedger cfg) (ledgerState ledger)
+          , wNotify = \ledger -> atomically $ do
+              -- Only a change is written: the egress rule reads it in
+              -- transactions of its own.
+              let new = freshMaxBytesOf (configLedger cfg) (ledgerState ledger)
+              old <- readTVar freshMaxBytesVar
+              when (new /= old) $ writeTVar freshMaxBytesVar new
           }
 
     return
@@ -759,7 +761,7 @@ initNodeKernel
         , getLeiosVoteState = leiosVoteState
         , getLeiosNotifyLog = leiosNotifyLog
         , getLeiosFetchKernel = leiosFetchKernel
-        , getFreshBytes = freshBytes
+        , getFreshBytes = readFreshBytes freshBytes
         , getFreshMaxBytes = readTVar freshMaxBytesVar
         }
    where
