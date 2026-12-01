@@ -550,43 +550,81 @@ volatileStatesBimap f g =
 -------------------------------------------------------------------------------}
 
 -- $setup
--- >>> :set -XTypeFamilies -XUndecidableInstances -XFlexibleInstances -XTypeApplications -XMultiParamTypeClasses
+-- >>> :set -XTypeFamilies -XUndecidableInstances -XFlexibleInstances -XFlexibleContexts -XTypeApplications -XMultiParamTypeClasses
 -- >>> import qualified Ouroboros.Network.AnchoredSeq as AS
 -- >>> import Ouroboros.Network.Block
 -- >>> import Ouroboros.Network.Point
+-- >>> import Ouroboros.Consensus.Block (BlockProtocol)
+-- >>> import Ouroboros.Consensus.HeaderValidation (genesisHeaderState)
+-- >>> import Ouroboros.Consensus.Ledger.Extended
+-- >>> import Ouroboros.Consensus.Ledger.Peras (PerasState (..))
 -- >>> import Ouroboros.Consensus.Ledger.Tables
 -- >>> import Ouroboros.Consensus.Ledger.Tables.Utils
 -- >>> import Ouroboros.Consensus.Ledger.Basics
 -- >>> import Ouroboros.Consensus.Config
+-- >>> import Ouroboros.Consensus.Peras.Context (PerasEpochContextResolver (..))
+-- >>> import Ouroboros.Consensus.Protocol.BFT (Bft)
+-- >>> import Ouroboros.Consensus.Ticked (Ticked)
 -- >>> import Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory
 -- >>> import Ouroboros.Consensus.Util.IndexedMemPack
 -- >>> import Ouroboros.Consensus.Storage.LedgerDB.API
 -- >>> import Cardano.Ledger.BaseTypes.NonZero
+-- >>> import Data.Function (on)
+-- >>> import Data.Maybe.Strict (StrictMaybe (..))
 -- >>> import Data.Void
 -- >>> import Cardano.Slotting.Slot
 -- >>> import Data.Proxy
+-- >>> import NoThunks.Class (NoThunks (..))
 --
 -- >>> data B
 -- >>> type instance HeaderHash B = Int
 -- >>> instance StandardHash B
 -- >>> instance HasHeader B where getHeaderFields = undefined
+-- >>> type instance BlockProtocol B = Bft Void
 --
 -- >>> type instance TxIn B = Void
 -- >>> type instance TxOut B = Void
 --
--- >>> data instance LedgerState B (mk :: MapKind) = LS (Point B)
--- >>> instance Eq (LedgerState B EmptyMK) where LS p1 == LS p2 = p1 == p2
+-- >>> data instance LedgerState B (mk :: MapKind) = LS (Point B) deriving (Eq, Show)
+-- >>> data instance Ticked LedgerState B (mk :: MapKind) = TLS (Point B)
+-- >>> type instance LedgerCfg LedgerState B = ()
 -- >>> :{
+--  instance NoThunks (LedgerState B mk) where
+--    wNoThunks _ _ = pure Nothing
+--    showTypeOf _ = "LedgerState B"
 --  instance GetTip (LedgerState B) where
 --    getTip (LS p) = castPoint p
+--  instance GetTip (Ticked LedgerState B) where
+--    getTip (TLS p) = castPoint p
+--  instance IsLedger LedgerState B where
+--    type LedgerErr LedgerState B = ()
+--    applyChainTickLedgerResult = undefined
+-- :}
+--
+-- Ledger states (and therefore 'StateRef's and 'LedgerSeq's) are compared by
+-- their 'ledgerState' only, as @B@ does not satisfy 'LedgerSupportsProtocol'.
+--
+-- >>> :{
+--  instance {-# OVERLAPPING #-} Eq (ExtLedgerState B mk) where
+--    (==) = (==) `on` ledgerState
+--  instance {-# OVERLAPPING #-} Eq (StateRef m B) where
+--    (==) = (==) `on` state
+--  instance {-# OVERLAPPING #-} Eq (LedgerSeq m B) where
+--    (==) = (==) `on` getLedgerSeq
 -- :}
 --
 -- >>> :{
---  s = [ LS (Point Origin)
---      , LS (Point (At (Block 0 0)))
---      , LS (Point (At (Block 1 1)))
---      , LS (Point (At (Block 2 2)))
---      , LS (Point (At (Block 3 3)))
+--  ext p =
+--    ExtLedgerState
+--      (LS p)
+--      (genesisHeaderState ())
+--      (PerasState (PerasEpochContextResolverError "") SNothing)
+--  s :: [ExtLedgerState B EmptyMK]
+--  s = [ ext (Point Origin)
+--      , ext (Point (At (Block 0 0)))
+--      , ext (Point (At (Block 1 1)))
+--      , ext (Point (At (Block 2 2)))
+--      , ext (Point (At (Block 3 3)))
 --      ]
 -- :}
 --
@@ -615,7 +653,7 @@ volatileStatesBimap f g =
 --        (\_ _ -> pure (trivialLedgerTables (Proxy @LedgerState), Nothing))
 --        (\_ -> pure (trivialLedgerTables (Proxy @LedgerState)))
 --        (\_ _ -> undefined)
---        0 :: LedgerTablesHandle IO LedgerState B
+--        0 :: LedgerTablesHandle IO B
 -- :}
 --
 -- >>> [l0, l1, l2, l3, l4] = map (flip StateRef emptyHandle) s
