@@ -4,14 +4,13 @@
 module Ouroboros.Consensus.Block.SupportsLeios
   ( ApplyEndorserBlockError (..)
   , BlockSupportsLeios (..)
+  , EbValidation (..)
   , LookupTxCache
-  , RecordTxCache
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
   , defaultValidateEndorserBlock
   , ValidateEndorserBlockError (..)
-  , ValidationSummary (..)
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
@@ -56,24 +55,29 @@ class BlockSupportsLeios blk where
   -- announced, to vote for it: check the block against what one may hold,
   -- then apply its transactions one after the other, as a certificate for it
   -- would, reapplying those validated before.
+  --
+  -- Only reading the ledger tables and the tx cache is monadic; the caller
+  -- takes the steps of the result one at a time.
   validateEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->
     ReadLedgerTables m blk ->
     LookupTxCache m ->
-    RecordTxCache m ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either ValidateEndorserBlockError ValidationSummary)
+    m EbValidation
 
--- | What validating a valid endorser block took.
-data ValidationSummary = MkValidationSummary
-  { summaryReapplied :: !Int
-  -- ^ How many transactions were validated before, so only reapplied.
-  , summaryValidated :: !Int
-  -- ^ How many transactions were validated in full.
-  }
-  deriving (Eq, Show)
+-- | The steps of validating an endorser block, one per transaction, each
+-- computed only when the caller forces it.
+data EbValidation
+  = -- | The next transaction was validated before, and reapplied.
+    EbTxReapplied EbValidation
+  | -- | The transaction at this offset was validated in full under this major
+    -- protocol version.
+    EbTxValidated !VersionWord16 !TxOffset !TxHash EbValidation
+  | -- | All transactions applied, and the endorser block is one to vote for.
+    EbAllTxsApplied
+  | EbRejected !ValidateEndorserBlockError
 
 -- | Why an endorser block cannot be applied.
 data ApplyEndorserBlockError
@@ -104,11 +108,6 @@ instance Show ValidateEndorserBlockError where
 -- A transaction the cache does not hold is validated in full.
 type LookupTxCache m = VersionWord16 -> [TxHash] -> m [Bool]
 
--- | Record in the node's tx cache that the transaction at this offset of the
--- endorser block was validated in full under a major protocol version, as soon
--- as it was, so that the work outlives a validation cut short.
-type RecordTxCache m = VersionWord16 -> TxOffset -> TxHash -> m ()
-
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
 defaultBlockLeiosCert _blk = Nothing
@@ -134,9 +133,8 @@ defaultValidateEndorserBlock ::
   LedgerConfig blk ->
   ReadLedgerTables m blk ->
   LookupTxCache m ->
-  RecordTxCache m ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either ValidateEndorserBlockError ValidationSummary)
-defaultValidateEndorserBlock _cfg _readTables _lookupTxCache _recordTxCache _eb _st =
-  pure $ Left NotSupportedValidateEndorserBlock
+  m EbValidation
+defaultValidateEndorserBlock _cfg _readTables _lookupTxCache _eb _st =
+  pure $ EbRejected NotSupportedValidateEndorserBlock

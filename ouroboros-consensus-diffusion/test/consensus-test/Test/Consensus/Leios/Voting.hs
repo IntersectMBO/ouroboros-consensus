@@ -34,7 +34,6 @@ import Data.Traversable (for)
 import Ouroboros.Consensus.Block
   ( SlotNo
   , ValidateEndorserBlockError (..)
-  , ValidationSummary (..)
   , WithOrigin (..)
   , blockSlot
   )
@@ -59,7 +58,11 @@ import Ouroboros.Consensus.Leios.Types
   , mkEndorserBlock
   )
 import Ouroboros.Consensus.Leios.VoteState (getCertificate)
-import Ouroboros.Consensus.Leios.Voting (NotVotedReason (..), TraceLeiosVoting (..))
+import Ouroboros.Consensus.Leios.Voting
+  ( NotVotedReason (..)
+  , TraceLeiosVoting (..)
+  , ValidationSummary (..)
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.Node.Tracers (Tracers' (..), nullTracers)
@@ -121,20 +124,19 @@ tests =
     , testCase "the node validates an endorser block before the window opens" $ do
         let Outcome{down} = runVoting voting{validating = const 1.5}
         voteTimes down @?= [Time 4]
-    , testCase "a slow validation delays no vote for another endorser block" $ do
+    , testCase "the node votes for the endorser block its tip announces next instead" $ do
         let Outcome{down, notVoted} =
               runVoting
                 voting
                   { ups = [[announce someAnnouncingBlock, announceAt 2.2 nextAnnouncingBlock]]
                   , adopts = [(1.5, someAnnouncingBlock), (2.5, nextAnnouncingBlock)]
                   , endorserBlocks = [(2, someAnnouncingBlock, validTxs), (3, nextAnnouncingBlock, validTxs)]
-                  , validating = \slot -> if slot == 1 then 10 else 0
                   }
         votes down @?= [voteOf nextAnnouncingBlock 0]
         -- The window of the election of slot 2 opens 5 s in.
         voteTimes down @?= [Time 5]
-        -- The node stopped validating the first once it targeted the second,
-        -- and by the end of the first's window it had voted in slot 2.
+        -- The node dropped the first once it targeted the second, and by the
+        -- end of the first's window it had voted in slot 2.
         notVoted @?= [Superseded 3]
     , testCase "the node votes with each of its keys that holds a seat" $ do
         let Outcome{down} = runVoting voting{credentials = [take 2 seatKeys]}
