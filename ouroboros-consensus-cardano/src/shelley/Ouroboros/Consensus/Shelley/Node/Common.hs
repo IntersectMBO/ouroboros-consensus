@@ -58,6 +58,7 @@ data ShelleyLeaderCredentials c = ShelleyLeaderCredentials
   { shelleyLeaderCredentialsCanBeLeader :: PraosCanBeLeader c
   , shelleyLeaderCredentialsBLSKeys :: [LeiosSigningKey]
   -- ^ The BLS keys to vote in Leios with, none if the node does not vote.
+  -- Several keep a rotated key voting until the committee with the new one is active.
   , shelleyLeaderCredentialsLabel :: Text
   -- ^ Identifier for this set of credentials.
   --
