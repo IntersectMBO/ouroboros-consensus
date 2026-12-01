@@ -21,6 +21,7 @@ module Ouroboros.Consensus.Leios.Protocol
   , defaultGetCertifiableLeiosAnnouncement
   , WhyNotCertifiable (..)
   , defaultGetContainsLeiosCert
+  , defaultGetLeiosKeys
   , defaultGetLeiosLedgerView
   , defaultLeiosAnnouncementToCertify
   , defaultValidateLeiosAnnouncement
@@ -198,7 +199,6 @@ class ConsensusProtocol p => LeiosProtocol p where
   -- keeps voting with whichever key that committee holds. A bundle of several
   -- pools' keys works the same way.
   getLeiosKeys :: proxy p -> CanBeLeader p -> [LeiosSigningKey]
-  getLeiosKeys _ _ = []
 
   -- | The protocol-level validation of a relayed announcement's header, done
   -- out of context: against the immutable tip's chain-dependent state ticked to
@@ -267,6 +267,10 @@ defaultLeiosAnnouncementToCertify ::
   Ticked (ChainDepState p) ->
   Either NotCertifiable LeiosAnnouncement
 defaultLeiosAnnouncementToCertify _cfg _slot _st = Left $ NoCertifiableAnnouncement NothingAnnounced
+
+-- | 'getLeiosKeys' for a protocol that has no Leios.
+defaultGetLeiosKeys :: proxy p -> CanBeLeader p -> [LeiosSigningKey]
+defaultGetLeiosKeys _proxy _canBeLeader = []
 
 -- | 'getLeiosLedgerView' for a protocol that has no Leios.
 defaultGetLeiosLedgerView :: proxy p -> LedgerView p -> Maybe LeiosLedgerView
