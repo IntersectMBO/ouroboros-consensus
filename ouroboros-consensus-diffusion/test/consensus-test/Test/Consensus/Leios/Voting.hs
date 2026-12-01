@@ -124,19 +124,26 @@ tests =
     , testCase "the node validates an endorser block before the window opens" $ do
         let Outcome{down} = runVoting voting{validating = const 1.5}
         voteTimes down @?= [Time 4]
-    , testCase "the node votes for the endorser block its tip announces next instead" $ do
-        let Outcome{down, notVoted} =
+    , testCase "a slow validation stops once the tip announces another endorser block" $ do
+        let Outcome{down, notVoted, validated} =
               runVoting
                 voting
                   { ups = [[announce someAnnouncingBlock, announceAt 2.2 nextAnnouncingBlock]]
                   , adopts = [(1.5, someAnnouncingBlock), (2.5, nextAnnouncingBlock)]
-                  , endorserBlocks = [(2, someAnnouncingBlock, validTxs), (3, nextAnnouncingBlock, validTxs)]
+                  , endorserBlocks =
+                      [ (2, someAnnouncingBlock, concat (replicate 10 validTxs))
+                      , (3, nextAnnouncingBlock, validTxs)
+                      ]
+                  , validating = \slot -> if slot == 1 then 1 else 0
                   }
         votes down @?= [voteOf nextAnnouncingBlock 0]
         -- The window of the election of slot 2 opens 5 s in.
         voteTimes down @?= [Time 5]
-        -- The node dropped the first once it targeted the second, and by the
-        -- end of the first's window it had voted in slot 2.
+        -- The node stopped validating the first after one transaction, once
+        -- it targeted the second, and recorded that one: the second only
+        -- reapplies it.
+        validated @?= [(1, 0)]
+        -- By the end of the first's window it had voted in slot 2.
         notVoted @?= [Superseded 3]
     , testCase "the node votes with each of its keys that holds a seat" $ do
         let Outcome{down} = runVoting voting{credentials = [take 2 seatKeys]}
@@ -226,8 +233,8 @@ data Voting = Voting
   , adopts :: [(DiffTime, LeiosTestBlock)]
   , endorserBlocks :: [(DiffTime, LeiosTestBlock, [BS.ByteString])]
   , validating :: SlotNo -> DiffTime
-  -- ^ Beyond what validating takes in the simulation, by the slot of the
-  -- endorser block.
+  -- ^ Beyond what validating a transaction takes in the simulation, by the
+  -- slot of the endorser block.
   , validatedBefore :: Map TxHash VersionWord16
   -- ^ The transactions the node validated before it acquires each endorser block.
   }
@@ -268,7 +275,7 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
         nullTracers
           { leiosVotingTracer = mkTracer $ \ev -> do
               case ev of
-                TraceLeiosEbValidated MkLeiosPoint{pointSlotNo} _summary ->
+                TraceLeiosEbTxApplied MkLeiosPoint{pointSlotNo} ->
                   threadDelay (validating pointSlotNo)
                 _ -> pure ()
               atomically $ modifyTVar traced (ev :)
