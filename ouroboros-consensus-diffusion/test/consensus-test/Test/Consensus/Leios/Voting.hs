@@ -140,8 +140,8 @@ tests =
         -- The window of the election of slot 2 opens 5 s in.
         voteTimes down @?= [Time 5]
         -- The node stopped validating the first after one transaction, once
-        -- it targeted the second, and recorded that one: the second only
-        -- reapplies it.
+        -- the second's vote round became current, and recorded that one: the
+        -- second only reapplies it.
         validated @?= [(1, 0)]
         -- By the end of the first's window it had voted in slot 2.
         notVoted @?= [Superseded 3]
