@@ -23,7 +23,7 @@ module Ouroboros.Consensus.Shelley.Ledger.Block
   , ShelleyHash (..)
 
     -- * Shelley Compatibility
-  , ShelleyCompatible
+  , ShelleyCompatible (..)
   , bodyLeiosCert
   , mkShelleyBlock
   , mkShelleyHeader
@@ -87,6 +87,7 @@ import Ouroboros.Consensus.Peras.Context
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Protocol.Praos.Common
   ( PraosTiebreakerView
+  , WhenLeios
   )
 import Ouroboros.Consensus.Protocol.Signed (SignedHeader)
 import Ouroboros.Consensus.Shelley.Eras
@@ -151,6 +152,12 @@ class
   , MaybeEraIndexedEpochToPerasRoundInfo (ShelleyBlock proto era) ~ EpochToPerasRoundInfo
   ) =>
   ShelleyCompatible proto era
+  where
+  -- | The era's 'LeiosEraDict', if the protocol has Leios.
+  --
+  -- A protocol with Leios can have an instance only for an era that has a
+  -- 'LeiosEraDict', so code that has Leios also has the era's Leios fields.
+  protocolLeiosEraDict :: WhenLeios proto (LeiosEraDict era)
 
 instance ConvertRawHash (ShelleyBlock proto era) where
   -- 'HASH' is currently 'Blake2b_256', whose digest is 256 bits, i.e. 32 bytes,
