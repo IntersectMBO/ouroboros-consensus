@@ -99,7 +99,8 @@ instance Eq ValidateEndorserBlockError where
   _ == _ = False
 
 instance Show ValidateEndorserBlockError where
-  showsPrec d (InvalidEndorserBlock e) = showsPrec d e
+  showsPrec d (InvalidEndorserBlock e) =
+    showParen (d > 10) $ showString "InvalidEndorserBlock " . showsPrec 11 e
   showsPrec _ NotSupportedValidateEndorserBlock = showString "NotSupportedValidateEndorserBlock"
 
 -- | Which of the given transactions the node's tx cache holds as validated
