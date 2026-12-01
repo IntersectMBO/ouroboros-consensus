@@ -70,7 +70,6 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
     toPoint SL.EbAnnouncement{SL.ebAnnouncement = ann, SL.ebAnnouncementSlotNo = slot} =
       MkLeiosPoint slot (extractHash (Core.ebReferencesAnnouncementHash ann))
 
-  -- Only an era with a 'LeiosEraDict' has endorser blocks.
   applyEndorserBlock cfg readTables serialised st =
     case getLeiosEraDict (Proxy @era) of
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
