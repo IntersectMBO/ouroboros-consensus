@@ -271,7 +271,7 @@ runLeiosVoting env keys = do
       | Map.member point voterRounds -> pure voter
       | otherwise -> do
           immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
-          case electionOf lcfg keys (pointSlotNo point) (ledgerState immLedger) of
+          case seatedElection lcfg keys (pointSlotNo point) (ledgerState immLedger) of
             Left reason -> do
               traceNotVoted point reason
               pure voter
@@ -372,16 +372,16 @@ runLeiosVoting env keys = do
 targetOf :: Map LeiosPoint (VoteRound m) -> Maybe LeiosPoint
 targetOf rounds = listToMaybe [point | (point, MkVoteRound{voteRoundTarget = Just _}) <- Map.toList rounds]
 
--- | The election of a slot as the voter sees it: its ledger view, and when
--- the slot began.
-electionAt ::
+-- | The Leios ledger view of an election slot, forecast from a ledger state,
+-- and when the slot begins.
+forecastElectionView ::
   forall blk mk.
   (LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
   LedgerConfig blk ->
   SlotNo ->
   LedgerState blk mk ->
   Maybe (LeiosLedgerView, RelativeTime)
-electionAt lcfg slot st = do
+forecastElectionView lcfg slot st = do
   view <-
     either (const Nothing) Just . runExcept $
       forecastFor (ledgerViewForecastAt lcfg st) slot
@@ -391,17 +391,16 @@ electionAt lcfg slot st = do
       HardFork.runQuery (HardFork.slotToWallclock slot) (hardForkSummary lcfg st)
   pure (leiosView, onset)
 
--- | What the voter needs of the election of a slot, if the node can vote in
--- it with these keys.
-electionOf ::
+-- | The election of a slot, if one of these keys holds a seat in it.
+seatedElection ::
   (LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
   LedgerConfig blk ->
   [LeiosSigningKey] ->
   SlotNo ->
   LedgerState blk mk ->
   Either NotVotedReason Election
-electionOf lcfg keys slot st = do
-  (view, onset) <- maybe (Left NoLeiosLedgerView) Right (electionAt lcfg slot st)
+seatedElection lcfg keys slot st = do
+  (view, onset) <- maybe (Left NoLeiosLedgerView) Right (forecastElectionView lcfg slot st)
   let election = mkElection keys view onset
   when (null (electionSeats election)) $ Left NotOnCommittee
   pure election
