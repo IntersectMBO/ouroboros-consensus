@@ -84,7 +84,7 @@ instance MetaTrace TraceLeiosVoting where
   severityFor _ _ = Nothing
 
   documentFor (Namespace _ ["EbValidating"]) =
-    Just "The node started validating the endorser block it targets."
+    Just "The node started validating the endorser block of its current vote round."
   documentFor (Namespace _ ["EbValidated"]) =
     Just
       "The node applied all transactions of an endorser block its tip announces, and may vote for it: how many it reapplied, as validated before, how many it validated in full, and how long that took in seconds."
