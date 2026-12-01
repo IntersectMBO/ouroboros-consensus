@@ -1,4 +1,3 @@
-{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiWayIf #-}
@@ -565,11 +564,12 @@ getAnyKnownBlock immutableDB volatileDB =
 --
 -- If it does not, this indicates disk failure.
 getKnownEndorserBlock ::
-  forall blk m.
+  forall proxy blk m.
   (IOLike m, HasHeader blk) =>
+  proxy blk ->
   LeiosDbReader m ->
   ResolveEndorserBlock m
-getKnownEndorserBlock reader point = do
+getKnownEndorserBlock _ reader point = do
   body <- lookupEbBody reader point
   txs <- lookupEbClosure reader point
   maybe (throwIO $ ChainDbMissingEndorserBlock @blk point) pure $

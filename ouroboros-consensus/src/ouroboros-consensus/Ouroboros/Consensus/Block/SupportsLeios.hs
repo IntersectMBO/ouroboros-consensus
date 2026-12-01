@@ -28,8 +28,8 @@ class BlockSupportsLeios blk where
   -- this state, without validating its transactions: the certificate of the
   -- next block vouches for them.
   --
-  -- The endorser block decodes in the era of the state, as certification never
-  -- crosses eras.
+  -- The endorser block decodes in the era of the state, which is at the slot
+  -- of the block that announced it.
   applyEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->

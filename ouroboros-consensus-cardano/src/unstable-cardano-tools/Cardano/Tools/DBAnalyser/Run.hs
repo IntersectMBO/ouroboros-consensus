@@ -255,7 +255,7 @@ analyse dbaConfig args =
             Origin -> pure GenesisPoint
             NotOrigin slot -> getPointForSlot slot
         SStartFromLedgerState -> do
-          let resolveEb = getKnownEndorserBlock @blk ebReader
+          let resolveEb = getKnownEndorserBlock (Proxy @blk) ebReader
           (ledgerDB, intLedgerDB) <-
             openLedgerDB ldbArgs immutableDB resolveEb =<< case startSlot of
               Origin -> pure genesisPoint

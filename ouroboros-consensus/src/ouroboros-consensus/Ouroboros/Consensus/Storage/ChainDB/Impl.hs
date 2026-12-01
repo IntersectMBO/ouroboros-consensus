@@ -237,7 +237,7 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
           NotOrigin tip -> ImmutableDB.tipIsEBB tip
       )
       (Query.getAnyKnownBlock immutableDB volatileDB)
-      (Query.getKnownEndorserBlock @blk ebReader)
+      (Query.getKnownEndorserBlock (Proxy @blk) ebReader)
       ledgerDbGetVolatileSuffix
 
   lift $ do
