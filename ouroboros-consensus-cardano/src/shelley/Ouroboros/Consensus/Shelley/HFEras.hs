@@ -19,7 +19,7 @@ module Ouroboros.Consensus.Shelley.HFEras
 import Cardano.Protocol.Crypto
 import Ouroboros.Consensus.Protocol.Praos (Praos)
 import qualified Ouroboros.Consensus.Protocol.Praos as Praos
-import Ouroboros.Consensus.Protocol.Praos2 (LeiosCrypto, Praos2)
+import Ouroboros.Consensus.Protocol.Praos2 (LeiosCrypto, LeiosOnly (Praos2HasLeios), Praos2)
 import Ouroboros.Consensus.Protocol.TPraos (TPraos)
 import qualified Ouroboros.Consensus.Protocol.TPraos as TPraos
 import Ouroboros.Consensus.Shelley.Eras
@@ -28,12 +28,13 @@ import Ouroboros.Consensus.Shelley.Eras
   , BabbageEra
   , ConwayEra
   , DijkstraEra
+  , LeiosEraDict (..)
   , MaryEra
   , ShelleyEra
   )
 import Ouroboros.Consensus.Shelley.Ledger.Block
   ( ShelleyBlock
-  , ShelleyCompatible
+  , ShelleyCompatible (..)
   )
 import Ouroboros.Consensus.Shelley.Ledger.Protocol ()
 import Ouroboros.Consensus.Shelley.Protocol.Praos ()
@@ -65,21 +66,32 @@ type StandardDijkstraBlock = ShelleyBlock (Praos2 StandardCrypto) DijkstraEra
 instance
   TPraos.PraosCrypto c =>
   ShelleyCompatible (TPraos c) ShelleyEra
+  where
+  protocolLeiosEraDict = TPraos.TPraosLacksLeios ()
 
 instance
   TPraos.PraosCrypto c =>
   ShelleyCompatible (TPraos c) AllegraEra
+  where
+  protocolLeiosEraDict = TPraos.TPraosLacksLeios ()
 
 instance
   TPraos.PraosCrypto c =>
   ShelleyCompatible (TPraos c) MaryEra
+  where
+  protocolLeiosEraDict = TPraos.TPraosLacksLeios ()
 
 instance
   TPraos.PraosCrypto c =>
   ShelleyCompatible (TPraos c) AlonzoEra
+  where
+  protocolLeiosEraDict = TPraos.TPraosLacksLeios ()
 
-instance Praos.PraosCrypto c => ShelleyCompatible (Praos c) BabbageEra
+instance Praos.PraosCrypto c => ShelleyCompatible (Praos c) BabbageEra where
+  protocolLeiosEraDict = Praos.PraosLacksLeios ()
 
-instance Praos.PraosCrypto c => ShelleyCompatible (Praos c) ConwayEra
+instance Praos.PraosCrypto c => ShelleyCompatible (Praos c) ConwayEra where
+  protocolLeiosEraDict = Praos.PraosLacksLeios ()
 
-instance LeiosCrypto c => ShelleyCompatible (Praos2 c) DijkstraEra
+instance LeiosCrypto c => ShelleyCompatible (Praos2 c) DijkstraEra where
+  protocolLeiosEraDict = Praos2HasLeios LeiosEraDict
