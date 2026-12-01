@@ -39,6 +39,7 @@ import Ouroboros.Consensus.NodeId
 import Ouroboros.Consensus.Protocol.PBFT
 import Ouroboros.Consensus.TypeFamilyWrappers
 import qualified Test.Cardano.Chain.Elaboration.UTxO as Spec.Test
+import Test.Consensus.Byron.BlockTxs (countByronGenTxs)
 import qualified Test.Control.State.Transition.Generator as Spec.QC
 import Test.QuickCheck
 import Test.QuickCheck.Hedgehog (hedgehog)

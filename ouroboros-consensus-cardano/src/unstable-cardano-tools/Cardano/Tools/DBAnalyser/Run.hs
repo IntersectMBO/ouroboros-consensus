@@ -27,9 +27,6 @@ import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Inspect
-import qualified Ouroboros.Consensus.Ledger.SupportsMempool as LedgerSupportsMempool
-  ( HasTxs
-  )
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Acquisitions (noLeiosAcquisitions)
 import Ouroboros.Consensus.Leios.NewValidClaims (ignoreNewLeiosValidClaim)
@@ -40,11 +37,13 @@ import Ouroboros.Consensus.Peras.Context (StateSupportsPerasEpochContext)
 import Ouroboros.Consensus.Protocol.Abstract
 import qualified Ouroboros.Consensus.Storage.ChainDB as ChainDB
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
+import Ouroboros.Consensus.Storage.ChainDB.Impl.Query (getKnownEndorserBlock)
 import Ouroboros.Consensus.Storage.Common (BlockComponent (..))
 import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import qualified Ouroboros.Consensus.Storage.ImmutableDB.Stream as ImmutableDB
 import Ouroboros.Consensus.Storage.LedgerDB (TraceEvent (..))
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
+import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.LedgerDB.Snapshots
   ( DiskSnapshot (..)
   , listSnapshots
@@ -53,15 +52,16 @@ import qualified Ouroboros.Consensus.Storage.LedgerDB.V2 as LedgerDB.V2
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.Backend as LedgerDB.V2
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory as InMemory
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2.LSM as LSM
-import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBInMemory)
+import Ouroboros.Consensus.Storage.LeiosDB (allocateReader, newLeiosDBSQLite)
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Network.Block (genesisPoint)
-import System.FS.API
-import System.FilePath (splitDirectories)
+import System.FS.API (mkFsPath)
+import System.FilePath (splitDirectories, (</>))
 import System.IO
 import System.Random (genWord64, newStdGen)
+import Test.Util.BlockTxs (HasBlockTxs)
 import Text.Printf (printf)
 
 {-------------------------------------------------------------------------------
@@ -75,9 +75,11 @@ openLedgerDB ::
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
   , InspectLedger blk
+  , BlockSupportsLeios blk
   ) =>
   Complete LedgerDB.LedgerDbArgs IO blk ->
   ImmutableDB.ImmutableDB IO blk ->
+  ResolveEndorserBlock IO ->
   -- | The replay goal, i.e. the point up to which blocks from the ImmutableDB
   -- are replayed on top of the chosen snapshot. The chosen snapshot is the
   -- newest one that is not more recent than this point, and blocks are replayed
@@ -90,7 +92,7 @@ openLedgerDB ::
     ( LedgerDB.LedgerDB' IO blk
     , LedgerDB.TestInternals' IO blk
     )
-openLedgerDB args immutableDB replayGoal =
+openLedgerDB args immutableDB resolveEndorserBlock replayGoal =
   runWithTempRegistry $
     (,()) <$> do
       (ldb, od) <- case LedgerDB.lgrBackendArgs args of
@@ -112,6 +114,7 @@ openLedgerDB args immutableDB replayGoal =
                 LedgerDB.V2.mkInitDb
                   args
                   (\_ -> pure (error "no stream"))
+                  resolveEndorserBlock
                   snapManager
                   (LedgerDB.praosGetVolatileSuffix $ LedgerDB.ledgerDbCfgSecParam $ LedgerDB.lgrConfig args)
                   res
@@ -157,7 +160,7 @@ analyse ::
   , Show (TxOut blk)
   , HasAnalysis blk
   , HasProtocolInfo blk
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , CanStowLedgerTables (LedgerState blk)
   ) =>
   DBAnalyserConfig ->
@@ -179,8 +182,11 @@ analyse dbaConfig args =
         throwConfigError
           "no LedgerDB backend was selected and none could be determined from the configuration."
     snapshotDelayRng <- newStdGen
-    -- TODO Open the node's LeiosDB rather than an empty one.
-    leiosDb <- newLeiosDBInMemory
+    -- The node's LeiosDB, where it keeps the endorser blocks its chain
+    -- certifies, created empty if the node has none.
+    leiosDb <-
+      newLeiosDBSQLite registry nullTracer (dbDir </> "leios.vol.db") (dbDir </> "leios.imm.db")
+    ebReader <- allocateReader registry leiosDb
     let shfs = Node.stdMkChainDbHasFS dbDir
         chunkInfo = Node.nodeImmutableDbChunkInfo (configStorage cfg)
         flavargs = case backend of
@@ -249,8 +255,9 @@ analyse dbaConfig args =
             Origin -> pure GenesisPoint
             NotOrigin slot -> getPointForSlot slot
         SStartFromLedgerState -> do
+          let resolveEb = getKnownEndorserBlock (Proxy @blk) ebReader
           (ledgerDB, intLedgerDB) <-
-            openLedgerDB ldbArgs immutableDB =<< case startSlot of
+            openLedgerDB ldbArgs immutableDB resolveEb =<< case startSlot of
               Origin -> pure genesisPoint
               NotOrigin slot -> getPointForSlot slot
           -- This marker divides the "loading" phase of the program, where the
@@ -258,7 +265,7 @@ analyse dbaConfig args =
           -- disk, from the "processing" phase, where we are streaming blocks
           -- and running the ledger processing on them.
           Debug.traceMarkerIO "SNAPSHOT_LOADED"
-          pure $ FromLedgerState ledgerDB intLedgerDB
+          pure $ FromLedgerState ledgerDB intLedgerDB resolveEb
 
       result <-
         ana

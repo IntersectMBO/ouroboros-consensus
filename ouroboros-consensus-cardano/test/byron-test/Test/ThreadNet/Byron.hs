@@ -63,6 +63,7 @@ import Ouroboros.Consensus.Util.Condense (condense)
 import Ouroboros.Network.Mock.Chain (Chain)
 import qualified Ouroboros.Network.Mock.Chain as Chain
 import Test.Cardano.Slotting.Numeric ()
+import Test.Consensus.Byron.BlockTxs (countByronGenTxs)
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.QuickCheck
@@ -1070,7 +1071,7 @@ prop_simple_real_pbft_convergence
       $ prop_general
         PropGeneralArgs
           { pgaBlockProperty = const $ property True
-          , pgaCountTxs = Byron.countByronGenTxs
+          , pgaCountTxs = countByronGenTxs
           , pgaExpectedCannotForge = expectedCannotForge k numCoreNodes nodeRestarts
           , pgaFirstBlockNo = 1
           , pgaFixedMaxForkLength =

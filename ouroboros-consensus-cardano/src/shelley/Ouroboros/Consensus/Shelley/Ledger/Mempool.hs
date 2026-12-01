@@ -14,6 +14,7 @@
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
+{-# LANGUAGE ViewPatterns #-}
 {-# OPTIONS_GHC -Wno-orphans -Wno-x-ord-preserving-coercions #-}
 #if __GLASGOW_HASKELL__ < 908
 {-# OPTIONS_GHC -Wno-unrecognised-warning-flags #-}
@@ -48,8 +49,7 @@ import Cardano.Ledger.Allegra (ApplyTxError (AllegraApplyTxError))
 import qualified Cardano.Ledger.Allegra.Rules as AllegraEra
 import Cardano.Ledger.Alonzo (ApplyTxError (AlonzoApplyTxError))
 import Cardano.Ledger.Alonzo.Core
-  ( BlockBody
-  , TopTx
+  ( TopTx
   , Tx
   , allInputsTxBodyF
   , bodyTxL
@@ -59,7 +59,6 @@ import Cardano.Ledger.Alonzo.Core
   , ppProtocolVersionL
   , sizeTxF
   , txIdTx
-  , txSeqBlockBodyL
   , wireSizeTxF
   )
 import qualified Cardano.Ledger.Alonzo.Rules as AlonzoEra
@@ -140,7 +139,7 @@ import Ouroboros.Network.Block (unwrapCBORinCBOR, wrapCBORinCBOR)
 import Ouroboros.Network.SizeInBytes
 import Ouroboros.Network.Tx (HasRawTxId (..))
 
-data instance GenTx (ShelleyBlock proto era) = ShelleyTx !SL.TxId !(Tx TopTx era)
+data instance GenTx (ShelleyBlock proto era) = ShelleyTx !SL.TxId !(SL.MempoolTx era)
   deriving stock Generic
 
 deriving instance ShelleyBasedEra era => NoThunks (GenTx (ShelleyBlock proto era))
@@ -230,13 +229,13 @@ instance
 
   reapplyTx = reapplyShelleyTx
 
-  txForgetValidated (ShelleyValidatedTx txid vtx) = ShelleyTx txid (SL.extractValidatedTx vtx)
+  txForgetValidated (ShelleyValidatedTx txid vtx) = ShelleyTx txid (SL.getValidatedMempoolTx vtx)
 
   getTransactionKeySets (ShelleyTx _ tx) =
     LedgerTables $
       KeysMK $
         coerceSet
-          (tx ^. bodyTxL . allInputsTxBodyF)
+          (SL.unwrapMempoolTx tx ^. bodyTxL . allInputsTxBodyF)
 
   mkMempoolApplyTxError _tlst txt =
     ($ txt) <$> mkEraMkMempoolApplyTxError (Proxy @era)
@@ -245,8 +244,8 @@ instance
     -- TODO: Use @SL.originalByteArray@ once ledger PR #6307 is available:
     -- https://github.com/IntersectMBO/cardano-ledger/pull/6307
     Just LeiosEraDict ->
-      let !txHash = SL.extractHash (SL.hashAnnotated tx)
-          !bytes = byteArrayFromByteString (SL.originalBytes tx)
+      let !txHash = SL.extractHash (SL.hashAnnotated (SL.unwrapMempoolTx tx))
+          !bytes = byteArrayFromByteString (SL.originalBytes (SL.unwrapMempoolTx tx))
        in Just $! (txHash, bytes)
     Nothing -> Nothing
 
@@ -255,8 +254,8 @@ instance
       getPParams (tickedShelleyLedgerState st) ^. ppProtocolVersionL
 
 mkShelleyTx ::
-  forall era proto. ShelleyBasedEra era => Tx TopTx era -> GenTx (ShelleyBlock proto era)
-mkShelleyTx tx = ShelleyTx (txIdTx tx) tx
+  forall era proto. ShelleyBasedEra era => SL.MempoolTx era -> GenTx (ShelleyBlock proto era)
+mkShelleyTx tx = ShelleyTx (txIdTx (SL.unwrapMempoolTx tx)) tx
 
 mkShelleyValidatedTx ::
   forall era proto.
@@ -291,16 +290,6 @@ instance ShelleyBasedEra era => ConvertRawTxId (GenTx (ShelleyBlock proto era)) 
 instance ShelleyBasedEra era => HasRawTxId (TxId (GenTx (ShelleyBlock proto era))) where
   type RawTxId (TxId (GenTx (ShelleyBlock proto era))) = ShortByteString
   getRawTxId = toRawTxIdHash
-
-instance ShelleyBasedEra era => HasTxs (ShelleyBlock proto era) where
-  extractTxs =
-    map mkShelleyTx
-      . blockBodyToTxList
-      . SL.blockBody
-      . shelleyBlockRaw
-   where
-    blockBodyToTxList :: BlockBody era -> [Tx TopTx era]
-    blockBodyToTxList blockBody = toList $ blockBody ^. txSeqBlockBodyL
 
 {-------------------------------------------------------------------------------
   Serialisation
@@ -364,7 +353,7 @@ applyShelleyTx cfg wti slot (ShelleyTx _ tx) st0 = do
       (SL.mkMempoolEnv innerSt slot)
       (SL.mkMempoolState innerSt)
       wti
-      tx
+      (SL.unwrapMempoolTx tx)
 
   let st' :: TickedLedgerState (ShelleyBlock proto era) DiffMK
       st' =
@@ -457,7 +446,7 @@ txInBlockSize ::
   TickedLedgerState (ShelleyBlock proto era) mk ->
   GenTx (ShelleyBlock proto era) ->
   V.Validation (TxErrorSG era) (IgnoringOverflow ByteSize32)
-txInBlockSize st (ShelleyTx _txid tx') =
+txInBlockSize st (ShelleyTx _txid (SL.unwrapMempoolTx -> tx')) =
   validateMaybe (maxTxSizeUTxO txsz limit) $ do
     guard $ txsz <= limit
     Just $ IgnoringOverflow $ ByteSize32 $ txByteSizeWithOverhead tx'
@@ -671,7 +660,7 @@ txMeasureAlonzo ::
   TickedLedgerState (ShelleyBlock proto era) EmptyMK ->
   GenTx (ShelleyBlock proto era) ->
   V.Validation (TxErrorSG era) AlonzoMeasure
-txMeasureAlonzo st tx@(ShelleyTx _txid tx') =
+txMeasureAlonzo st tx@(ShelleyTx _txid (SL.unwrapMempoolTx -> tx')) =
   AlonzoMeasure <$> txInBlockSize st tx <*> exunits
  where
   txsz = getTotalExUnits tx'
@@ -791,7 +780,7 @@ txMeasureRefScripts ::
   TickedLedgerState (ShelleyBlock proto era) ValuesMK ->
   GenTx (ShelleyBlock proto era) ->
   V.Validation (TxErrorSG era) RefScriptSize
-txMeasureRefScripts st (ShelleyTx _txid tx') =
+txMeasureRefScripts st (ShelleyTx _txid (SL.unwrapMempoolTx -> tx')) =
   RefScriptSize <$> refScriptBytes
  where
   ValuesMK utxo = getLedgerTables $ projectLedgerTables st

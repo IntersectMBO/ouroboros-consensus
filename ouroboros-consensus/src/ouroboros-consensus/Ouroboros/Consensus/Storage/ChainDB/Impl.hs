@@ -95,6 +95,7 @@ import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbHandle (leiosDbTruncateImmutable)
   , LeiosDbReader (..)
+  , allocateReader
   , withReader
   )
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
@@ -217,6 +218,10 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
       , setGetCurrentChainForLedgerDB
       )
 
+  -- The one reader for the endorser blocks the chain certifies. Replay and then
+  -- chain selection use it, never two threads at once.
+  ebReader <- lift $ allocateReader (Args.cdbsRegistry cdbSpecificArgs) leiosDb
+
   -- Note this is the only step that actually cares about the temporary registry
   -- while initializing the ChainDB. It opens the handle to the backend and we
   -- want to track that one to close it on exception. See "Resource management
@@ -232,6 +237,7 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
           NotOrigin tip -> ImmutableDB.tipIsEBB tip
       )
       (Query.getAnyKnownBlock immutableDB volatileDB)
+      (Query.getKnownEndorserBlock (Proxy @blk) ebReader)
       ledgerDbGetVolatileSuffix
 
   lift $ do

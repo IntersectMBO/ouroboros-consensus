@@ -20,11 +20,12 @@ import Control.Exception
 import Control.Monad.Class.MonadAsync (ExceptionInLinkedThread (..))
 import Data.Proxy (Proxy)
 import Data.Typeable (Typeable)
-import Ouroboros.Consensus.Block (StandardHash)
+import Ouroboros.Consensus.Block (ApplyEndorserBlockError (..), StandardHash)
 import Ouroboros.Consensus.Node.DbMarker (DbMarkerError)
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDbFailure (..))
 import Ouroboros.Consensus.Storage.ImmutableDB.API (ImmutableDBError)
 import qualified Ouroboros.Consensus.Storage.ImmutableDB.API as ImmutableDB
+import Ouroboros.Consensus.Storage.LedgerDB.Forker (ExnCannotApplyEndorserBlock (..))
 import Ouroboros.Consensus.Storage.VolatileDB (VolatileDBError)
 import qualified Ouroboros.Consensus.Storage.VolatileDB as VolatileDB
 import System.FS.API.Types (FsError (..), FsErrorType (..))
@@ -113,6 +114,10 @@ toExitReason pb e
       case e' of
         LgrDbFailure fe -> fsError fe
         _ -> DatabaseCorruption
+  | Just (ExnCannotApplyEndorserBlock _ err) <- fromException e =
+      case err of
+        UndecodableEndorserBlock{} -> DatabaseCorruption
+        NotSupportedApplyEndorserBlock -> Other
   | Just (e' :: VolatileDBError blk) <- fromException e =
       case e' of
         VolatileDB.UnexpectedFailure uf -> volatileDbUnexpectedFailure uf

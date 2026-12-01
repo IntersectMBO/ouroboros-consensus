@@ -111,6 +111,7 @@ import Ouroboros.Network.Block
   )
 import Ouroboros.Network.Magic
 import Test.Cardano.Slotting.Numeric ()
+import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
 import Test.Util.Time (dawnOfTime)
 
 {-------------------------------------------------------------------------------
@@ -492,6 +493,8 @@ instance BlockSupportsMetrics BlockB where
 
 instance BlockSupportsLeios BlockB where
   blockLeiosCert = defaultBlockLeiosCert
+  ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
+  applyEndorserBlock = defaultApplyEndorserBlock
 
 deriving via
   SelectViewDiffusionPipelining BlockB
@@ -502,8 +505,11 @@ instance SingleEraBlock BlockB where
   singleEraInfo _ = SingleEraInfo "B"
   singleEraTransition = \_ _ _ _ -> Nothing
 
-instance HasTxs BlockB where
+data instance GenBlockTx BlockB
+
+instance HasBlockTxs BlockB where
   extractTxs = const []
+  blockTxToMempoolTx = \case {}
 
 {-------------------------------------------------------------------------------
   Condense

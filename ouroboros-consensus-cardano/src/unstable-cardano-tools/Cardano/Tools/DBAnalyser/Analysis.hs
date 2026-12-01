@@ -39,6 +39,7 @@ import Control.Monad.Except (runExcept)
 import Control.ResourceRegistry
 import Control.Tracer (Tracer, nullTracer, traceWith)
 import Data.Bifunctor (bimap)
+import qualified Data.IORef as IORef
 import Data.Int (Int64)
 import Data.List (intercalate)
 import qualified Data.Map.Strict as Map
@@ -81,10 +82,15 @@ import Ouroboros.Consensus.Storage.Common (BlockComponent (..))
 import Ouroboros.Consensus.Storage.ImmutableDB (ImmutableDB)
 import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
+import Ouroboros.Consensus.Storage.LedgerDB.Forker
+  ( ResolveEndorserBlock
+  , applyEndorserBlockIfCertified
+  )
 import qualified Ouroboros.Consensus.Util.IOLike as IOLike
 import Ouroboros.Network.Protocol.LocalStateQuery.Type
 import Ouroboros.Network.SizeInBytes
 import qualified System.IO as IO
+import Test.Util.BlockTxs (HasBlockTxs (..))
 
 {-------------------------------------------------------------------------------
   Run the requested analysis
@@ -95,11 +101,12 @@ runAnalysis ::
   ( HasAnalysis blk
   , All Top (HardForkIndices blk)
   , LedgerSupportsMempool.HasTxId (LedgerSupportsMempool.GenTx blk)
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , LedgerSupportsMempool blk
   , LedgerSupportsProtocol blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
   , CanStowLedgerTables (LedgerState blk)
   , Show (TxIn blk)
   , Show (TxOut blk)
@@ -166,13 +173,14 @@ data AnalysisStartFrom m blk startFrom where
   FromLedgerState ::
     LedgerDB.LedgerDB' m blk ->
     LedgerDB.TestInternals' m blk ->
+    ResolveEndorserBlock m ->
     AnalysisStartFrom m blk StartFromLedgerState
 
 startFromPoint ::
   (IOLike.IOLike m, HasAnnTip blk) => AnalysisStartFrom m blk startFrom -> m (Point blk)
 startFromPoint = \case
   FromPoint pt -> pure pt
-  FromLedgerState st _ -> headerStatePoint . headerState <$> IOLike.atomically (LedgerDB.getVolatileTip st)
+  FromLedgerState st _ _ -> headerStatePoint . headerState <$> IOLike.atomically (LedgerDB.getVolatileTip st)
 
 data TraceEvent blk
   = -- | triggered when given analysis has started
@@ -435,6 +443,7 @@ storeLedgerStateAt ::
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
   , HasAnalysis blk
+  , BlockSupportsLeios blk
   ) =>
   SlotNo ->
   LedgerApplicationMode ->
@@ -444,7 +453,7 @@ storeLedgerStateAt slotNo ledgerAppMode env = do
   pure Nothing
  where
   AnalysisEnv{db, registry, startFrom, cfg, limit, tracer} = env
-  FromLedgerState ldb internal = startFrom
+  FromLedgerState ldb internal resolveEb = startFrom
 
   process :: () -> blk -> IO (NextStep, ())
   process _ blk = do
@@ -453,10 +462,11 @@ storeLedgerStateAt slotNo ledgerAppMode env = do
     LedgerDB.withTipForker
       ldb
       ( \frk -> do
-          tbs <- LedgerDB.forkerReadTables frk (getBlockKeySets blk)
-          case runExcept $ tickThenXApply OmitLedgerEvents ledgerCfg blk (oldLedger `withLedgerTables` tbs) of
+          (oldLedger', ebDiffs) <-
+            applyEndorserBlockIfCertified ledgerCfg resolveEb (LedgerDB.forkerReadTables frk) blk oldLedger
+          case runExcept $ tickThenXApply OmitLedgerEvents ledgerCfg blk oldLedger' of
             Right newLedger -> do
-              LedgerDB.forkerPush frk newLedger
+              LedgerDB.forkerPush frk (maybe id prependDiffs ebDiffs newLedger)
               join $ IOLike.atomically $ LedgerDB.forkerCommit frk
               when (blockSlot blk > slotNo) $ issueWarning blk
               when ((unBlockNo $ blockNo blk) `mod` 1000 == 0) $ reportProgress blk
@@ -520,6 +530,7 @@ checkNoThunksEvery ::
   , LedgerSupportsProtocol blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
   , CanStowLedgerTables (LedgerState blk)
   ) =>
   Word64 ->
@@ -532,16 +543,22 @@ checkNoThunksEvery
     void $ processAll db registry GetBlock startFrom limit () process
     pure Nothing
    where
-    FromLedgerState ldb internal = startFrom
+    FromLedgerState ldb internal resolveEb = startFrom
 
     process :: () -> blk -> IO ()
     process _ blk = do
       oldLedger <- IOLike.atomically $ LedgerDB.getVolatileTip ldb
-      tbs <-
+      (oldLedger', ebDiffs) <-
         LedgerDB.withTipForker
           ldb
-          (\frk -> LedgerDB.forkerReadTables frk (getBlockKeySets blk))
-      let oldLedger' = oldLedger `withLedgerTables` tbs
+          ( \frk ->
+              applyEndorserBlockIfCertified
+                (ExtLedgerCfg cfg)
+                resolveEb
+                (LedgerDB.forkerReadTables frk)
+                blk
+                oldLedger
+          )
       let ledgerCfg = ExtLedgerCfg cfg
           appliedResult = tickThenApplyLedgerResult OmitLedgerEvents ledgerCfg blk oldLedger'
           newLedger = either (error . show) lrResult $ runExcept appliedResult
@@ -558,7 +575,7 @@ checkNoThunksEvery
         -- should catch any additional thunks in the values tables.
         IOLike.evaluate (ledgerState newLedger') >>= checkNoThunks bn
 
-      LedgerDB.push internal newLedger
+      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
 
     checkNoThunks :: NoThunksMK mk => BlockNo -> LedgerState blk mk -> IO ()
     checkNoThunks bn ls =
@@ -580,6 +597,7 @@ traceLedgerProcessing ::
   , LedgerSupportsProtocol blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
   ) =>
   Analysis blk StartFromLedgerState
 traceLedgerProcessing
@@ -587,20 +605,24 @@ traceLedgerProcessing
     void $ processAll db registry GetBlock startFrom limit () process
     pure Nothing
    where
-    FromLedgerState ldb internal = startFrom
+    FromLedgerState ldb internal resolveEb = startFrom
 
     process ::
       () ->
       blk ->
       IO ()
     process _ blk = do
-      oldLedger <-
+      (oldLedger, ebDiffs) <-
         LedgerDB.withTipForker
           ldb
           ( \frk -> do
               oldLedgerSt <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-              oldLedgerTbs <- LedgerDB.forkerReadTables frk (getBlockKeySets blk)
-              pure $ oldLedgerSt `withLedgerTables` oldLedgerTbs
+              applyEndorserBlockIfCertified
+                (ExtLedgerCfg cfg)
+                resolveEb
+                (LedgerDB.forkerReadTables frk)
+                blk
+                oldLedgerSt
           )
 
       let ledgerCfg = ExtLedgerCfg cfg
@@ -613,7 +635,7 @@ traceLedgerProcessing
             )
       mapM_ Debug.traceMarkerIO traces
 
-      LedgerDB.push internal newLedger
+      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
 
 {-------------------------------------------------------------------------------
   Analysis: maintain a ledger state and time the five major ledger calculations
@@ -638,7 +660,9 @@ benchmarkLedgerOps ::
   ( All Top (HardForkIndices blk)
   , HasAnalysis blk
   , LedgerSupportsProtocol blk
+  , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
   ) =>
   Maybe FilePath ->
   LedgerApplicationMode ->
@@ -665,7 +689,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
   ccfg = topLevelConfigProtocol cfg
   lcfg = topLevelConfigLedger cfg
 
-  FromLedgerState initLedger initial = startFrom
+  FromLedgerState initLedger initial resolveEb = startFrom
 
   process ::
     LedgerDB.LedgerDB' IO blk ->
@@ -677,10 +701,18 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
     IO ()
   process ledgerDB intLedgerDB outFileHandle outFormat _ (blk, sz) = do
     prevRtsStats <- GC.getRTSStats
-    (((prevLedgerState, tables), tTableReadMut), tTableReadElapsed) <- clock $ LedgerDB.withTipForker ledgerDB $ \frk -> do
+    -- The tables read and the endorser block the block certifies, if any,
+    -- whose own tables read counts towards the tables read.
+    tableReads <- IORef.newIORef (0, 0)
+    let readTables frk keys = do
+          ((tbs, tMut), tElapsed) <- clock $ LedgerDB.forkerReadTables frk keys
+          IORef.modifyIORef' tableReads (bimap (+ tMut) (+ tElapsed))
+          pure tbs
+    ((((prevLedgerState, tables), ebDiffs), tBeforeMut), tBeforeElapsed) <- clock $ LedgerDB.withTipForker ledgerDB $ \frk -> do
       st <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-      tbs <- LedgerDB.forkerReadTables frk (getBlockKeySets blk)
-      pure (st, tbs)
+      (st', ebDiffs) <- applyEndorserBlockIfCertified (ExtLedgerCfg cfg) resolveEb (readTables frk) blk st
+      pure ((forgetLedgerTables st', projectLedgerTables st'), ebDiffs)
+    (tTableReadMut, tTableReadElapsed) <- IORef.readIORef tableReads
 
     let slot = blockSlot blk
     -- We do not use strictness annotation on the resulting tuples since
@@ -706,6 +738,8 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
           , DP.gc = currentMinusPrevious GC.gc_elapsed_ns `div` 1000
           , DP.tableReadTime = tTableReadElapsed `div` 1000
           , DP.mut_tableRead = tTableReadMut `div` 1000
+          , DP.endorserBlockTime = (tBeforeElapsed - tTableReadElapsed) `div` 1000
+          , DP.mut_endorserBlock = (tBeforeMut - tTableReadMut) `div` 1000
           , DP.majGcCount = major_gcs
           , DP.minGcCount = currentMinusPrevious GC.gcs - major_gcs
           , DP.allocatedBytes = currentMinusPrevious GC.allocated_bytes
@@ -724,7 +758,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
 
     F.writeDataPoint outFileHandle outFormat slotDataPoint
 
-    LedgerDB.push intLedgerDB $
+    LedgerDB.push intLedgerDB . maybe id prependDiffs ebDiffs $
       let ledgerState = (prependDiffs tkLdgrSt newLedger)
           headerState = newHeader
           perasState = initPerasState lcfg ledgerState headerState
@@ -818,6 +852,7 @@ getBlockApplicationMetrics ::
   , LedgerSupportsProtocol blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
   ) =>
   NumberOfBlocks -> Maybe FilePath -> Analysis blk StartFromLedgerState
 getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
@@ -830,7 +865,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
   separator = ", "
 
   AnalysisEnv{db, registry, startFrom, cfg, limit} = env
-  FromLedgerState ldb intLedgerDB = startFrom
+  FromLedgerState ldb intLedgerDB resolveEb = startFrom
 
   process ::
     IO.Handle ->
@@ -838,13 +873,17 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
     blk ->
     IO ()
   process outFileHandle _ blk = do
-    oldLedger <-
+    (oldLedger, ebDiffs) <-
       LedgerDB.withTipForker
         ldb
         ( \frk -> do
             oldLedgerSt <- IOLike.atomically $ LedgerDB.forkerGetLedgerState frk
-            oldLedgerTbs <- LedgerDB.forkerReadTables frk (getBlockKeySets blk)
-            pure $ oldLedgerSt `withLedgerTables` oldLedgerTbs
+            applyEndorserBlockIfCertified
+              (ExtLedgerCfg cfg)
+              resolveEb
+              (LedgerDB.forkerReadTables frk)
+              blk
+              oldLedgerSt
         )
 
     let nextLedgerSt = tickThenReapply OmitLedgerEvents (ExtLedgerCfg cfg) blk oldLedger
@@ -863,7 +902,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
 
       IO.hFlush outFileHandle
 
-    LedgerDB.push intLedgerDB nextLedgerSt
+    LedgerDB.push intLedgerDB (maybe id prependDiffs ebDiffs nextLedgerSt)
 
     pure ()
 
@@ -877,7 +916,7 @@ reproMempoolForge ::
   forall blk.
   ( HasAnalysis blk
   , LedgerSupportsMempool.HasTxId (LedgerSupportsMempool.GenTx blk)
-  , LedgerSupportsMempool.HasTxs blk
+  , HasBlockTxs blk
   , LedgerSupportsMempool blk
   , LedgerSupportsProtocol blk
   , Show (TxIn blk)
@@ -921,7 +960,7 @@ reproMempoolForge numBlks env = do
  where
   AnalysisEnv
     { cfg
-    , startFrom = startFrom@(FromLedgerState ledgerDB intLedgerDB)
+    , startFrom = startFrom@(FromLedgerState ledgerDB intLedgerDB _)
     , db
     , registry
     , limit
@@ -955,7 +994,9 @@ reproMempoolForge numBlks env = do
     (\() -> Just blk') <$> do
       -- add this block's transactions to the mempool
       do
-        results <- Mempool.addTxs mempool $ LedgerSupportsMempool.extractTxs blk'
+        results <-
+          Mempool.addTxs mempool $
+            map blockTxToMempoolTx (extractTxs blk')
         let rejs =
               [ (LedgerSupportsMempool.txId tx, rej)
               | rej@(Mempool.MempoolTxRejected tx _) <- results

@@ -109,6 +109,8 @@ dataPointCsvBuilder =
   , ("gc", decimal . DP.gc)
   , ("tableReadTime", decimal . DP.tableReadTime)
   , ("mut_tableRead", decimal . DP.mut_tableRead)
+  , ("endorserBlockTime", decimal . DP.endorserBlockTime)
+  , ("mut_endorserBlock", decimal . DP.mut_endorserBlock)
   , ("majGcCount", decimal . DP.majGcCount)
   , ("minGcCount", decimal . DP.minGcCount)
   , ("allocatedBytes", decimal . DP.allocatedBytes)

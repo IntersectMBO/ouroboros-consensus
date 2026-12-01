@@ -590,26 +590,6 @@ instance CanHardFork xs => HasRawTxId (TxId (GenTx (HardForkBlock xs))) where
   getRawTxId = rawHashNS . getOneEraGenTxId . getHardForkGenTxId
 
 {-------------------------------------------------------------------------------
-  HasTxs
-
-  This is not required by consensus itself, but is required by RunNode.
--------------------------------------------------------------------------------}
-
-instance All HasTxs xs => HasTxs (HardForkBlock xs) where
-  extractTxs =
-    hcollapse
-      . hcimap (Proxy @HasTxs) aux
-      . getOneEraBlock
-      . getHardForkBlock
-   where
-    aux ::
-      HasTxs blk =>
-      Index xs blk ->
-      I blk ->
-      K [GenTx (HardForkBlock xs)] blk
-    aux index = K . map (injectNS' (Proxy @GenTx) index) . extractTxs . unI
-
-{-------------------------------------------------------------------------------
   Auxiliary
 -------------------------------------------------------------------------------}
 

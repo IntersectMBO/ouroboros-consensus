@@ -33,9 +33,6 @@ module Ouroboros.Consensus.Byron.Ledger.Mempool
     -- * Low-level API (primarily for testing)
   , fromMempoolPayload
   , toMempoolPayload
-
-    -- * Auxiliary functions
-  , countByronGenTxs
   ) where
 
 import qualified Cardano.Chain.Block as CC
@@ -70,7 +67,6 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as Strict
 import qualified Data.ByteString.Lazy as Lazy
 import Data.ByteString.Short (ShortByteString)
-import Data.Maybe (maybeToList)
 import qualified Data.Measure as Measure
 import Data.Word
 import GHC.Generics (Generic)
@@ -233,21 +229,6 @@ instance HasRawTxId (TxId (GenTx ByronBlock)) where
   type RawTxId (TxId (GenTx ByronBlock)) = ShortByteString
   getRawTxId = toRawTxIdHash
 
-instance HasTxs ByronBlock where
-  extractTxs blk = case byronBlockRaw blk of
-    -- EBBs don't contain transactions
-    CC.ABOBBoundary _ebb -> []
-    CC.ABOBBlock regularBlk ->
-      fromMempoolPayload
-        <$> maybeToList proposal <> votes <> dlgs <> txs
-     where
-      body = CC.blockBody regularBlk
-
-      txs = CC.MempoolTx <$> Utxo.aUnTxPayload (CC.bodyTxPayload body)
-      proposal = CC.MempoolUpdateProposal <$> Update.payloadProposal (CC.bodyUpdatePayload body)
-      votes = CC.MempoolUpdateVote <$> Update.payloadVotes (CC.bodyUpdatePayload body)
-      dlgs = CC.MempoolDlg <$> Delegation.getPayload (CC.bodyDlgPayload body)
-
 {-------------------------------------------------------------------------------
   Conversion to and from 'AMempoolPayload'
 -------------------------------------------------------------------------------}
@@ -399,11 +380,3 @@ encodeByronApplyTxError = toByronCBOR
 
 decodeByronApplyTxError :: Decoder s (ApplyTxErr ByronBlock)
 decodeByronApplyTxError = fromByronCBOR
-
-{-------------------------------------------------------------------------------
-  Auxiliary functions
--------------------------------------------------------------------------------}
-
--- | Count all (generalized) transactions in the block
-countByronGenTxs :: ByronBlock -> Word64
-countByronGenTxs = fromIntegral . length . extractTxs

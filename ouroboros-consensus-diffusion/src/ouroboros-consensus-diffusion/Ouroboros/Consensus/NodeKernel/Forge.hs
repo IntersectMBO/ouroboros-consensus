@@ -371,8 +371,7 @@ addBlockToChainDB trace chainDB mempool currentSlot txs certRb newBlock = do
     -- in the mempool. If this is not the case, this is a bug.
     -- Unfortunately, we can't
     -- assert this here because the ability to extract transactions from a
-    -- block, i.e., the @HasTxs@ class, is not implementable by all blocks,
-    -- e.g., @DualBlock@.
+    -- block is not implementable by all blocks, e.g., @DualBlock@.
     trace $ TraceAdoptedBlock currentSlot newBlock txs
 
 -- | Obtain the ticked ledger view for 'currentSlot', required in order to

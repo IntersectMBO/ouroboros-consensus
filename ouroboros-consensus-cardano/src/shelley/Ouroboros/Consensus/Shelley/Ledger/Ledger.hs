@@ -58,10 +58,12 @@ module Ouroboros.Consensus.Shelley.Ledger.Ledger
   , BigEndianTxIn (..)
   ) where
 
-import qualified Cardano.Ledger.BaseTypes as SL (TxIx (..), epochInfoPure)
+import qualified Cardano.Ledger.BaseTypes as SL (TxIx (..), epochInfoPure, strictMaybeToMaybe)
 import Cardano.Ledger.BaseTypes.NonZero (unNonZero)
 import Cardano.Ledger.Binary.Decoding
-  ( decShareCBOR
+  ( DecCBOR (decCBOR)
+  , decShareCBOR
+  , decodeFullAnnotator
   , decodeMap
   , decodeMemPack
   , internsFromMap
@@ -84,10 +86,16 @@ import Cardano.Ledger.Core
   , ppMaxTxSizeL
   )
 import qualified Cardano.Ledger.Core as Core
+import Cardano.Ledger.Dijkstra (applyEndorserBlockNoValidation)
+import Cardano.Ledger.Dijkstra.Block.Endorser (EbTransactions (..), EraEndorserBlock (..))
+import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
+import Cardano.Ledger.Hashes (extractHash)
 import qualified Cardano.Ledger.Shelley.API as SL
 import qualified Cardano.Ledger.Shelley.Governance as SL
 import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
+import Cardano.Protocol.Crypto (StandardCrypto)
+import qualified Cardano.Protocol.Leios.BlockHeader as LeiosLedger
 import Cardano.Slotting.EpochInfo
 import Codec.CBOR.Decoding (Decoder)
 import qualified Codec.CBOR.Decoding as CBOR
@@ -96,11 +104,16 @@ import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise (decode, encode)
 import Control.Arrow (left, second)
 import qualified Control.Exception as Exception
+import Control.Monad (forM)
 import Control.Monad.Except
 import qualified Control.State.Transition.Extended as STS
+import qualified Data.ByteString.Lazy as Lazy
 import Data.Coerce
 import Data.Functor.Identity
+import qualified Data.List.NonEmpty as NE
 import Data.MemPack
+import qualified Data.Sequence.Strict as StrictSeq
+import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text as Text
 import Data.Word
@@ -123,8 +136,14 @@ import Ouroboros.Consensus.Ledger.CommonProtocolParams
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras (..))
 import Ouroboros.Consensus.Ledger.Tables.Utils
+import Ouroboros.Consensus.Leios.Types
+  ( LeiosPoint (..)
+  , LeiosTx (..)
+  , Serialised (..)
+  , SerialisedEndorserBlock (..)
+  )
 import Ouroboros.Consensus.Protocol.Ledger.Util (isNewEpoch)
-import Ouroboros.Consensus.Shelley.Eras (ShelleyBasedEra (..))
+import Ouroboros.Consensus.Shelley.Eras (LeiosEraDict (..), ShelleyBasedEra (..))
 import Ouroboros.Consensus.Shelley.Ledger.Block
 import Ouroboros.Consensus.Shelley.Ledger.Config
 import Ouroboros.Consensus.Shelley.Ledger.Protocol ()
@@ -595,8 +614,8 @@ instance
   --    - 'updateChainDepState': executes the @PRTCL@ transition
   -- + 'applyBlockLedgerResult': executes the @BBODY@ transition
   --
-  applyBlockLedgerResultWithValidation doValidate evs =
-    liftEither ..: applyHelper appBlk
+  applyBlockLedgerResultWithValidation doValidate evs cfg blk st =
+    liftEither $ checkLeiosCertEbApplied blk st *> applyHelper appBlk cfg blk st
    where
     -- Apply the BBODY transition using the ticked state
     appBlk =
@@ -624,6 +643,77 @@ instance
       . Core.neededTxInsForBlock
       . shelleyBlockRaw
 
+{-------------------------------------------------------------------------------
+  Leios
+-------------------------------------------------------------------------------}
+
+instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto era) where
+  blockLeiosCert ShelleyBlock{shelleyBlockRaw = SL.Block _ blockBody} =
+    SL.strictMaybeToMaybe (bodyLeiosCert blockBody)
+
+  ledgerAnnouncedLeiosPoint st =
+    toPoint
+      <$> SL.strictMaybeToMaybe
+        (shelleyLedgerState st ^. SL.nesEsL . SL.esLStateL . SL.lsLastEbAnnouncementL)
+   where
+    toPoint SL.EbAnnouncement{SL.ebAnnouncement = ann, SL.ebAnnouncementSlotNo = slot} =
+      MkLeiosPoint slot (extractHash (Core.ebReferencesAnnouncementHash ann))
+
+  -- Only an era with a 'LeiosEraDict' has endorser blocks.
+  applyEndorserBlock cfg readTables serialised st =
+    case getLeiosEraDict (Proxy @era) of
+      Nothing -> pure $ Left NotSupportedApplyEndorserBlock
+      Just dict -> applyEraEndorserBlock dict cfg readTables serialised st
+
+-- | 'applyEndorserBlock' in an era with endorser blocks.
+applyEraEndorserBlock ::
+  forall m proto era.
+  (Monad m, ShelleyCompatible proto era) =>
+  LeiosEraDict era ->
+  LedgerConfig (ShelleyBlock proto era) ->
+  ReadLedgerTables m (ShelleyBlock proto era) ->
+  SerialisedEndorserBlock ->
+  LedgerState (ShelleyBlock proto era) EmptyMK ->
+  m (Either ApplyEndorserBlockError (LedgerState (ShelleyBlock proto era) DiffMK))
+applyEraEndorserBlock LeiosEraDict cfg readTables serialised st =
+  case goDecode serialised of
+    Left err -> pure . Left $ UndecodableEndorserBlock err
+    Right eb -> do
+      values <- readTables $ keys eb
+      pure . Right $ apply eb values
+ where
+  goDecode (MkSerialisedEndorserBlock (Serialised ebBytes) txsBytes) = do
+    references <- decodeFullAnnotator (Core.eraProtVerLow @era) "EndorserBlock" decCBOR ebBytes
+    txs <- forM txsBytes $ \(MkLeiosTx bytes) ->
+      decodeFullAnnotator (Core.eraProtVerLow @era) "Tx" decCBOR (Lazy.fromStrict bytes)
+    pure $
+      mkBasicEndorserBlock
+        & referencesEndorserBlockL .~ references
+        & transactionsEndorserBlockL .~ EbTransactions (StrictSeq.fromList txs)
+
+  -- Like 'Core.neededTxInsForBlock': only the inputs the endorser block does
+  -- not produce itself.
+  keys eb =
+    LedgerTables . KeysMK . coerceSet $
+      Set.filter (\(SL.TxIn txId _) -> txId `Set.notMember` ownTxIds) allTxIns
+   where
+    txs = unEbTransactions (eb ^. transactionsEndorserBlockL)
+    allTxIns = foldMap (^. Core.bodyTxL . Core.allInputsTxBodyF) txs
+    ownTxIds = foldMap (Set.singleton . Core.txIdTx) txs
+
+  apply eb values =
+    let before = st `withLedgerTables` values
+        stowed = stowLedgerTables before
+        after =
+          stowed
+            { shelleyLedgerState =
+                applyEndorserBlockNoValidation @(LeiosLedger.Header StandardCrypto)
+                  (shelleyLedgerGlobals cfg)
+                  (shelleyLedgerState stowed)
+                  eb
+            }
+     in trackingToDiffs $ calculateDifference before $ unstowLedgerTables after
+
 data ShelleyReapplyException
   = forall era.
     Show (SL.BlockTransitionError era) =>
@@ -633,6 +723,29 @@ instance Show ShelleyReapplyException where
   show (ShelleyReapplyException err) = "(ShelleyReapplyException " <> show err <> ")"
 
 instance Exception.Exception ShelleyReapplyException
+
+-- | Reject a block with a Leios certificate on a state that has not applied
+-- the endorser block it certifies. The ledger checks this as a BBODY
+-- predicate, which reapplication skips, so a caller that left out the
+-- endorser block would otherwise get a state without it.
+checkLeiosCertEbApplied ::
+  forall proto era mk.
+  ShelleyCompatible proto era =>
+  ShelleyBlock proto era ->
+  Ticked LedgerState (ShelleyBlock proto era) mk ->
+  Either (SL.BlockTransitionError era) ()
+checkLeiosCertEbApplied blk st =
+  case (getLeiosEraDict (Proxy @era), blockLeiosCert blk) of
+    (Just LeiosEraDict, Just _) ->
+      case SL.strictMaybeToMaybe
+        (tickedShelleyLedgerState st ^. SL.nesEsL . SL.esLStateL . SL.lsLastEbAnnouncementL) of
+        Nothing ->
+          Left $ SL.BlockTransitionError $ Core.injectFailure Dijkstra.LeiosCertWithoutEbAnnouncement NE.:| []
+        Just SL.EbAnnouncement{SL.ebIsApplied}
+          | ebIsApplied -> Right ()
+          | otherwise ->
+              Left $ SL.BlockTransitionError $ Core.injectFailure Dijkstra.LeiosCertEbNotApplied NE.:| []
+    _ -> Right ()
 
 applyHelper ::
   forall proto era.
