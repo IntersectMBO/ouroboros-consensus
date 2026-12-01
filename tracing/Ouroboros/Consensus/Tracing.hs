@@ -22,5 +22,6 @@ import Ouroboros.Consensus.Tracing.HasIssuer
 import Ouroboros.Consensus.Tracing.KESInfo
 import Ouroboros.Consensus.Tracing.LeiosDB ()
 import Ouroboros.Consensus.Tracing.LeiosFetch ()
+import Ouroboros.Consensus.Tracing.LeiosVoting ()
 import Ouroboros.Consensus.Tracing.Peras ()
 import Ouroboros.Consensus.Tracing.Render
