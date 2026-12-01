@@ -144,6 +144,9 @@ data TraceLeiosVoting
   = -- | The node applied the transactions of an endorser block, and may vote
     -- for it.
     TraceLeiosEbValidated !LeiosPoint ValidationSummary
+  | -- | The node applied the next transaction of the endorser block it
+    -- validates.
+    TraceLeiosEbTxApplied !LeiosPoint
   | -- | The node voted for the endorser block of an announcement.
     TraceLeiosVoted LeiosVote
   | TraceLeiosNotVoted !LeiosPoint NotVotedReason
@@ -378,8 +381,13 @@ runLeiosVoting env keys = do
       stillAnnounces <- atomically $ (Just announcing ==) <$> announcedBy point
       if not stillAnnounces
         then pure progress{progressOutcome = Just Retargeted}
-        else
-          evaluate progressSteps <&> \case
+        else do
+          next <- evaluate progressSteps
+          case next of
+            EbTxReapplied{} -> traceWith votingTracer (TraceLeiosEbTxApplied point)
+            EbTxValidated{} -> traceWith votingTracer (TraceLeiosEbTxApplied point)
+            _ -> pure ()
+          pure $ case next of
             EbTxReapplied rest ->
               progress
                 { progressSteps = rest
