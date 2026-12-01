@@ -11,6 +11,7 @@ import Cardano.Binary (FromCBOR (..), ToCBOR (..), decodeFull, serialize)
 import qualified Data.ByteString.Lazy as LazyByteString
 import Data.Word (Word64)
 import qualified Ouroboros.Consensus.Committee.Types as Committee
+import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert)
 import qualified Ouroboros.Consensus.Peras.Cert.V1 as V1
 import Ouroboros.Consensus.Peras.Params
   ( PerasBlockMaxSlots (..)
@@ -27,6 +28,7 @@ import Ouroboros.Consensus.Peras.Params
   )
 import Ouroboros.Consensus.Peras.Types (PerasRoundNo (..))
 import qualified Ouroboros.Consensus.Peras.Vote.V1 as V1
+import Ouroboros.Consensus.Storage.Serialisation (DecodeDisk (..), EncodeDisk (..))
 import Test.QuickCheck
   ( Gen
   , Property
@@ -47,6 +49,9 @@ import Test.Util.Peras
   , tabulatePerasCert
   , tabulatePerasVote
   )
+import Test.Util.Peras.Mock (genMockPerasCert, genMockPerasVotingCommittee)
+import Test.Util.Serialisation.Roundtrip (roundtrip)
+import Test.Util.TestBlock (CodecConfig (TestBlockCodecConfig), TestBlock)
 import Test.Util.TestEnv (adjustQuickCheckTests)
 
 tests :: TestTree
@@ -68,6 +73,13 @@ tests =
     , adjustQuickCheckTests (* 10) $
         testProperty "Roundtrip for PerasParams" $
           prop_roundtrip @(PerasParams ()) genPerasParams (const id)
+    , adjustQuickCheckTests (* 10) $
+        testProperty "Disk roundtrip for MockPerasCert" $
+          forAll (genMockPerasVotingCommittee >>= genMockPerasCert) $
+            roundtrip
+              (encodeDisk TestBlockCodecConfig)
+              (decodeDisk @TestBlock @(MockPerasCert TestBlock) TestBlockCodecConfig)
+              (const $ pure (Right () :: Either () ()))
     ]
 
 -- * Properties
