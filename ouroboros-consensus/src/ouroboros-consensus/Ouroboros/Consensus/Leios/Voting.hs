@@ -110,11 +110,14 @@ import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.Forker (ReadOnlyForker (..))
 import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbHandle, LeiosDbReader (..), withReader)
 import Ouroboros.Consensus.Util.IOLike
-  ( IOLike
+  ( DiffTime
+  , IOLike
+  , MonadMonotonicTime (..)
   , STM
   , atomically
   , bracket
   , check
+  , diffTime
   , evaluate
   , retry
   )
@@ -141,7 +144,9 @@ data VotingEnv m blk = MkVotingEnv
 
 -- | What the voter traces.
 data TraceLeiosVoting
-  = -- | The node applied the transactions of an endorser block, and may vote
+  = -- | The node started validating the endorser block it targets.
+    TraceLeiosEbValidating !LeiosPoint
+  | -- | The node applied the transactions of an endorser block, and may vote
     -- for it.
     TraceLeiosEbValidated !LeiosPoint ValidationSummary
   | -- | The node applied the next transaction of the endorser block it
@@ -158,6 +163,9 @@ data ValidationSummary = MkValidationSummary
   -- ^ How many transactions were validated before, so only reapplied.
   , summaryValidated :: !Int
   -- ^ How many transactions were validated in full.
+  , summaryDuration :: !DiffTime
+  -- ^ How long validating took, from reading the ledger tables to the last
+  -- transaction.
   }
   deriving (Eq, Show)
 
@@ -345,6 +353,8 @@ runLeiosVoting env keys = do
   -- one transaction at a time, until the tip moves on or the window closes.
   validateTarget :: Target m blk -> Election -> m ValidationOutcome
   validateTarget MkTarget{targetPoint = point, targetAnnouncing = announcing} MkElection{electionEnds} = do
+    traceWith votingTracer (TraceLeiosEbValidating point)
+    start <- getMonotonicTime
     started <- withReader votingLeiosDb $ \reader -> runExceptT $ do
       body <- lift (lookupEbBody reader point) >>= (?>= BodyUnavailable)
       txs <- lift (lookupEbClosure reader point) >>= (?>= TxsUnavailable)
@@ -368,14 +378,17 @@ runLeiosVoting env keys = do
             (nominalDelay (diffRelTime electionEnds now))
             (isJust . progressOutcome)
             advance
-            (MkProgress steps [] (MkValidationSummary 0 0) Nothing)
+            (MkProgress steps [] (MkValidationSummary 0 0 0) Nothing)
         -- One write however validating ended, so that validating the block
         -- again only reapplies these. The size counts only arrival bytes,
         -- which the voter ignores.
         unless (null progressValidated) $
           void $
             insertLandedTxs votingTxCache point progressValidated
-        pure $ fromMaybe (NotValid TooLate) progressOutcome
+        end <- getMonotonicTime
+        pure $ case fromMaybe (NotValid TooLate) progressOutcome of
+          Valid summary -> Valid summary{summaryDuration = end `diffTime` start}
+          outcome -> outcome
    where
     advance progress@MkProgress{progressSteps, progressValidated, progressSummary = summary} = do
       stillAnnounces <- atomically $ (Just announcing ==) <$> announcedBy point

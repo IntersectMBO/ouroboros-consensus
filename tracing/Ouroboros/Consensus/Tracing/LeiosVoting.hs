@@ -25,12 +25,15 @@ import Ouroboros.Consensus.Leios.Voting
 
 instance LogFormatting TraceLeiosVoting where
   forMachine _dtal = \case
+    TraceLeiosEbValidating point ->
+      mconcat ["kind" .= String "EbValidating", pointFields point]
     TraceLeiosEbValidated point summary ->
       mconcat
         [ "kind" .= String "EbValidated"
         , pointFields point
         , "reapplied" .= summaryReapplied summary
         , "validated" .= summaryValidated summary
+        , "duration" .= summaryDuration summary
         ]
     TraceLeiosEbTxApplied point ->
       mconcat ["kind" .= String "EbTxApplied", pointFields point]
@@ -44,6 +47,7 @@ instance LogFormatting TraceLeiosVoting where
       mconcat ["kind" .= String "NotVoted", pointFields point, "reason" .= showT reason]
 
   forHuman = \case
+    TraceLeiosEbValidating point -> "Validating endorser block " <> pretty point
     TraceLeiosEbValidated point summary ->
       "Validated endorser block "
         <> pretty point
@@ -51,7 +55,9 @@ instance LogFormatting TraceLeiosVoting where
         <> showT (summaryReapplied summary)
         <> " transactions, validated "
         <> showT (summaryValidated summary)
-        <> " in full"
+        <> " in full, in "
+        <> showT (realToFrac (summaryDuration summary) * 1000 :: Double)
+        <> " ms"
     TraceLeiosEbTxApplied point ->
       "Applied a transaction of endorser block " <> pretty point
     TraceLeiosVoted vote ->
@@ -63,11 +69,13 @@ instance LogFormatting TraceLeiosVoting where
 
 instance MetaTrace TraceLeiosVoting where
   namespaceFor = \case
+    TraceLeiosEbValidating{} -> Namespace [] ["EbValidating"]
     TraceLeiosEbValidated{} -> Namespace [] ["EbValidated"]
     TraceLeiosEbTxApplied{} -> Namespace [] ["EbTxApplied"]
     TraceLeiosVoted{} -> Namespace [] ["Voted"]
     TraceLeiosNotVoted{} -> Namespace [] ["NotVoted"]
 
+  severityFor (Namespace _ ["EbValidating"]) _ = Just Info
   severityFor (Namespace _ ["EbValidated"]) _ = Just Info
   -- One per transaction of each endorser block the node validates.
   severityFor (Namespace _ ["EbTxApplied"]) _ = Just Debug
@@ -75,9 +83,11 @@ instance MetaTrace TraceLeiosVoting where
   severityFor (Namespace _ ["NotVoted"]) _ = Just Info
   severityFor _ _ = Nothing
 
+  documentFor (Namespace _ ["EbValidating"]) =
+    Just "The node started validating the endorser block it targets."
   documentFor (Namespace _ ["EbValidated"]) =
     Just
-      "The node applied all transactions of an endorser block its tip announces, and may vote for it: how many it reapplied, as validated before, and how many it validated in full."
+      "The node applied all transactions of an endorser block its tip announces, and may vote for it: how many it reapplied, as validated before, how many it validated in full, and how long that took in seconds."
   documentFor (Namespace _ ["EbTxApplied"]) =
     Just
       "The node applied the next transaction of the endorser block it validates."
@@ -88,7 +98,8 @@ instance MetaTrace TraceLeiosVoting where
   documentFor _ = Nothing
 
   allNamespaces =
-    [ Namespace [] ["EbValidated"]
+    [ Namespace [] ["EbValidating"]
+    , Namespace [] ["EbValidated"]
     , Namespace [] ["EbTxApplied"]
     , Namespace [] ["Voted"]
     , Namespace [] ["NotVoted"]
