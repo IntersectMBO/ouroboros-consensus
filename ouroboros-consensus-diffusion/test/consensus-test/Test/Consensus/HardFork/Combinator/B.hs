@@ -35,7 +35,7 @@ module Test.Consensus.HardFork.Combinator.B
   ) where
 
 import Cardano.Binary (DecoderError, FromCBOR (..), ToCBOR (..))
-import Cardano.Ledger.BaseTypes (Nonce (NeutralNonce), unNonZero)
+import Cardano.Ledger.BaseTypes (unNonZero)
 import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise
@@ -85,8 +85,6 @@ import Ouroboros.Consensus.Node.Serialisation
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert)
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , dummyPoolDistr
-  , mkBoundedPerasEpochContextWith
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
@@ -98,7 +96,7 @@ import Ouroboros.Consensus.Peras.Protocol
   , defaultGetPerasLedgerView
   )
 import Ouroboros.Consensus.Peras.Vote.Mock (MockPerasVote)
-import Ouroboros.Consensus.Peras.Voting.Mock (mkMockPerasVotingCommitteeInput)
+import Ouroboros.Consensus.Peras.Voting.Mock (mkMockBoundedPerasEpochContext)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ImmutableDB (simpleChunkInfo)
 import Ouroboros.Consensus.Storage.Serialisation
@@ -315,11 +313,10 @@ instance StateSupportsPerasEpochContext BlockB where
   type MaybeEraIndexedEpochToPerasRoundInfo BlockB = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  getPerasPoolDistrFromLedger _ = dummyPoolDistr
-  getPerasPoolDistrFromTickedLedger _ = dummyPoolDistr
-  getPerasNonceFromHeaderState _ = NeutralNonce
-  getPerasNonceFromTickedHeaderState _ = NeutralNonce
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput
+  mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
 

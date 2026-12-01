@@ -92,7 +92,7 @@ module Test.Util.TestBlock
 
 import Cardano.Binary (DecoderError, FromCBOR (..), ToCBOR (..))
 import Cardano.Crypto.DSIGN
-import Cardano.Ledger.BaseTypes (Nonce (NeutralNonce), knownNonZeroBounded, unNonZero)
+import Cardano.Ledger.BaseTypes (knownNonZeroBounded, unNonZero)
 import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise (Serialise (..), serialise)
@@ -154,8 +154,6 @@ import Ouroboros.Consensus.NodeId
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , dummyPoolDistr
-  , mkBoundedPerasEpochContextWith
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
@@ -164,7 +162,7 @@ import Ouroboros.Consensus.Peras.Crypto.Mock
 import Ouroboros.Consensus.Peras.Error.Mock (MockPerasError)
 import Ouroboros.Consensus.Peras.SelectView (weightedSelectView)
 import Ouroboros.Consensus.Peras.Vote.Mock (MockPerasVote (..))
-import Ouroboros.Consensus.Peras.Voting.Mock (mkMockPerasVotingCommitteeInput)
+import Ouroboros.Consensus.Peras.Voting.Mock (mkMockBoundedPerasEpochContext)
 import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Protocol.BFT
@@ -751,11 +749,10 @@ instance Typeable ptype => StateSupportsPerasEpochContext (TestBlockWith ptype) 
   type MaybeEraIndexedEpochToPerasRoundInfo (TestBlockWith ptype) = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  getPerasPoolDistrFromLedger _ = dummyPoolDistr
-  getPerasPoolDistrFromTickedLedger _ = dummyPoolDistr
-  getPerasNonceFromHeaderState _ = NeutralNonce
-  getPerasNonceFromTickedHeaderState _ = NeutralNonce
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput
+  mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
 

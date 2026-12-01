@@ -185,7 +185,12 @@ data PerasParams blk = PerasParams
   , perasCooldownRounds :: !PerasCooldownRounds
   , perasBlockMinSlots :: !PerasBlockMinSlots
   , perasCertMaxRounds :: !PerasCertMaxRounds
-  , perasCertArrivalThreshold :: !PerasCertArrivalThreshold
+  , -- This is a pseudo-parameter related to
+    -- https://github.com/tweag/cardano-peras/issues/88 and
+    -- https://github.com/tweag/cardano-peras/issues/99.
+    -- It isn't meant to be changed/governed, and its value should be Δ
+    -- (the network propagation delay).
+    perasCertArrivalThreshold :: !PerasCertArrivalThreshold
   , perasWeight :: !PerasWeight
   , perasQuorumWeightThreshold :: !PerasQuorumWeightThreshold
   , perasQuorumWeightThresholdSafetyMargin :: !PerasQuorumWeightThresholdSafetyMargin
@@ -311,6 +316,8 @@ mkPerasParams securityParam activeSlotCoeff plv =
   certMaxRounds :: Word64
   certMaxRounds = ceiling ((tHeal + tCQ) / roundLength)
 
+  -- TODO: change this value to the proper one representing Δ (the network
+  -- propagation delay), c.f. https://github.com/tweag/cardano-peras/issues/358
   certArrivalThreshold :: Word64
   certArrivalThreshold = ceiling (roundLength / 3)
 

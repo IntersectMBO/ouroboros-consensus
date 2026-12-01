@@ -11,7 +11,6 @@
 -- instances, but defining them there would be too confusing.
 module Ouroboros.Consensus.Mock.Node.Peras () where
 
-import Cardano.Ledger.BaseTypes (Nonce (NeutralNonce))
 import Data.Typeable (Typeable)
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
@@ -29,7 +28,6 @@ import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraInd
 import Ouroboros.Consensus.Mock.Ledger.Block (SimpleBlock, SimpleCrypto)
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , dummyPoolDistr
   )
 
 instance
@@ -41,11 +39,8 @@ instance
   type MaybeEraIndexedEpochToPerasRoundInfo (SimpleBlock c ext) = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  getPerasPoolDistrFromLedger _ = dummyPoolDistr
-  getPerasPoolDistrFromTickedLedger _ = dummyPoolDistr
-  getPerasNonceFromHeaderState _ = NeutralNonce
-  getPerasNonceFromTickedHeaderState _ = NeutralNonce
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: SimpleBlock does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "SimpleBlock does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "SimpleBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "SimpleBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "SimpleBlock does not support Peras"
 

@@ -15,7 +15,6 @@
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
-{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module Ouroboros.Consensus.Peras.Context
@@ -37,8 +36,6 @@ module Ouroboros.Consensus.Peras.Context
 
     -- * Extracting and resolving Peras epoch contexts from the node state
   , StateSupportsPerasEpochContext (..)
-  , dummyPoolDistr
-  , mkBoundedPerasEpochContextWith
   , initPerasEpochContextResolverFromUntickedState
   , tickPerasEpochContextResolver
 
@@ -63,21 +60,13 @@ import Cardano.Binary
   , decodeListLenOf
   , encodeListLen
   )
-import qualified Cardano.Crypto.Hash as Hash
-import Cardano.Ledger.BaseTypes (Nonce)
-import Cardano.Ledger.Coin (Coin (..), compactCoinOrError, knownNonZeroCoin)
-import Cardano.Ledger.Keys (KeyHash (..), toVRFVerKeyHash)
-import Cardano.Ledger.State (IndividualPoolStake (..), PoolDistr (..))
 import Cardano.Prelude (maybeToEither)
 import Control.Exception (Exception)
 import Control.Monad.Class.MonadSTM (STM)
 import Data.Bifunctor (Bifunctor (..))
-import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Char8 as ByteString
 import Data.Data (Proxy (..))
 import Data.Kind (Type)
-import qualified Data.Map as Map
-import Data.Maybe.Strict (StrictMaybe (..))
 import Data.SOP (HCollapse (..), K (..))
 import Data.SOP.Constraint (All, Top)
 import Data.SOP.Index (himap, injectNS)
@@ -100,14 +89,11 @@ import Ouroboros.Consensus.Block.SupportsPeras
   , PerasRoundNo
   , PerasVote
   , PerasVotingCommittee
-  , PerasVotingCommitteeInput
   , ValidatedPerasCert
   , ValidatedPerasVote
   )
-import Ouroboros.Consensus.Committee.Class (CryptoSupportsVotingCommittee)
-import qualified Ouroboros.Consensus.Committee.Class as Committee
 import Ouroboros.Consensus.Committee.Crypto (PrivateKey)
-import Ouroboros.Consensus.Committee.Types (PoolId, TargetCommitteeSize)
+import Ouroboros.Consensus.Committee.Types (PoolId)
 import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import Ouroboros.Consensus.HardFork.History.Qry
   ( EpochToPerasRoundInfo (..)
@@ -130,7 +116,6 @@ import Ouroboros.Consensus.Peras.Params
   ( PerasEnabled
   , PerasParams
   , perasEnabledToMaybe
-  , perasTargetCommitteeSize
   , pattern NoPerasEnabled
   , pattern PerasEnabled
   )
@@ -550,8 +535,23 @@ forgePerasVoteIfEligibleWithHandle handle poolId privateKey roundNo point =
 
 -- * Extracting and resolving Peras epoch contexts from the node state
 
--- | Type-class for blocks that support constructing a Peras epoch contexts from
--- their corresponding ledger and chain-dep states.
+-- | Type-class for blocks that support constructing a Peras epoch context from
+-- their corresponding ledger and header/chain-dep states.
+--
+-- NOTES:
+--
+-- * we use the header state as an input to have access to a random nonce so
+--   that it's possible to use of a non-deterministic committee selection
+--   algorithm.
+-- * this class offers to build a 'BoundedPerasEpochContext' (and the
+--   'PerasParams' it requires) from either ticked or unticked ledger and header
+--   states, via 'mkBoundedPerasEpochContextFromTickedState' and
+--   'mkBoundedPerasEpochContextFromUntickedState' respectively. The reason is
+--   that the 'ExtLedgerState' now contains a 'PerasState', which itself
+--   contains a 'PerasEpochContextResolver' which contains
+--  'BoundedPerasEpochContext'(s). Hence, to build the very first
+--   'ExtLedgerState', we need to build a 'BoundedPerasEpochContext' out of
+--   unticked components.
 class
   ( HasHardForkHistory blk
   , IsPerasError (PerasError blk) blk
@@ -596,26 +596,6 @@ class
     EraIndexed (HardForkIndices blk) EpochToPerasRoundInfo ->
     MaybeEraIndexedEpochToPerasRoundInfo blk
 
-  -- | Extract the stake distribution from an unticked ledger state.
-  getPerasPoolDistrFromLedger ::
-    LedgerState blk EmptyMK ->
-    PoolDistr
-
-  -- | Extract the stake distribution from a ticked ledger state.
-  getPerasPoolDistrFromTickedLedger ::
-    Ticked LedgerState blk EmptyMK ->
-    PoolDistr
-
-  -- | Extract the epoch nonce from an unticked header state.
-  getPerasNonceFromHeaderState ::
-    HeaderState blk ->
-    Nonce
-
-  -- | Extract the epoch nonce from a ticked header state.
-  getPerasNonceFromTickedHeaderState ::
-    Ticked (HeaderState blk) ->
-    Nonce
-
   -- | Derive parameters from an unticked concrete ledger state.
   mkPerasParamsFromLedger ::
     LedgerConfig blk ->
@@ -628,123 +608,30 @@ class
     Ticked LedgerState blk EmptyMK ->
     Either String (PerasParams blk)
 
-  -- | Create a bounded epoch context from a given epoch-to-round info.
-  mkBoundedPerasEpochContext ::
+  -- | Create a bounded epoch context from a given epoch-to-round info, using
+  -- the ticked ledger and header states.
+  mkBoundedPerasEpochContextFromTickedState ::
     MaybeEraIndexedEpochToPerasRoundInfo blk ->
     PerasParams blk ->
-    PoolDistr ->
-    Nonce ->
-    Either
-      (PerasError blk)
-      (BoundedPerasEpochContext blk)
+    Ticked LedgerState blk EmptyMK ->
+    Ticked (HeaderState blk) ->
+    Either String (BoundedPerasEpochContext blk)
 
--- | A single-pool distribution for blocks that do not support Peras.
---
--- NOTE: this contains a single pool with a stake of 1 to avoid division by zero
--- should this value ever be used in a test context.
-dummyPoolDistr :: PoolDistr
-dummyPoolDistr =
-  PoolDistr
-    { unPoolDistr = Map.singleton dummyPoolId dummyPoolStake
-    , pdTotalActiveStake = knownNonZeroCoin @1
-    }
- where
-  dummyPoolId =
-    KeyHash
-      . Hash.castHash
-      . Hash.hashWith id
-      . BS8.pack
-      $ "peras-mock-pool"
-  dummyPoolVrf =
-    toVRFVerKeyHash
-      . Hash.castHash
-      . Hash.hashWith id
-      . BS8.pack
-      $ "peras-mock-pool-vrf"
-  dummyPoolStake =
-    IndividualPoolStake
-      { individualPoolStake = 1
-      , individualTotalPoolStake = compactCoinOrError (Coin 1)
-      , individualPoolStakeVrf = dummyPoolVrf
-      , individualPoolStakeBls = SNothing
-      }
+  -- | Create a bounded epoch context from a given epoch-to-round info, using
+  -- the unticked ledger and header states.
+  mkBoundedPerasEpochContextFromUntickedState ::
+    MaybeEraIndexedEpochToPerasRoundInfo blk ->
+    PerasParams blk ->
+    LedgerState blk EmptyMK ->
+    HeaderState blk ->
+    Either String (BoundedPerasEpochContext blk)
 
--- | Helper to build a 'BoundedPerasEpochContext' using a function that produces
--- a 'PerasVotingCommitteeInput' from the specific values it needs.
+-- | Initialize a 'PerasEpochContextResolver' from an unticked ledger and header
+-- state.
+-- The header state is used to obtain the current slot/epoch.
 --
--- NOTE: this is useful to define instances for 'StateSupportsPerasEpochContext'
--- where 'mkBoundedPerasEpochContext' is instantiated to either:
---   * @mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput@ for test
---     types with limited Peras support, and
---   * @mkBoundedPerasEpochContextWith V1.mkPerasVotingCommitteeInput@ for
---     production types.
-mkBoundedPerasEpochContextWith ::
-  ( CryptoSupportsVotingCommittee (PerasCrypto blk) (PerasVotingCommitteeScheme blk)
-  , MaybeEraIndexedEpochToPerasRoundInfo blk ~ EpochToPerasRoundInfo
-  , IsPerasError (PerasError blk) blk
-  ) =>
-  ( PoolDistr ->
-    Nonce ->
-    TargetCommitteeSize ->
-    Either
-      (PerasError blk)
-      (PerasVotingCommitteeInput blk)
-  ) ->
-  MaybeEraIndexedEpochToPerasRoundInfo blk ->
-  PerasParams blk ->
-  PoolDistr ->
-  Nonce ->
-  Either
-    (PerasError blk)
-    (BoundedPerasEpochContext blk)
-mkBoundedPerasEpochContextWith
-  mkPerasVotingCommitteeInput
-  epochToRoundInfo
-  params
-  poolDistr
-  epochNonce = do
-    committeeInput <-
-      mkPerasVotingCommitteeInput
-        poolDistr
-        epochNonce
-        (perasTargetCommitteeSize params)
-    committee <-
-      bimap injectVotingCommitteeError id $
-        Committee.mkVotingCommittee committeeInput
-    pure
-      BoundedPerasEpochContext
-        { startPerasRoundNo =
-            etpriEpochStartPerasRound epochToRoundInfo
-        , endPerasRoundNo =
-            etpriEpochEndPerasRound epochToRoundInfo
-        , epochContext =
-            PerasEpochContext
-              { pecParams =
-                  params
-              , pecCommittee =
-                  committee
-              }
-        }
-
--- | Initialize a 'PerasEpochContextResolver' from a ledger and header state.
---
--- NOTES:
---   1. We may later decide that a 'PerasEpochContextResolver' is always
---      initiated with empty/error value, and rely on the first ticking to
---      properly initialize it. In the current architecture, however, that would
---      work only if the first ticking happens when the previous slot is either
---      'Origin', or a slot from a previous epoch compared to the target slot.
---   2. Given that we have no assumption that (1) would work, we made a
---      polymorphic system where a 'BoundedEpochContext' can be created from
---      either a ticked or unticked ledger+header state
---      (see 'StateSupportsPerasEpochContext'
---      helper classes). This way, a 'PerasEpochContextResolver' can be
---      initialized from unticked 'LedgerState' and 'HeaderState', but then
---      ticked by using the 'Ticked LedgerState' and 'Ticked HeaderState'.
---   3. If in the future we move on to a system where the resolver is always
---      initialized with empty/error value, we can remove the polymorphic system
---      and only create a 'BoundedPerasEpochContext' from 'Ticked LedgerState'
---      and 'Ticked HeaderState'.
+-- See the documentation of 'StateSupportsPerasEpochContext' for why this
+-- requires constructing epoch contexts from unticked states.
 initPerasEpochContextResolverFromUntickedState ::
   forall blk.
   ( All Top (HardForkIndices blk)
@@ -760,18 +647,37 @@ initPerasEpochContextResolverFromUntickedState
   headerState =
     case chainTipSlot of
       Origin ->
+        -- No block has been applied yet, so there is no epoch to build a
+        -- context for.
         newPerasEpochContextResolver NoPerasEnabled
       NotOrigin slotNo ->
-        case resolveEpochToRoundInfo slotNo of
-          Left err ->
-            PerasEpochContextResolverError (show err)
-          Right eraIndexedEpochToPerasRoundInfo ->
-            createBoundedEpochContextResolverFromUntickedState
-              newPerasEpochContextResolver
-              eraIndexedEpochToPerasRoundInfo
-              ledgerConfig
-              ledgerState
-              headerState
+        -- If any error (i.e. 'Left') arises in the following block, embed it
+        -- into a 'PerasEpochContextResolverError' constructor.
+        either PerasEpochContextResolverError id $ do
+          -- Resolve the epoch of the chain tip into its Peras round range
+          eraIndexedEpochToPerasRoundInfo <-
+            first show $ resolveEpochToRoundInfo slotNo
+          -- Check whether Peras is enabled in the era of that epoch
+          case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
+            NoPerasEnabled ->
+              Right $ newPerasEpochContextResolver NoPerasEnabled
+            PerasEnabled eiEpochToPerasRoundInfo -> do
+              -- Derive the Peras parameters from the unticked ledger state
+              params <-
+                mkPerasParamsFromLedger ledgerConfig ledgerState
+              -- Build the bounded epoch context of the chain tip epoch from
+              -- the unticked ledger and header states
+              boundedContext <-
+                mkBoundedPerasEpochContextFromUntickedState
+                  ( toMaybeEraIndexedEpochToPerasRoundInfo
+                      (Proxy @blk)
+                      eiEpochToPerasRoundInfo
+                  )
+                  params
+                  ledgerState
+                  headerState
+              -- Wrap it into a fresh resolver
+              Right $ newPerasEpochContextResolver (PerasEnabled boundedContext)
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
@@ -816,24 +722,22 @@ tickPerasEpochContextResolver
              targetSlot
          ) of
       Left err ->
-        error (show err)
+        -- This shouldn't happen under normal circumstances
+        PerasEpochContextResolverError (show err)
       Right SameEpoch ->
         -- No epoch boundary was crossed: keep the current resolver as is.
         perasEpochContextResolver
       Right (NextEpoch eraIndexedEpochToPerasRoundInfo) ->
-        -- Exactly one epoch boundary was crossed: advance the two-epoch window
-        -- incrementally (the current context becomes the previous one).
-        createBoundedEpochContextResolverFromTickedState
+        -- Exactly one epoch boundary was crossed: advance the resolver
+        -- incrementally by one step (sliding window; the current context becomes the previous one).
+        buildAndEmbedBoundedPerasEpochContextWith
           (advancePerasEpochContextResolver perasEpochContextResolver)
           eraIndexedEpochToPerasRoundInfo
-          ledgerConfig
-          tickedLedger
-          tickedHeader
       Right (ManyEpochsCrossed eraIndexedEpochToPerasRoundInfo) ->
         -- More than one epoch boundary was crossed at once, which is only
         -- possible when the chain skips one or more entire epochs (e.g. a
         -- sparse/empty chain, or a node ticking its ledger far ahead of its
-        -- tip). The two-epoch window cannot be advanced incrementally
+        -- tip). The sliding window cannot be advanced incrementally
         -- across the gap, so we re-initialise it at the target epoch.
         --
         -- NOTE: this should be an impossible case in production, as we
@@ -841,126 +745,48 @@ tickPerasEpochContextResolver
         -- handle this case in a way that doesn't break the more lenient
         -- test suites, where we might tick the ledger far ahead of its tip.
         -- See: https://github.com/tweag/cardano-peras/issues/260
-        createBoundedEpochContextResolverFromTickedState
+        buildAndEmbedBoundedPerasEpochContextWith
           newPerasEpochContextResolver
           eraIndexedEpochToPerasRoundInfo
-          ledgerConfig
-          tickedLedger
-          tickedHeader
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
     timeResolutionContext =
       TimeResolutionContext ledgerConfig ledgerState
 
--- | Build a 'PerasEpochContextResolver' from unticked ledger and header states.
---
--- NOTE: the embedding function allows us to share the same logic depending on
--- whether we are creating a fresh epoch context resolver or advancing an
--- existing one.
-createBoundedEpochContextResolverFromUntickedState ::
-  forall blk.
-  ( All Top (HardForkIndices blk)
-  , StateSupportsPerasEpochContext blk
-  ) =>
-  -- | How to embed the (optional) fresh bounded epoch context into a resolver.
-  (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
-  EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
-  LedgerConfig blk ->
-  LedgerState blk EmptyMK ->
-  HeaderState blk ->
-  PerasEpochContextResolver blk
-createBoundedEpochContextResolverFromUntickedState
-  embedF
-  eraIndexedEpochToRoundInfo
-  ledgerConfig
-  untickedLedgerState
-  untickedHeaderState =
-    case collapseEraIndexed eraIndexedEpochToRoundInfo of
-      PerasEnabled eiEpochToPerasRoundInfo ->
-        case mkPerasParamsFromLedger ledgerConfig untickedLedgerState of
-          Left err ->
-            PerasEpochContextResolverError err
-          Right params ->
-            createBoundedEpochCOntextResolver
-              embedF
-              eiEpochToPerasRoundInfo
-              params
-              (getPerasPoolDistrFromLedger untickedLedgerState)
-              (getPerasNonceFromHeaderState untickedHeaderState)
-      NoPerasEnabled ->
-        embedF NoPerasEnabled
-
--- | Build a 'PerasEpochContextResolver' from ticked ledger and header states.
---
--- NOTE: the embedding function allows us to share the same logic depending on
--- whether we are creating a fresh epoch context resolver or advancing an
--- existing one.
-createBoundedEpochContextResolverFromTickedState ::
-  forall blk.
-  ( All Top (HardForkIndices blk)
-  , StateSupportsPerasEpochContext blk
-  ) =>
-  -- | How to embed the (optional) fresh bounded epoch context into a resolver.
-  (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
-  EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
-  LedgerConfig blk ->
-  Ticked LedgerState blk EmptyMK ->
-  Ticked (HeaderState blk) ->
-  PerasEpochContextResolver blk
-createBoundedEpochContextResolverFromTickedState
-  embedF
-  eraIndexedEpochToRoundInfo
-  ledgerConfig
-  tickedLedgerState
-  tickedHeaderState =
-    case collapseEraIndexed eraIndexedEpochToRoundInfo of
-      PerasEnabled eiEpochToPerasRoundInfo ->
-        case mkPerasParamsFromTickedLedger ledgerConfig tickedLedgerState of
-          Left err ->
-            PerasEpochContextResolverError err
-          Right params ->
-            createBoundedEpochCOntextResolver
-              embedF
-              eiEpochToPerasRoundInfo
-              params
-              (getPerasPoolDistrFromTickedLedger tickedLedgerState)
-              (getPerasNonceFromTickedHeaderState tickedHeaderState)
-      NoPerasEnabled ->
-        embedF NoPerasEnabled
-
--- | Create a 'PerasEpochContextResolver' from a given 'EraIndexed' epoch-to-round
-createBoundedEpochCOntextResolver ::
-  forall blk.
-  ( All Top (HardForkIndices blk)
-  , StateSupportsPerasEpochContext blk
-  ) =>
-  -- | How to embed the (optional) fresh bounded epoch context into a resolver.
-  (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
-  EraIndexed (HardForkIndices blk) EpochToPerasRoundInfo ->
-  PerasParams blk ->
-  PoolDistr ->
-  Nonce ->
-  PerasEpochContextResolver blk
-createBoundedEpochCOntextResolver
-  embedF
-  eraIndexedEpochToPerasRoundInfo
-  params
-  poolDistr
-  epochNonce =
-    either
-      (PerasEpochContextResolverError . show)
-      (embedF . PerasEnabled)
-      $ mkBoundedPerasEpochContext
-        mbEraIndexedEpochToPerasRoundInfo
-        params
-        poolDistr
-        epochNonce
-   where
-    mbEraIndexedEpochToPerasRoundInfo =
-      toMaybeEraIndexedEpochToPerasRoundInfo
-        (Proxy @blk)
-        eraIndexedEpochToPerasRoundInfo
+    -- Build the Peras params out of the ticked ledger state and use them to
+    -- then construct a bounded Peras epoch context for the target epoch.
+    -- The resulting bounded Peras epoch context is then transformed into a
+    -- Peras epoch context resolver using the supplied embedding function.
+    --
+    -- NOTE: the embedding function allows us to share the same logic depending
+    -- on whether we are creating a fresh epoch context resolver or advancing an
+    -- existing one.
+    buildAndEmbedBoundedPerasEpochContextWith ::
+      (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
+      EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
+      PerasEpochContextResolver blk
+    buildAndEmbedBoundedPerasEpochContextWith embedF eraIndexedEpochToPerasRoundInfo =
+      case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
+        PerasEnabled eiEpochToPerasRoundInfo ->
+          case mkPerasParamsFromTickedLedger ledgerConfig tickedLedger of
+            Left err ->
+              PerasEpochContextResolverError err
+            Right params ->
+              case mkBoundedPerasEpochContextFromTickedState
+                ( toMaybeEraIndexedEpochToPerasRoundInfo
+                    (Proxy @blk)
+                    eiEpochToPerasRoundInfo
+                )
+                params
+                tickedLedger
+                tickedHeader of
+                Left err ->
+                  PerasEpochContextResolverError err
+                Right boundedContext ->
+                  embedF (PerasEnabled boundedContext)
+        NoPerasEnabled ->
+          embedF NoPerasEnabled
 
 -- | Swap the positions of the 'EraIndexed' and 'PerasEnabled' wrappers, so we
 -- can directly pattern-match on the 'PerasEnabled' information.

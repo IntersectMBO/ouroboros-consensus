@@ -63,7 +63,6 @@ module Ouroboros.Consensus.Ledger.Dual
   ) where
 
 import Cardano.Binary (FromCBOR, ToCBOR, enforceSize)
-import Cardano.Ledger.BaseTypes (Nonce (NeutralNonce))
 import Codec.CBOR.Decoding (Decoder)
 import Codec.CBOR.Encoding (Encoding, encodeListLen)
 import Codec.Serialise
@@ -96,7 +95,6 @@ import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , dummyPoolDistr
   )
 import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Util (ShowProxy (..))
@@ -1246,11 +1244,8 @@ instance
   type MaybeEraIndexedEpochToPerasRoundInfo (DualBlock m a) = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  getPerasPoolDistrFromLedger _ = dummyPoolDistr
-  getPerasPoolDistrFromTickedLedger _ = dummyPoolDistr
-  getPerasNonceFromHeaderState _ = NeutralNonce
-  getPerasNonceFromTickedHeaderState _ = NeutralNonce
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: DualBlock does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "DualBlock does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "DualBlock does not support Peras"
 
