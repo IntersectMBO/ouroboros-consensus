@@ -104,6 +104,7 @@ import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
   , LeiosMempoolTxs (..)
+  , LeiosPoint
   , TxHash
   , toRankingBlockHash
   )
