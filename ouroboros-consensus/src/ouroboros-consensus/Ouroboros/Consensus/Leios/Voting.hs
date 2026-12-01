@@ -16,12 +16,13 @@
 -- An endorser block is validated as soon as it is complete and the tip announces it,
 -- rather than once the window opens, which leaves the window to the vote.
 -- Validating stops once the tip announces another block or the window closes.
--- What it validated stays in the LeiosTxCache, so that validating it again
--- only reapplies it.
+-- What it validated goes into the LeiosTxCache when it stops, so that
+-- validating it again only reapplies it.
 module Ouroboros.Consensus.Leios.Voting
   ( VotingEnv (..)
   , TraceLeiosVoting (..)
   , NotVotedReason (..)
+  , ValidationSummary (..)
   , runLeiosVoting
   ) where
 
@@ -34,15 +35,13 @@ import Control.Monad (mfilter, unless, void, when)
 import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.Monad.Except (ExceptT (..), runExcept, runExceptT, throwError)
 import Control.Monad.Trans.Class (lift)
-import Control.ResourceRegistry (ResourceKey, ResourceRegistry, allocate, release, withRegistry)
 import Control.Tracer (Tracer, traceWith)
-import Data.Bifunctor (first)
 import Data.Foldable (asum, for_)
 import Data.Functor ((<&>))
 import Data.List (partition)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Maybe.Strict (StrictMaybe (SJust))
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime)
@@ -53,10 +52,10 @@ import Ouroboros.Consensus.Block
   , BlockSupportsLeios (..)
   , BlockSupportsProtocol (..)
   , ConvertRawHash
+  , EbValidation (..)
   , RealPoint
   , SlotNo
   , ValidateEndorserBlockError (..)
-  , ValidationSummary (..)
   , blockSlot
   , headerRealPoint
   , realPointHash
@@ -112,15 +111,15 @@ import Ouroboros.Consensus.Storage.LedgerDB.Forker (ReadOnlyForker (..))
 import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbHandle, LeiosDbReader (..), withReader)
 import Ouroboros.Consensus.Util.IOLike
   ( IOLike
-  , MonadAsync (Async, async, cancel, waitSTM)
-  , MonadDelay (threadDelay)
   , STM
   , atomically
   , bracket
   , check
+  , evaluate
   , retry
   )
 import Ouroboros.Consensus.Util.Time (nominalDelay)
+import Ouroboros.Consensus.Util.TimeBoundedLoop (iterateUntilOrTimeout)
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import qualified Ouroboros.Network.Protocol.LocalStateQuery.Type as LSQ
 
@@ -144,11 +143,20 @@ data VotingEnv m blk = MkVotingEnv
 data TraceLeiosVoting
   = -- | The node applied the transactions of an endorser block, and may vote
     -- for it.
-    TraceLeiosEbValidated !LeiosPoint !ValidationSummary
+    TraceLeiosEbValidated !LeiosPoint ValidationSummary
   | -- | The node voted for the endorser block of an announcement.
-    TraceLeiosVoted !LeiosVote
-  | TraceLeiosNotVoted !LeiosPoint !NotVotedReason
+    TraceLeiosVoted LeiosVote
+  | TraceLeiosNotVoted !LeiosPoint NotVotedReason
   deriving Show
+
+-- | What validating a valid endorser block took.
+data ValidationSummary = MkValidationSummary
+  { summaryReapplied :: !Int
+  -- ^ How many transactions were validated before, so only reapplied.
+  , summaryValidated :: !Int
+  -- ^ How many transactions were validated in full.
+  }
+  deriving (Eq, Show)
 
 -- | Why the node did not vote for an endorser block.
 data NotVotedReason
@@ -185,12 +193,15 @@ data NotVotedReason
 -- | Vote with these keys for each endorser block whose transactions the node
 -- acquires from now on.
 --
--- One loop keeps a vote round open for each acquired endorser block until its window
--- closes, and targets at most one of them: the one the tip announces. The
--- target is validated, and voted for once the window opens, in a thread of
--- its own, which the loop cancels when the target changes. The target's slot
--- never decreases, and the node votes at most once in an election, so it
--- never votes for competing blocks.
+-- One thread keeps a vote round open for each acquired endorser block until
+-- its window closes, and targets at most one of them: the one the tip
+-- announces. It validates the target one transaction at a time, until the tip
+-- moves on or the window closes, and votes for it once the window opens. The
+-- target's slot never decreases, and the node votes at most once in an
+-- election, so it never votes for competing blocks.
+--
+-- An exception of the ledger while validating is a bug, and takes the node
+-- down.
 runLeiosVoting ::
   forall m blk.
   ( IOLike m
@@ -205,18 +216,18 @@ runLeiosVoting ::
   m Void
 runLeiosVoting env keys = do
   acquired <- votingSubscribeAcquiredEbTxs
-  withRegistry $ \registry ->
-    let go voter =
-          -- What happened next, the target's outcome first.
-          atomically
-            ( targetFinished voter
-                <|> voteWindowEnded voter
-                <|> (EbTxsAcquired <$> acquired)
-                <|> tipChanged voter
-            )
-            >>= step registry voter
-            >>= go
-     in go MkVoter{voterRounds = Map.empty, voterFloor = 0}
+  let go voter =
+        -- What happened next. A tip that moved on goes before the target's
+        -- next stage.
+        atomically
+          ( voteWindowEnded voter
+              <|> (EbTxsAcquired <$> acquired)
+              <|> tipChanged voter
+              <|> targetReady voter
+          )
+          >>= step voter
+          >>= go
+  go MkVoter{voterRounds = Map.empty, voterFloor = 0, voterTarget = Nothing}
  where
   MkVotingEnv
     { votingConfig
@@ -231,15 +242,6 @@ runLeiosVoting env keys = do
     } = env
 
   lcfg = configLedger votingConfig
-
-  traceNotVoted point reason = traceWith votingTracer (TraceLeiosNotVoted point reason)
-
-  -- A failure of the target's thread is rethrown.
-  targetFinished MkVoter{voterRounds} =
-    asum
-      [ either (NotVoted point) (TargetVoted point) <$> waitSTM thread
-      | (point, MkVoteRound{voteRoundTarget = Just (_, thread)}) <- Map.toList voterRounds
-      ]
 
   voteWindowEnded MkVoter{voterRounds, voterFloor} =
     asum
@@ -260,13 +262,30 @@ runLeiosVoting env keys = do
 
   -- The voter targets the block the tip announces, if it has a vote round
   -- for it and has not moved past its slot.
-  tipChanged MkVoter{voterRounds, voterFloor} = do
-    announced <- fmap fst <$> tipAnnouncement votingConfig votingChainDB
-    let wanted = mfilter (\point -> Map.member point voterRounds && pointSlotNo point >= voterFloor) announced
-    if wanted == targetOf voterRounds then empty else pure (TipChanged wanted)
+  tipChanged MkVoter{voterRounds, voterFloor, voterTarget} = do
+    announced <- tipAnnouncement votingConfig votingChainDB
+    let wanted =
+          mfilter
+            (\(point, _) -> Map.member point voterRounds && pointSlotNo point >= voterFloor)
+            announced
+    if fmap fst wanted == fmap targetPoint voterTarget then empty else pure (TipChanged wanted)
 
-  step :: ResourceRegistry m -> Voter m -> Event -> m (Voter m)
-  step registry voter@MkVoter{voterRounds, voterFloor} = \case
+  -- The target is ready for its next stage: its announcement was accepted, or
+  -- the window to vote for it opened.
+  targetReady MkVoter{voterRounds, voterTarget} = case voterTarget of
+    Just target@MkTarget{targetPoint, targetAnnouncing, targetStage}
+      | Just MkVoteRound{voteRoundElection} <- Map.lookup targetPoint voterRounds ->
+          case targetStage of
+            AwaitingAcceptance ->
+              TargetAccepted target voteRoundElection
+                <$> (acceptedAnnouncementAge votingAnnounceState targetAnnouncing >>= maybe retry pure)
+            AwaitingWindow opens -> do
+              LazySTM.readTVar opens >>= check
+              pure (TargetWindowOpened target voteRoundElection)
+    _ -> empty
+
+  step :: Voter m blk -> Event m blk -> m (Voter m blk)
+  step voter@MkVoter{voterRounds, voterFloor} = \case
     EbTxsAcquired point
       | Map.member point voterRounds -> pure voter
       | otherwise -> do
@@ -277,64 +296,123 @@ runLeiosVoting env keys = do
               pure voter
             Right election -> do
               closing <- delayUntil votingSystemTime (electionEnds election)
-              pure voter{voterRounds = Map.insert point (MkVoteRound election closing Nothing) voterRounds}
-    TargetVoted point votes -> do
-      for_ votes $ traceWith votingTracer . TraceLeiosVoted
-      closeVoteRound
-        point
-        -- No other vote in this election.
-        voter{voterFloor = max voterFloor (pointSlotNo point + 1)}
-    NotVoted point reason -> do
-      traceNotVoted point reason
-      closeVoteRound point voter
-    TipChanged wanted -> do
-      rounds <- traverse untarget voterRounds
-      case wanted of
-        Nothing -> pure voter{voterRounds = rounds}
-        Just point -> do
-          let start voteRound@MkVoteRound{voteRoundElection} = do
-                target <- allocate registry (\_ -> async (voteFor point voteRoundElection)) cancel
-                pure voteRound{voteRoundTarget = Just target}
-          rounds' <- Map.alterF (traverse start) point rounds
-          pure voter{voterRounds = rounds', voterFloor = max voterFloor (pointSlotNo point)}
-
-  -- Cancel the vote round's target thread, if any.
-  untarget :: VoteRound m -> m (VoteRound m)
-  untarget voteRound@MkVoteRound{voteRoundTarget} = do
-    for_ voteRoundTarget $ void . release . fst
-    pure voteRound{voteRoundTarget = Nothing}
-
-  closeVoteRound point voter@MkVoter{voterRounds} = do
-    for_ (Map.lookup point voterRounds) untarget
-    pure voter{voterRounds = Map.delete point voterRounds}
-
-  -- Vote for the block with every key that holds a seat in its election.
-  --
-  -- Every way of not voting leaves via 'throwError', and the cheap checks come
-  -- first, so a block the node would not vote for is never validated. The
-  -- loop cancels this once the window ends or the tip moves on.
-  voteFor :: LeiosPoint -> Election -> m (Either NotVotedReason [LeiosVote])
-  voteFor
-    point@MkLeiosPoint{pointSlotNo = slot}
-    MkElection{electionView, electionWindow, electionSeats, electionLHdr} = runExceptT $ do
-      announcing <- stm (announcedBy point) >>= (?>= TipDoesNotAnnounce)
-
+              pure voter{voterRounds = Map.insert point (MkVoteRound election closing) voterRounds}
+    NotVoted point reason -> notVoted point reason voter
+    TipChanged Nothing -> pure voter{voterTarget = Nothing}
+    TipChanged (Just (point, announcing)) ->
+      pure
+        voter
+          { voterTarget = Just (MkTarget point announcing AwaitingAcceptance)
+          , voterFloor = max voterFloor (pointSlotNo point)
+          }
+    TargetAccepted target@MkTarget{targetPoint = point, targetAnnouncing} election age
       -- The announcement must have arrived within L_hdr, with no other
       -- announcement of the election.
-      age <- stm $ acceptedAnnouncementAge votingAnnounceState announcing >>= maybe retry pure
-      when (age > electionLHdr) $ throwError (AnnouncedLate age)
-      notEquivocated announcing
+      | age > electionLHdr election -> notVoted point (AnnouncedLate age) voter
+      | otherwise -> do
+          equivocated <- atomically $ isEquivocated votingAnnounceState targetAnnouncing
+          if equivocated
+            then notVoted point Equivocated voter
+            else
+              validateTarget target election >>= \case
+                Retargeted -> pure voter{voterTarget = Nothing}
+                NotValid reason -> notVoted point reason voter
+                Valid summary -> do
+                  traceWith votingTracer (TraceLeiosEbValidated point summary)
+                  opens <- delayUntil votingSystemTime (voteFrom (electionWindow election))
+                  pure voter{voterTarget = Just target{targetStage = AwaitingWindow opens}}
+    TargetWindowOpened target@MkTarget{targetPoint = point} election ->
+      castVotes target election >>= \case
+        Left reason -> notVoted point reason voter
+        Right votes -> do
+          for_ votes $ traceWith votingTracer . TraceLeiosVoted
+          pure $
+            closeVoteRound
+              point
+              -- No other vote in this election.
+              voter{voterFloor = max voterFloor (pointSlotNo point + 1)}
 
-      summary <-
-        ExceptT $ validateAcquiredEb lcfg votingChainDB votingLeiosDb votingTxCache point announcing
-      lift $ traceWith votingTracer (TraceLeiosEbValidated point summary)
+  notVoted point reason voter = do
+    traceNotVoted point reason
+    pure $ closeVoteRound point voter
 
-      lift $ do
+  traceNotVoted point reason = traceWith votingTracer (TraceLeiosNotVoted point reason)
+
+  -- Validate the target on the ledger state of the block that announced it,
+  -- one transaction at a time, until the tip moves on or the window closes.
+  validateTarget :: Target m blk -> Election -> m ValidationOutcome
+  validateTarget MkTarget{targetPoint = point, targetAnnouncing = announcing} MkElection{electionEnds} = do
+    started <- withReader votingLeiosDb $ \reader -> runExceptT $ do
+      body <- lift (lookupEbBody reader point) >>= (?>= BodyUnavailable)
+      txs <- lift (lookupEbClosure reader point) >>= (?>= TxsUnavailable)
+      lift $ withForkerAt announcing $ \forker -> do
+        extLedger <- atomically $ roforkerGetLedgerState forker
+        validateEndorserBlock
+          lcfg
+          (roforkerReadTables forker)
+          lookupTxCache
+          (MkSerialisedEndorserBlock body txs)
+          (ledgerState extLedger)
+    case started of
+      Left reason -> pure (NotValid reason)
+      -- The selection moved off the announcing block meanwhile, so the tip
+      -- moved on too.
+      Right Nothing -> pure Retargeted
+      Right (Just steps) -> do
         now <- systemTimeCurrent votingSystemTime
-        threadDelay (nominalDelay (diffRelTime (voteFrom electionWindow) now))
+        (MkProgress{progressValidated, progressOutcome}, _steps, _done) <-
+          iterateUntilOrTimeout
+            (nominalDelay (diffRelTime electionEnds now))
+            (isJust . progressOutcome)
+            advance
+            (MkProgress steps [] (MkValidationSummary 0 0) Nothing)
+        -- One write however validating ended, so that validating the block
+        -- again only reapplies these. The size counts only arrival bytes,
+        -- which the voter ignores.
+        unless (null progressValidated) $
+          void $
+            insertLandedTxs votingTxCache point progressValidated
+        pure $ fromMaybe (NotValid TooLate) progressOutcome
+   where
+    advance progress@MkProgress{progressSteps, progressValidated, progressSummary = summary} = do
+      stillAnnounces <- atomically $ (Just announcing ==) <$> announcedBy point
+      if not stillAnnounces
+        then pure progress{progressOutcome = Just Retargeted}
+        else
+          evaluate progressSteps <&> \case
+            EbTxReapplied rest ->
+              progress
+                { progressSteps = rest
+                , progressSummary = summary{summaryReapplied = summaryReapplied summary + 1}
+                }
+            EbTxValidated protocolVersion off txHash rest ->
+              progress
+                { progressSteps = rest
+                , progressValidated = MkLandedTx off txHash 0 (TxValidated protocolVersion) : progressValidated
+                , progressSummary = summary{summaryValidated = summaryValidated summary + 1}
+                }
+            EbAllTxsApplied -> progress{progressOutcome = Just (Valid summary)}
+            EbRejected err -> progress{progressOutcome = Just (NotValid (EbInvalid err))}
+
+  withForkerAt at k =
+    bracket
+      (ChainDB.openReadOnlyForkerAtPoint votingChainDB (LSQ.SpecificPoint (realPointToPoint at)))
+      (either (const (pure ())) roforkerClose)
+      (either (const (pure Nothing)) (fmap Just . k))
+
+  lookupTxCache protocolVersion txHashes =
+    withLookupTx votingTxCache $ \lookupTx ->
+      for txHashes $ fmap (== SJust (TxValidated protocolVersion)) . lookupTx
+
+  -- Vote for the target with every key that holds a seat in its election.
+  castVotes :: Target m blk -> Election -> m (Either NotVotedReason [LeiosVote])
+  castVotes
+    MkTarget{targetPoint = point@MkLeiosPoint{pointSlotNo = slot}, targetAnnouncing = announcing}
+    MkElection{electionView, electionWindow, electionSeats} = runExceptT $ do
       stillAnnounces <- stm $ (Just announcing ==) <$> announcedBy point
       unless stillAnnounces $ throwError TipDoesNotAnnounce
-      notEquivocated announcing
+      equivocated <- stm $ isEquivocated votingAnnounceState announcing
+      when equivocated $ throwError Equivocated
 
       results <- lift $ for electionSeats $ \(key, seat) -> do
         let vote = signVote key seat (toRankingBlockHash (Proxy @blk) (realPointHash announcing))
@@ -349,16 +427,11 @@ runLeiosVoting env keys = do
               , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
               , voteWindow = electionWindow
               }
-      -- The vote state keeps one vote per seat and election slot. This is what
-      -- stops a target from voting again after a cancelled one in its slot has
-      -- already voted.
+      -- The vote state keeps one vote per seat and election slot, besides the
+      -- voter's floor.
       case partition ((== Added) . snd) results of
         ([], (_, result) : _) -> throwError (VoteNotAdded result)
         (added, _) -> pure (map fst added)
-
-  notEquivocated announcing = do
-    equivocated <- stm $ isEquivocated votingAnnounceState announcing
-    when equivocated $ throwError Equivocated
 
   stm = lift . atomically
 
@@ -368,9 +441,13 @@ runLeiosVoting env keys = do
       Just (announced, announcing) | announced == point -> Just announcing
       _ -> Nothing
 
--- | The block the voter targets: the one whose vote round has a thread.
-targetOf :: Map LeiosPoint (VoteRound m) -> Maybe LeiosPoint
-targetOf rounds = listToMaybe [point | (point, MkVoteRound{voteRoundTarget = Just _}) <- Map.toList rounds]
+-- | Stop voting in the vote round, and stop targeting its block.
+closeVoteRound :: LeiosPoint -> Voter m blk -> Voter m blk
+closeVoteRound point voter@MkVoter{voterRounds, voterTarget} =
+  voter
+    { voterRounds = Map.delete point voterRounds
+    , voterTarget = mfilter ((/= point) . targetPoint) voterTarget
+    }
 
 -- | The Leios ledger view of an election slot, forecast from a ledger state,
 -- and when the slot begins.
@@ -458,11 +535,13 @@ data Election = MkElection
   }
 
 -- | The voter's state between events.
-data Voter m = MkVoter
+data Voter m blk = MkVoter
   { voterRounds :: !(Map LeiosPoint (VoteRound m))
   -- ^ A vote round per acquired endorser block, until its window closes.
   , voterFloor :: !SlotNo
   -- ^ The voter targets no block below this slot.
+  , voterTarget :: !(Maybe (Target m blk))
+  -- ^ The block the tip announces, which has a vote round.
   }
 
 -- | A vote round for an endorser block the node acquired.
@@ -470,74 +549,53 @@ data VoteRound m = MkVoteRound
   { voteRoundElection :: !Election
   , voteRoundClosing :: !(LazySTM.TVar m Bool)
   -- ^ Turns true at 'electionEnds'.
-  , voteRoundTarget :: !(Maybe (ResourceKey m, Async m (Either NotVotedReason [LeiosVote])))
-  -- ^ The thread voting for the block, while the voter targets it. One vote
-  -- round at most has one.
   }
 
+-- | The block the voter targets, and the block that announced it.
+data Target m blk = MkTarget
+  { targetPoint :: !LeiosPoint
+  , targetAnnouncing :: !(RealPoint blk)
+  , targetStage :: !(TargetStage m)
+  }
+
+-- | What the target waits for next.
+data TargetStage m
+  = -- | The node to accept its announcement, to validate it.
+    AwaitingAcceptance
+  | -- | The window to vote to open, as the target is valid. The variable
+    -- turns true then.
+    AwaitingWindow !(LazySTM.TVar m Bool)
+
 -- | What happened, for the voter to react to.
-data Event
+data Event m blk
   = -- | The node acquired the transactions of an endorser block.
     EbTxsAcquired !LeiosPoint
-  | -- | The node voted for the target.
-    TargetVoted !LeiosPoint ![LeiosVote]
   | -- | The node will not vote for the block, and why.
     NotVoted !LeiosPoint !NotVotedReason
   | -- | The tip now announces this block to target, or none.
-    TipChanged !(Maybe LeiosPoint)
+    TipChanged !(Maybe (LeiosPoint, RealPoint blk))
+  | -- | The node accepted the target's announcement this long after its
+    -- election slot began.
+    TargetAccepted !(Target m blk) !Election !NominalDiffTime
+  | -- | The window to vote for the target opened.
+    TargetWindowOpened !(Target m blk) !Election
 
--- | Validate an endorser block on the ledger state of the
--- block that announced it. Yields how many transactions it reapplied, and how
--- many it validated in full.
-validateAcquiredEb ::
-  forall m blk b.
-  (IOLike m, BlockSupportsLeios blk) =>
-  LedgerConfig blk ->
-  ChainDB m blk ->
-  LeiosDbHandle m ->
-  LeiosTxCache m () VersionWord16 b ->
-  LeiosPoint ->
-  -- | The block that announced it
-  RealPoint blk ->
-  m (Either NotVotedReason ValidationSummary)
-validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
-  withReader leiosDb $ \reader -> runExceptT $ do
-    body <- lift (lookupEbBody reader point) >>= (?>= BodyUnavailable)
-    txs <- lift (lookupEbClosure reader point) >>= (?>= TxsUnavailable)
-    ExceptT $ withForkerAt (realPointToPoint announcing) $ \case
-      -- The selection moved off the announcing block meanwhile.
-      Nothing -> pure (Left TipDoesNotAnnounce)
-      Just forker -> do
-        extLedger <- atomically $ roforkerGetLedgerState forker
-        -- REVIEW: A bug of the ledger that an endorser block triggers throws here and,
-        -- through the voter, takes the node down. Contain it per vote round, or
-        -- by thread as for a peer's connection?
-        first EbInvalid
-          <$> validateEndorserBlock
-            lcfg
-            (roforkerReadTables forker)
-            lookupTxCache
-            recordTxCache
-            (MkSerialisedEndorserBlock body txs)
-            (ledgerState extLedger)
- where
-  withForkerAt at k =
-    bracket
-      (ChainDB.openReadOnlyForkerAtPoint chainDB (LSQ.SpecificPoint at))
-      (either (const (pure ())) roforkerClose)
-      (k . either (const Nothing) Just)
+-- | How validating the target ended.
+data ValidationOutcome
+  = Valid !ValidationSummary
+  | NotValid !NotVotedReason
+  | -- | The tip no longer announces the target.
+    Retargeted
 
-  lookupTxCache protocolVersion txHashes =
-    withLookupTx txCache $ \lookupTx -> for txHashes $ fmap (== SJust (TxValidated protocolVersion)) . lookupTx
-
-  -- The LeiosDB holds the endorser block at its point, so each of its transactions
-  -- landed there. The size counts only arrival bytes, which the voter ignores.
-  recordTxCache protocolVersion off txHash =
-    void $
-      insertLandedTxs
-        txCache
-        point
-        [MkLandedTx off txHash 0 (TxValidated protocolVersion)]
+-- | Validating the target so far.
+data Progress = MkProgress
+  { progressSteps :: EbValidation
+  -- ^ The steps left, the next one not yet taken.
+  , progressValidated :: ![LandedTx () VersionWord16]
+  -- ^ The transactions validated in full, for the tx cache.
+  , progressSummary :: !ValidationSummary
+  , progressOutcome :: !(Maybe ValidationOutcome)
+  }
 
 -- | Sign a vote for an announcement in a seat.
 signVote :: LeiosSigningKey -> LeiosSeatId -> RankingBlockHash -> LeiosVote

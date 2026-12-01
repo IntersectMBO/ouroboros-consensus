@@ -97,7 +97,6 @@ import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise (Serialise (..), serialise)
 import Control.Monad (guard, replicateM, replicateM_, when)
 import Control.Monad.Except (Except, throwError)
-import Data.Bifunctor (first)
 import qualified Data.Binary.Get as Get
 import qualified Data.Binary.Put as Put
 import qualified Data.ByteString as BS
@@ -988,12 +987,12 @@ instance BlockSupportsLeios LeiosTestBlock where
 
   -- A transaction applies, bar 'inapplicableEbTx', and changes nothing. An
   -- endorser block holds up to 1000 bytes of them.
-  validateEndorserBlock _cfg _readTables lookupTxCache recordTxCache eb _st =
-    first InvalidEndorserBlock <$> case decoded of
-      Left reason -> pure $ Left reason
+  validateEndorserBlock _cfg _readTables lookupTxCache eb _st =
+    case decoded of
+      Left reason -> pure $ rejected reason
       Right (txHashes, txs) -> do
         before <- lookupTxCache minBound txHashes
-        go 0 (MkValidationSummary 0 0) (zip4 [0 ..] txHashes before txs)
+        pure $ go 0 (zip4 [0 ..] txHashes before txs)
    where
     MkSerialisedEndorserBlock{serialisedEndorsement, serialisedTransactions} = eb
 
@@ -1006,14 +1005,14 @@ instance BlockSupportsLeios LeiosTestBlock where
         if bytes == invalidEbTx then Left (LeiosTestEbUndecodable invalidEbTxError) else Right bytes
       pure (map fst references, txs)
 
-    go _ summary [] = pure $ Right summary
-    go taken summary ((off, txHash, validatedBefore, tx) : rest)
-      | taken' > 1000 = pure $ Left LeiosTestEbOverCapacity
-      | tx == inapplicableEbTx = pure . Left $ LeiosTestEbTxRejected LeiosTestTxRejected
-      | validatedBefore = go taken' summary{summaryReapplied = summaryReapplied summary + 1} rest
-      | otherwise = do
-          recordTxCache minBound off txHash
-          go taken' summary{summaryValidated = summaryValidated summary + 1} rest
+    rejected = EbRejected . InvalidEndorserBlock
+
+    go _ [] = EbAllTxsApplied
+    go taken ((off, txHash, validatedBefore, tx) : rest)
+      | taken' > 1000 = rejected LeiosTestEbOverCapacity
+      | tx == inapplicableEbTx = rejected $ LeiosTestEbTxRejected LeiosTestTxRejected
+      | validatedBefore = EbTxReapplied $ go taken' rest
+      | otherwise = EbTxValidated minBound off txHash $ go taken' rest
      where
       taken' = taken + BS.length tx
 

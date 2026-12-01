@@ -76,11 +76,11 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
 
-  validateEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st =
+  validateEndorserBlock cfg readTables lookupTxCache serialised st =
     case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure $ Left NotSupportedValidateEndorserBlock
+      Nothing -> pure $ EbRejected NotSupportedValidateEndorserBlock
       Just LeiosEraDict ->
-        validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st
+        validateEraEndorserBlock cfg readTables lookupTxCache serialised st
 
 -- | Decode an endorser block of an era with endorser blocks.
 decodeEndorserBlock ::
@@ -161,24 +161,23 @@ validateEraEndorserBlock ::
   LedgerConfig (ShelleyBlock proto era) ->
   ReadLedgerTables m (ShelleyBlock proto era) ->
   LookupTxCache m ->
-  RecordTxCache m ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either ValidateEndorserBlockError ValidationSummary)
-validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised st =
+  m EbValidation
+validateEraEndorserBlock cfg readTables lookupTxCache serialised st =
   case decodeEndorserBlock serialised of
-    Left err -> invalid err
+    Left err -> pure $ invalid err
     Right eb -> do
       -- The ledger state with the inputs of all the transactions.
       values <- readTables $ endorserBlockKeys eb
       let nes = shelleyLedgerState $ stowLedgerTables (st `withLedgerTables` values)
       case mkInitEbReBuilderState nes (eb ^. referencesEndorserBlockL) of
-        Left err -> invalid err
+        Left err -> pure $ invalid err
         Right reBuilder -> do
           -- Determine which txs we can just reapply
           let txHashes = map (extractHash . fst) (referencesOf eb)
           validatedBefore <- lookupTxCache protocolVersion txHashes
-          go 0 reBuilder (MkValidationSummary 0 0) $
+          pure . go 0 reBuilder $
             zip3 txHashes (transactionsOf eb) validatedBefore
  where
   globals = shelleyLedgerGlobals cfg
@@ -188,18 +187,15 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised s
 
   protocolVersion = toVersionWord16 . SL.pvMajor $ getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
 
-  go off reBuilder summary = \case
+  go off reBuilder = \case
     [] -> case finalizeEbReBuilder reBuilder of
       Left err -> invalid err
-      Right _ -> pure $ Right summary
+      Right _ -> EbAllTxsApplied
     (txHash, tx, cached) : rest ->
       case snocTxEbReBuilder globals reBuilder (supply reBuilder tx cached) of
         EbReBuilderSuccess reBuilder' _vtx
-          | cached ->
-              go (off + 1) reBuilder' summary{summaryReapplied = summaryReapplied summary + 1} rest
-          | otherwise -> do
-              recordTxCache protocolVersion off txHash
-              go (off + 1) reBuilder' summary{summaryValidated = summaryValidated summary + 1} rest
+          | cached -> EbTxReapplied $ go (off + 1) reBuilder' rest
+          | otherwise -> EbTxValidated protocolVersion off txHash $ go (off + 1) reBuilder' rest
         EbReBuilderError err _vtx -> invalid err
         EbReBuilderTxError ix err -> invalid $ EndorsedTxInvalid ix err
 
@@ -213,8 +209,8 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache serialised s
          in Left $ SL.unsafeMakeValidatedTx globals (SL.mkMempoolEnv nes slot) (SL.mkMempoolState nes) tx
     | otherwise = Right tx
 
-  invalid :: (Eq e, Show e, Typeable e) => e -> m (Either ValidateEndorserBlockError a)
-  invalid = pure . Left . InvalidEndorserBlock
+  invalid :: (Eq e, Show e, Typeable e) => e -> EbValidation
+  invalid = EbRejected . InvalidEndorserBlock
 
 referencesOf :: EraEndorserBlock era => EndorserBlock era -> [(SafeHash EraIndependentTx, Word32)]
 referencesOf eb = IsList.toList (eb ^. referencesEndorserBlockL . txRefsEbReferencesG)
