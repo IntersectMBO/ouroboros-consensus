@@ -53,7 +53,6 @@ import Control.DeepSeq (NFData (rnf))
 import Control.Exception (Exception)
 import Control.Monad (foldM, unless, when)
 import Control.Monad.Except (Except, runExcept, throwError)
-import qualified Data.Bitmap.Strict.NonEmpty as NEBitmap
 import qualified Data.ByteString.Lazy as BSL
 import Data.IntMap.NonEmpty (NEIntMap)
 import qualified Data.IntMap.NonEmpty as NEIntMap
@@ -64,6 +63,7 @@ import qualified Data.List.NonEmpty as NEList
 import Data.Primitive.ByteArray (foldrByteArray)
 import Data.Word (Word16, Word8)
 import qualified Numeric
+import qualified Ouroboros.Consensus.Util.NonEmptyBitmap as NEBitmap
 
 -- * API
 

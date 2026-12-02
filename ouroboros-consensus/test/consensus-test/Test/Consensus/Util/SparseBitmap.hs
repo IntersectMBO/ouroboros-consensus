@@ -31,7 +31,6 @@ import qualified Codec.CBOR.Read as CBOR
 import qualified Codec.CBOR.Term as CBOR
 import qualified Codec.CBOR.Write as CBOR
 import Control.Monad.Except (runExcept)
-import qualified Data.Bitmap.Strict.NonEmpty as NEBitmap
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.IntMap.NonEmpty as NEIntMap
@@ -40,6 +39,7 @@ import qualified Data.IntSet.NonEmpty as NEIntSet
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NEList
 import Data.Word (Word16)
+import qualified Ouroboros.Consensus.Util.NonEmptyBitmap as NEBitmap
 import Ouroboros.Consensus.Util.SparseBitmap (SizedNEIntMapError (..), SparseBitmapError (..))
 import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
 import Test.QuickCheck (chooseInt, listOf1, oneof, tabulate)
