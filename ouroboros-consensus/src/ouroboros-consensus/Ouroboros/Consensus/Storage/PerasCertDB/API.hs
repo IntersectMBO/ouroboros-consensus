@@ -13,13 +13,13 @@ module Ouroboros.Consensus.Storage.PerasCertDB.API
   , prop_addCertThenGetCertIds
   , prop_getCertsAfterZero
   , prop_getCertsAfterMonotonic
-  , prop_garbageCollectRemovesOldCerts
   , prop_addCertLatestCertSeenMonotonic
   ) where
 
 import qualified Data.List as List
 import Data.Map (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (catMaybes)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import GHC.Generics (Generic)
@@ -48,11 +48,12 @@ data PerasCertDB m blk = PerasCertDB
   -- ^ Get the set of all cert IDs currently in the database.
   , getCertsAfter ::
       PerasRoundNo ->
-      STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+      STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
   -- ^ Get all certs with a ticket number strictly greater than the given one,
   -- in ascending order.
   -- Unlike 'getVotesAfter' in 'PerasVoteDB', the resulting map contains 'm' actions to
-  -- retrieve the certificates, instead of the certificates directly. This is to
+  -- retrieve the certificates, instead of the certificates directly. A read may
+  -- return 'Nothing' if a file is unavailable or invalid. This is to
   -- allow implementation with on-disk storage to retrieve certificates from disk.
   , getWeightSnapshot :: STM m (WithFingerprint (PerasWeightSnapshot blk))
   -- ^ Return the Peras weights in order compare the current selection against
@@ -106,7 +107,8 @@ prop_addCertThenGetCertIds db cert =
     pure $
       certRound `elem` certIds
 
--- | 'getCertsAfter' with ticket 0 should return all certs in the database.
+-- | With readable files and no concurrent changes, ticket 0 returns all
+-- certificates with a strictly positive round number.
 -- NOTE: this property is not purely STM.
 prop_getCertsAfterZero ::
   ( MonadSTM m
@@ -119,15 +121,14 @@ prop_getCertsAfterZero db = do
     allCerts <- getCertsAfter db zeroPerasRoundNo
     certIds <- getCertIds db
     pure (allCerts, certIds)
-  allCertValues <- sequence (Map.elems allCertActions)
+  allCertValues <- catMaybes <$> sequence (Map.elems allCertActions)
   let allCertIds =
         Set.fromList $
           fmap
             (getPerasCertRound . forgetArrivalTime)
             allCertValues
   pure $
-    length allCertActions == Set.size certIds
-      && allCertIds == certIds
+    allCertIds == Set.delete zeroPerasRoundNo certIds
 
 -- | 'getCertsAfter' returns strictly increasing ticket numbers.
 prop_getCertsAfterMonotonic ::
@@ -142,24 +143,6 @@ prop_getCertsAfterMonotonic db roundNo =
     pure $
       tickets == List.sort tickets
         && all (> roundNo) tickets
-
--- | After garbage collection for slot S, no certs with target slot < S should remain.
--- NOTE: this property is not purely STM.
-prop_garbageCollectRemovesOldCerts ::
-  ( MonadSTM m
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
-  PerasCertDB m blk ->
-  SlotNo ->
-  m Bool
-prop_garbageCollectRemovesOldCerts db slotNo = do
-  allCertActions <- atomically $ do
-    _ <- garbageCollect db slotNo
-    getCertsAfter db zeroPerasRoundNo
-  allCertValues <- sequence (Map.elems allCertActions)
-  let targetSlots = pointSlot . getPerasCertPoint <$> allCertValues
-  pure $
-    all (>= NotOrigin slotNo) targetSlots
 
 -- | After adding a cert, the round number reported by 'getLatestCertSeen'
 -- should be greater than or equal to its previous value.

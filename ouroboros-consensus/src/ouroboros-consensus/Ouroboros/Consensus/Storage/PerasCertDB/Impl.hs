@@ -98,6 +98,8 @@ data PerasCertDbEnv m blk = PerasCertDbEnv
 data PerasCertDbState blk = PerasCertDbState
   { pcdsCerts :: !(Map PerasRoundNo (WithArrivalTime (ValidatedPerasCert blk)))
   -- ^ The certificates by 'PerasRoundNo'.
+  , pcdsHistoricalRounds :: !(Set PerasRoundNo)
+  -- ^ Rounds with certificate files, including certificates evicted from memory.
   , pcdsLatestCertSeen ::
       !(StrictMaybe (WithArrivalTime (ValidatedPerasCert blk)))
   -- ^ The certificate with the highest round number that has been added to the
@@ -241,6 +243,7 @@ implAddCert env@PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
           WithFingerprint
             PerasCertDbState
               { pcdsCerts = pcdsCerts'
+              , pcdsHistoricalRounds = Set.insert roundNo (pcdsHistoricalRounds pcds)
               , pcdsLatestCertSeen = pcdsLatestCertSeen'
               }
             (succ fp)
@@ -272,20 +275,29 @@ implGetCertIds ::
   PerasCertDbEnv m blk ->
   STM m (Set PerasRoundNo)
 implGetCertIds PerasCertDbEnv{pcdbState} = do
-  PerasCertDbState{pcdsCerts} <-
+  PerasCertDbState{pcdsCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
-  pure $ Map.keysSet pcdsCerts
+  pure $ Map.keysSet pcdsCerts `Set.union` pcdsHistoricalRounds
 
 implGetCertsAfter ::
-  IOLike m =>
+  (IOLike m, IsPerasCert (PerasCert blk) blk, DecodeDisk blk (PerasCert blk)) =>
   PerasCertDbEnv m blk ->
   PerasRoundNo ->
-  STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
-implGetCertsAfter PerasCertDbEnv{pcdbState} roundNo = do
-  PerasCertDbState{pcdsCerts} <-
+  STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
+implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS hasFS), pcdbCodecConfig, pcdbTracer} roundNo = do
+  PerasCertDbState{pcdsCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
-  let strictlyGreater = snd $ Map.split roundNo pcdsCerts
-  pure $ pure <$> strictlyGreater
+  let cached = fmap (pure . Just) (snd $ Map.split roundNo pcdsCerts)
+      historical = Map.fromSet loadCert (snd $ Set.split roundNo pcdsHistoricalRounds)
+      loadCert r = do
+        fileResult <- readCertFilePayload hasFS r
+        case fileResult >>= deserialiseCertPayload pcdbCodecConfig r of
+          Left err -> handleCertFileError pcdbTracer someHasFS err >> pure Nothing
+          Right cert
+            | getPerasCertRound cert == r -> pure (Just cert)
+            | otherwise ->
+                handleCertFileError pcdbTracer someHasFS (CertFileRoundMismatch (getPerasCertRound cert) r) >> pure Nothing
+  pure $ Map.union cached historical
 
 implGetLatestCertSeen ::
   IOLike m =>
@@ -318,6 +330,7 @@ implGarbageCollect PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
   gc
     PerasCertDbState
       { pcdsCerts
+      , pcdsHistoricalRounds
       , pcdsLatestCertSeen
       } =
       let pcdsCerts' =
@@ -326,6 +339,7 @@ implGarbageCollect PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
               pcdsCerts
        in PerasCertDbState
             { pcdsCerts = pcdsCerts'
+            , pcdsHistoricalRounds
             , pcdsLatestCertSeen = pcdsLatestCertSeen
             }
 
@@ -358,11 +372,8 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
   -- Each file is read and integrity checked exactly once. The strict
   -- accumulator ensures that at most 'maxVolatileCertCount' payloads are
   -- retained at any time.
-  -- TODO: '_checkedRoundNos' will back the historical certificate index. Its
-  -- readers must handle files that are missing, misnamed or undecodable when
-  -- read (via 'handleCertFileError'); see 'cfCheckedRoundNos'.
   CertFiles
-    { cfCheckedRoundNos = _checkedRoundNos
+    { cfCheckedRoundNos = checkedRoundNos
     , cfRecentPayloads = RecentPayloads payloads
     } <-
     foldM (\ !acc name -> (acc <>) <$> certFile name) mempty
@@ -373,6 +384,7 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
   pure
     PerasCertDbState
       { pcdsCerts
+      , pcdsHistoricalRounds = checkedRoundNos
       , pcdsLatestCertSeen = maybeToStrictMaybe (snd <$> Map.lookupMax pcdsCerts)
       }
  where
