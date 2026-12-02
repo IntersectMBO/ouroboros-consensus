@@ -209,7 +209,7 @@ leiosOfferRelay next notifyLog =
     acquired <- next
     announcedUntil <- readTVar (notifyAnnouncedUntil notifyLog)
     case acquired of
-      AcquiredEb point bodySize ->
+      AcquiredEb point bodySize _closure _from ->
         forM_ (Map.lookup point announcedUntil) $
           appendNotifyLog notifyLog (NotifyBlockOffer point bodySize)
       AcquiredEbTxs point ->

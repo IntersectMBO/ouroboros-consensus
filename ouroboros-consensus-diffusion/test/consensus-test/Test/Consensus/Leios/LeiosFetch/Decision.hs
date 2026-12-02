@@ -294,6 +294,7 @@ test_forgedNotFetched = do
               (ElectionId (SlotNo 1) fixtureElectee)
               (eb 'a')
               1024
+              0
               (scOutstanding (empty & withMissingBody p 1024))
           )
       )

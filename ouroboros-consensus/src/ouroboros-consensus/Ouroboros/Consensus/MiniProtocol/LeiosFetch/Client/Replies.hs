@@ -56,7 +56,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   , diffRelTime
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
@@ -435,7 +435,13 @@ settleBody ctx peer point eb heldOffs = do
         let
           jobPool =
             newLeiosJobPool lfcStaticEnv (refs `IntMap.withoutKeys` toIntSet heldOffs)
-        atomically $ lfcNotify $ AcquiredEb point (encodeEndorserBlockSize eb)
+        atomically $
+          lfcNotify $
+            AcquiredEb
+              point
+              (encodeEndorserBlockSize eb)
+              (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+              (AcquiredFetched onset)
         when (Jobs.nullJobPool jobPool) $
           atomically $
             lfcNotify $
@@ -590,7 +596,13 @@ acquireForgedEb ctx elId forged = do
       ]
   -- Mask notification and state installation together, as in 'settleBody'.
   (onset, acquired) <- modifyMVarMasked lfcOutstanding $ \outstanding -> do
-    let (outstanding', acquired) = holdForgedEb elId ebHash (encodeEndorserBlockSize eb) outstanding
+    let (outstanding', acquired) =
+          holdForgedEb
+            elId
+            ebHash
+            (encodeEndorserBlockSize eb)
+            (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+            outstanding
     atomically $ mapM_ lfcNotify acquired
     pure
       (outstanding', (maybe SNothing ebStateOnset (Map.lookup point (ebState outstanding)), acquired))

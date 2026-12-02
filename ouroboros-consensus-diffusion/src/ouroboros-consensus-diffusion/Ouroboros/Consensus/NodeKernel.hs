@@ -46,6 +46,7 @@ import qualified Control.Concurrent.Class.MonadSTM.Strict as StrictSTM
 import Control.DeepSeq (force)
 import Control.Monad
 import qualified Control.Monad.Class.MonadTimer.SI as SI
+import Control.Monad.Except (runExcept)
 import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
@@ -70,12 +71,14 @@ import Data.Word (Word64)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import Ouroboros.Consensus.BlockchainTime
 import Ouroboros.Consensus.Config
+import Ouroboros.Consensus.Forecast (forecastAt, forecastFor)
 import Ouroboros.Consensus.Genesis.Governor (gddWatcher)
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol (..))
 import Ouroboros.Consensus.Leios.Acquisitions
   ( LeiosAcquisition (..)
   , LeiosAcquisitions (..)
@@ -90,6 +93,17 @@ import Ouroboros.Consensus.Leios.AnnounceState
   , onValidAnnouncement
   )
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
+import Ouroboros.Consensus.Leios.FreshBytes
+  ( addAdopted
+  , addFresh
+  , closureCredit
+  , freshMaxBytesFromView
+  , freshWindow
+  , maxBlockBodyBytes
+  , newFreshBytes
+  , newestFirst
+  , readFreshBytes
+  )
 import Ouroboros.Consensus.Leios.NotifyLog
   ( NotifyLog
   , leiosOfferRelay
@@ -98,7 +112,7 @@ import Ouroboros.Consensus.Leios.NotifyLog
   )
 import Ouroboros.Consensus.Leios.Protocol
   ( LeiosAnnouncement (..)
-  , LeiosLedgerView
+  , LeiosLedgerView (..)
   , LeiosProtocol (..)
   )
 import Ouroboros.Consensus.Leios.TxCache
@@ -208,6 +222,7 @@ import Ouroboros.Network.PeerSharing
   , ps_POLICY_PEER_SHARE_MAX_PEERS
   , ps_POLICY_PEER_SHARE_STICKY_TIME
   )
+import Ouroboros.Network.SizeInBytes (SizeInBytes (..))
 import Ouroboros.Network.TxSubmission.Inbound.V1
   ( TxSubmissionInitDelay
   , TxSubmissionMempoolWriter
@@ -302,6 +317,14 @@ data NodeKernel m addrNTN addrNTC blk = NodeKernel
   , getTxSubmissionConfig :: NodeToNodeVersion -> TxSubmissionConfig
   -- ^ The tx-submission configuration of a connection, by its negotiated
   -- version.
+  , getFreshBytes :: STM m Int
+  -- ^ The bytes the chain has freshly announced (see
+  -- 'Ouroboros.Consensus.Leios.FreshBytes'), read by diffusion's egress credit.
+  , getFreshMaxBytes :: STM m Int
+  -- ^ The most bytes one announcement can carry under the parameters one
+  -- slot past the tip ('freshMaxBytesOf'): sizes diffusion's egress credit
+  -- buckets. Read from a variable the kernel keeps current, since diffusion
+  -- asks at every charge.
   }
 
 -- | Arguments required when initializing a node
@@ -399,6 +422,7 @@ initNodeKernel
     , systemTime
     , preparedForgingLeadSlots
     , leiosAdaptiveEb
+    , blockFetchSize
     } = do
     -- using a lazy 'TVar', 'BlockForging' does not have a 'NoThunks' instance.
     blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <- LazySTM.newTMVarIO []
@@ -517,6 +541,8 @@ initNodeKernel
     -- Before anything that acquires runs, so that the offer relay misses no
     -- acquisition.
     nextLeiosAcquisition <- subscribeLeiosAcquisitions leiosAcquisitions
+    -- Likewise for the closures' egress credit, read once 'freshBytes' exists.
+    nextClosureAcquisition <- subscribeLeiosAcquisitions leiosAcquisitions
 
     -- Run the block fetch logic in the background. This will call
     -- 'addFetchedBlock' whenever a new block is downloaded.
@@ -689,6 +715,68 @@ initNodeKernel
           sharedTxStateVar
           peerTxRegistry
 
+    -- Each newly adopted block refills the egress credit by its size and the
+    -- size of the endorser block its header announces, once and while fresh
+    -- (see 'Ouroboros.Consensus.Leios.FreshBytes'), by the slot onset chain
+    -- selection already attached to its header. Starts at the tip, so a
+    -- restart refills nothing.
+    freshBytes <-
+      newFreshBytes freshWindow . AF.headSlot
+        =<< atomically (ChainDB.getCurrentChain chainDB)
+    void $
+      forkLinkedWatcher registry "NodeKernel.freshBytes" $
+        Watcher
+          { wFingerprint = AF.headPoint
+          , wInitial = Nothing
+          , wReader = ChainDB.getCurrentChainWithTime chainDB
+          , wNotify = \chain -> do
+              now <- systemTimeCurrent systemTime
+              let ebBytes hdr =
+                    maybe 0 (fromIntegral . announcementEbSize) $
+                      getLeiosAnnouncement
+                        (Proxy @(BlockProtocol blk))
+                        (validateView (configBlock cfg) hdr)
+                  aged HeaderWithTime{hwtHeader = hdr, hwtSlotRelativeTime = onset} =
+                    ( blockSlot hdr
+                    , now `diffRelTime` onset
+                    , fromIntegral (getSizeInBytes (blockFetchSize hdr)) + ebBytes hdr
+                    )
+              atomically $ addAdopted freshBytes (map aged (newestFirst chain))
+          }
+    -- Each endorser block body the node first holds refills it by its
+    -- closure's size, once and while fresh ('closureCredit'): LeiosFetch
+    -- emits 'AcquiredEb' once per point, and never for a point held at start.
+    void $
+      forkLinkedThread registry "NodeKernel.freshClosureBytes" $
+        forever $
+          atomically nextClosureAcquisition >>= \case
+            AcquiredEb _point _bodySize closure from -> do
+              now <- systemTimeCurrent systemTime
+              atomically $
+                addFresh freshBytes $
+                  closureCredit freshWindow now from closure
+            AcquiredEbTxs{} -> pure ()
+
+    -- The most one announcement can carry follows the ledger: a parameter
+    -- change arrives with a block, so it is recomputed when the ledger's tip
+    -- moves, not at each of diffusion's reads.
+    freshMaxBytesVar <-
+      newTVarIO . freshMaxBytesOf (configLedger cfg) . ledgerState
+        =<< atomically (ChainDB.getCurrentLedger chainDB)
+    void $
+      forkLinkedWatcher registry "NodeKernel.freshMaxBytes" $
+        Watcher
+          { wFingerprint = ledgerTipPoint . ledgerState
+          , wInitial = Nothing
+          , wReader = ChainDB.getCurrentLedger chainDB
+          , wNotify = \ledger -> atomically $ do
+              -- Only a change is written: the egress rule reads it in
+              -- transactions of its own.
+              let new = freshMaxBytesOf (configLedger cfg) (ledgerState ledger)
+              old <- readTVar freshMaxBytesVar
+              when (new /= old) $ writeTVar freshMaxBytesVar new
+          }
+
     return
       NodeKernel
         { getChainDB = chainDB
@@ -718,6 +806,8 @@ initNodeKernel
         , getLeiosVoteState = leiosVoteState
         , getLeiosNotifyLog = leiosNotifyLog
         , getLeiosFetchKernel = leiosFetchKernel
+        , getFreshBytes = readFreshBytes freshBytes
+        , getFreshMaxBytes = readTVar freshMaxBytesVar
         }
    where
     blockForgingController ::
@@ -1127,3 +1217,20 @@ getImmTipSlot ::
 getImmTipSlot kernel =
   getTipSlot
     <$> ChainDB.getImmutableLedger (getChainDB kernel)
+
+-- | 'freshMaxBytesFromView' under the parameters one slot past the ledger's
+-- tip; the block body alone when the view cannot be forecast. A function of
+-- the ledger state alone, so the kernel recomputes it only when that changes.
+freshMaxBytesOf ::
+  forall blk mk.
+  LedgerSupportsProtocol blk =>
+  LedgerConfig blk ->
+  LedgerState blk mk ->
+  Int
+freshMaxBytesOf cfg st =
+  case runExcept (forecastFor forecast slot) of
+    Right lv -> freshMaxBytesFromView (Proxy @(BlockProtocol blk)) lv
+    Left _ -> maxBlockBodyBytes
+ where
+  forecast = ledgerViewForecastAt cfg st
+  slot = withOrigin (SlotNo 0) succ (forecastAt forecast)
