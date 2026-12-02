@@ -394,6 +394,7 @@ library
     Ouroboros.Consensus.Util.LeakyBucket
     Ouroboros.Consensus.Util.MonadSTM.NormalForm
     Ouroboros.Consensus.Util.MonadSTM.StrictSVar
+    Ouroboros.Consensus.Util.NonEmptyBitmap
     Ouroboros.Consensus.Util.NormalForm.Invariant
     Ouroboros.Consensus.Util.NormalForm.StrictMVar
     Ouroboros.Consensus.Util.NormalForm.StrictTVar
@@ -859,6 +860,7 @@ test-suite consensus-test
     Test.Consensus.Peras.WeightSnapshot
     Test.Consensus.Util.Bitmap
     Test.Consensus.Util.MonadSTM.NormalForm
+    Test.Consensus.Util.NonEmptyBitmap
     Test.Consensus.Util.Pred
     Test.Consensus.Util.SparseBitmap
     Test.Consensus.Util.TimeBoundedLoop
@@ -897,6 +899,7 @@ test-suite consensus-test
     nothunks,
     ouroboros-consensus,
     ouroboros-network:{api, api-tests-lib, framework, ouroboros-network, protocols, protocols-tests-lib},
+    primitive,
     QuickCheck,
     quickcheck-classes,
     quickcheck-state-machine:no-vendored-treediff,
