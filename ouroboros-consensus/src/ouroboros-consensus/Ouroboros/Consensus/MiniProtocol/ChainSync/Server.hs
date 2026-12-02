@@ -13,6 +13,7 @@ module Ouroboros.Consensus.MiniProtocol.ChainSync.Server
   , chainSyncHeadersServer
 
     -- * Certified endorser blocks
+  , inlineCertifiedEbTxsFollower
   , inlineCertifiedEbTxs
   , CertRbWithoutEbTxs (..)
   , CertRbWithoutEbTxsReason (..)
@@ -34,8 +35,11 @@ import qualified Data.ByteString.Lazy as Lazy
 import qualified Data.Text as Text
 import Data.Typeable (Typeable)
 import Ouroboros.Consensus.Block
-import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
-import Ouroboros.Consensus.Leios.Types (LeiosPoint)
+import Ouroboros.Consensus.Leios.Protocol
+  ( LeiosAnnouncement (..)
+  , LeiosProtocol (..)
+  )
+import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( BlockComponent (GetHeader)
   , ChainDB
@@ -96,26 +100,98 @@ chainSyncHeadersServer ::
 chainSyncHeadersServer tracer chainDB flr =
   chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) flr
 
--- | Chain Sync Server for blocks for a given a 'ChainDB'.
+-- | Chain Sync Server for blocks for a given 'ChainDB'.
 --
 -- The local node-to-client protocol uses the chain sync mini-protocol with
 -- chains of full blocks (rather than a header \/ body split).
 --
--- Each block is sent as stored. The header from the follower is not used yet.
+-- Each block is sent as 'inlineCertifiedEbTxs' prepares it, which says what is
+-- sent and when it throws.
 chainSyncBlocksServer ::
   forall m blk.
-  (IOLike m, HasHeader (Header blk)) =>
+  ( IOLike m
+  , BlockSupportsProtocol blk
+  , BlockSupportsLeios blk
+  , DecodeDisk blk (Lazy.ByteString -> Either DecoderError blk)
+  , EncodeDisk blk blk
+  ) =>
   Tracer m (TraceChainSyncServerEvent blk) ->
   ChainDB m blk ->
+  BlockConfig blk ->
+  CodecConfig blk ->
+  ResolveEndorserBlock m ->
   Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
-chainSyncBlocksServer tracer chainDB flr =
-  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) $
-    fmap (\(WithPoint (_hdr, blk) pt) -> WithPoint blk pt) flr
+chainSyncBlocksServer tracer chainDB bcfg ccfg resolveEb flr = ChainSyncServer $ do
+  flr' <-
+    inlineCertifiedEbTxsFollower
+      bcfg
+      ccfg
+      resolveEb
+      (ChainDB.getBlockComponent chainDB GetHeader)
+      flr
+  runChainSyncServer $
+    chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) flr'
 
 {-------------------------------------------------------------------------------
   Certified endorser blocks
 -------------------------------------------------------------------------------}
+
+-- TODO: 'chainSyncBlocksServer', 'inlineCertifiedEbTxsFollower' and
+-- 'inlineCertifiedEbTxs' repeat the same block constraints. Name them once,
+-- with a constraint synonym.
+
+-- | A follower that sends each block through 'inlineCertifiedEbTxs'.
+--
+-- A CertRB certifies the endorser block the previous block announced, so the
+-- follower keeps the last block's announcement.
+--
+-- After a rollback, it takes the announcement from the header at the rollback
+-- point. An intersection needs no extra step: 'ChainDB.followerForward' is
+-- always followed by a rollback.
+inlineCertifiedEbTxsFollower ::
+  forall m blk.
+  ( IOLike m
+  , BlockSupportsProtocol blk
+  , BlockSupportsLeios blk
+  , DecodeDisk blk (Lazy.ByteString -> Either DecoderError blk)
+  , EncodeDisk blk blk
+  ) =>
+  BlockConfig blk ->
+  CodecConfig blk ->
+  ResolveEndorserBlock m ->
+  -- | Looks up the header at a rollback point. 'Nothing' means no
+  -- announcement.
+  (RealPoint blk -> m (Maybe (Header blk))) ->
+  Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
+  m (Follower m blk (WithPoint blk (Serialised blk)))
+inlineCertifiedEbTxsFollower bcfg ccfg resolveEb getHeaderAt flr = do
+  announcedVar <- newTVarIO Nothing
+  let remember = atomically . writeTVar announcedVar
+      onUpdate = \case
+        AddBlock (WithPoint (hdr, stored) pt) -> do
+          announced <- readTVarIO announcedVar
+          sent <- inlineCertifiedEbTxs bcfg ccfg resolveEb announced pt hdr stored
+          remember (announcedEb hdr)
+          pure $ AddBlock (WithPoint sent pt)
+        RollBack pt -> do
+          mHdr <- withOrigin (pure Nothing) getHeaderAt (pointToWithOriginRealPoint pt)
+          remember (mHdr >>= announcedEb)
+          pure $ RollBack pt
+  pure
+    flr
+      { ChainDB.followerInstruction = ChainDB.followerInstruction flr >>= traverse onUpdate
+      , ChainDB.followerInstructionBlocking = ChainDB.followerInstructionBlocking flr >>= onUpdate
+      }
+ where
+  -- TODO: this copies 'announcedEb' in
+  -- "Ouroboros.Consensus.Storage.ChainDB.Impl.Background". Move it to
+  -- "Ouroboros.Consensus.Block.SupportsProtocol", taking the 'BlockConfig' as
+  -- an argument, and use it in both places.
+  announcedEb :: Header blk -> Maybe LeiosPoint
+  announcedEb hdr =
+    MkLeiosPoint (blockSlot hdr) . announcementEbHash
+      <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
 
 -- | Prepare a stored block for the node-to-client chain sync server.
 --
