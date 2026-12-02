@@ -638,6 +638,7 @@ As in the simple tutorial, `PrtclD` does not use Leios:
 >   getCertifiableLeiosAnnouncement = defaultGetCertifiableLeiosAnnouncement
 >   validateLeiosAnnouncement = defaultValidateLeiosAnnouncement
 >   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
+>   getLeiosKeys = defaultGetLeiosKeys
 >   getLeiosLedgerView = defaultGetLeiosLedgerView
 >   getLeiosKeys = defaultGetLeiosKeys
 
