@@ -33,6 +33,7 @@ import Data.List (partition)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SJust))
+import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar)
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime)
 import Data.Traversable (for)
@@ -108,6 +109,7 @@ import Ouroboros.Consensus.Util.IOLike
   , check
   , labelThisThread
   , retry
+  , uninterruptibleMask_
   )
 import Ouroboros.Consensus.Util.Time (nominalDelay)
 import qualified Ouroboros.Network.AnchoredFragment as AF
@@ -433,14 +435,16 @@ validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
         extLedger <- atomically $ roforkerGetLedgerState forker
         -- NOTE that unexpected exceptions from the ledger code propagate, just
         -- as in ChainSel (when it is validating txs in an RB).
-        first EbInvalid
-          <$> validateEndorserBlock
-            lcfg
-            (roforkerReadTables forker)
-            lookupTxCache
-            recordTxCache
-            (MkSerialisedEndorserBlock body txs)
-            (ledgerState extLedger)
+        -- Publish one batch, including the validated prefix if interrupted.
+        bracket (newMutVar []) flushTxCache $ \pending ->
+          first EbInvalid
+            <$> validateEndorserBlock
+              lcfg
+              (roforkerReadTables forker)
+              lookupTxCache
+              (recordTxCache pending)
+              (MkSerialisedEndorserBlock body txs)
+              (ledgerState extLedger)
  where
   withForkerAt at k =
     bracket
@@ -453,12 +457,17 @@ validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
 
   -- The LeiosDB holds the endorser block at its point, so each of its transactions
   -- landed there. The size counts only arrival bytes, which the voter ignores.
-  recordTxCache protocolVersion off txHash =
-    void $
-      insertLandedTxs
-        txCache
-        point
-        [MkLandedTx off txHash 0 (TxValidated protocolVersion)]
+  recordTxCache pending protocolVersion off txHash =
+    let tx = MkLandedTx off txHash 0 (TxValidated protocolVersion)
+     in tx `seq` modifyMutVar' pending (tx :)
+
+  -- Ordinary bracket cleanup can still be cancelled while waiting for the cache
+  -- lock. Make this bounded flush uninterruptible to preserve the batch.
+  flushTxCache pending = uninterruptibleMask_ $ do
+    completed <- readMutVar pending
+    unless (null completed) $
+      void $
+        insertLandedTxs txCache point (reverse completed)
 
 -- | The value, or stop with the reason.
 (?>=) :: Monad m => Maybe a -> e -> ExceptT e m a

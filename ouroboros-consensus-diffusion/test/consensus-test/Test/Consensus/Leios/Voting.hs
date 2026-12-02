@@ -16,14 +16,18 @@ import Cardano.Crypto.Seed (mkSeedFromBytes)
 import Control.Concurrent.Class.MonadSTM.Strict
   ( atomically
   , modifyTVar
+  , newEmptyTMVarIO
   , newTVarIO
+  , putTMVar
+  , readTMVar
   , readTVarIO
+  , takeTMVar
   )
-import Control.Monad.Class.MonadAsync (forConcurrently, withAsync)
+import Control.Monad.Class.MonadAsync (cancel, forConcurrently, wait, withAsync)
 import Control.Monad.Class.MonadTime.SI (DiffTime, Time (..), getMonotonicTime)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
-import Control.Tracer (mkTracer)
+import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.Foldable (for_)
@@ -59,7 +63,12 @@ import Ouroboros.Consensus.Leios.Types
   , mkEndorserBlock
   )
 import Ouroboros.Consensus.Leios.VoteState (getCertificate)
-import Ouroboros.Consensus.Leios.Voting (NotVotedReason (..), TraceLeiosVoting (..))
+import Ouroboros.Consensus.Leios.Voting
+  ( NotVotedReason (..)
+  , TraceLeiosVoting (..)
+  , VotingEnv (..)
+  , runLeiosVoting
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.Node.Tracers (Tracers' (..), nullTracers)
@@ -207,6 +216,14 @@ tests =
     , testCase "the node records the transactions it validated in full" $ do
         let Outcome{validatedAfter} = runVoting voting
         validatedAfter @?= Map.singleton (txHashOf 0) minBound
+    , testCase "the node records the validated prefix of an endorser block it rejects" $ do
+        let Outcome{down, notVoted, validatedAfter} =
+              runVoting voting{endorserBlocks = [(2, someAnnouncingBlock, validTxs <> [inapplicableEbTx])]}
+        votes down @?= []
+        notVoted @?= [EbInvalid (InvalidEndorserBlock $ LeiosTestEbTxRejected LeiosTestTxRejected)]
+        validatedAfter @?= Map.singleton (txHashOf 0) minBound
+    , testCase "cancellation while waiting to flush preserves the validated batch" $
+        cancelledCacheBatch @?= ([0, 1], replicate 2 (SJust (TxValidated minBound)))
     , testCase "the node validates no transaction of an endorser block with one that does not decode" $ do
         let Outcome{notVoted, validatedAfter} =
               runVoting voting{endorserBlocks = [(2, someAnnouncingBlock, validTxs <> [invalidEbTx])]}
@@ -333,6 +350,68 @@ waitUntil :: DiffTime -> IOSim s ()
 waitUntil at = do
   Time now <- getMonotonicTime
   threadDelay (max 0 (at - now))
+
+-- | Hold up the cache update until cancellation has reached the voter, then
+-- release it. Both transactions must be published together before it stops.
+cancelledCacheBatch :: ([Int], [StrictMaybe (TxState () VersionWord16)])
+cancelledCacheBatch = runSimOrThrow $ do
+  nodeDBs <- emptyNodeDBs
+  leiosDB <- newLeiosDBInMemory
+  acquired <- newEmptyTMVarIO
+  flushing <- newEmptyTMVarIO
+  releaseFlush <- newEmptyTMVarIO
+  withNodeUnderTest (defaultNodeUnderTestConfig k ledgerConfig) nullTracers nodeDBs leiosDB $ \node -> do
+    let
+      kernel = nodeKernel node
+      context = lfkContext (getLeiosFetchKernel kernel)
+      cache = lfcTxCache context
+      blockedCache =
+        cache
+          { insertLandedTxs = \landedPoint landed -> do
+              atomically $ putTMVar flushing (map ltOffset landed)
+              atomically $ takeTMVar releaseFlush
+              insertLandedTxs cache landedPoint landed
+          }
+      env =
+        MkVotingEnv
+          { votingConfig = nodeTopLevelConfig node
+          , votingChainDB = nodeChainDB node
+          , votingLeiosDb = leiosDB
+          , votingTxCache = blockedCache
+          , votingAnnounceState = getLeiosAnnounceState kernel
+          , votingVoteState = getLeiosVoteState kernel
+          , votingSystemTime = lfcSystemTime context
+          , votingTracer = nullTracer
+          , votingSubscribeAcquiredEbTxs = pure (takeTMVar acquired)
+          }
+      txs = validTxs <> ["another valid transaction"]
+      eb = mkEndorserBlock [(txHashOf off, fromIntegral (BS.length tx)) | (off, tx) <- zip [0 ..] txs]
+      point = MkLeiosPoint (blockSlot someAnnouncingBlock) (ebHashOf someAnnouncingBlock)
+    withAsync (runLeiosVoting env (take 1 seatKeys)) $ \voter ->
+      withAsync (runPeer node 20 (PeerAddr 1) (PeerSpec 0 [] [announce someAnnouncingBlock])) $ \_ -> do
+        waitUntil 1.5
+        addBlocksAfter node Origin [someAnnouncingBlock]
+        waitUntil 2
+        withWriter leiosDB $ \writer -> do
+          _ <- await =<< writeEbBody writer point eb Map.empty (Map.fromList (zip [0 ..] txs))
+          pure ()
+        _ <- insertBody cache point (packEndorserBlock eb)
+        _ <-
+          insertLandedTxs
+            cache
+            point
+            [ MkLandedTx off (txHashOf off) (fromIntegral (BS.length tx)) (TxInserted ())
+            | (off, tx) <- zip [0 ..] txs
+            ]
+        atomically $ putTMVar acquired point
+        offsets <- atomically $ readTMVar flushing
+        withAsync (cancel voter) $ \cancelling -> do
+          -- Let cancellation reach the blocked flush before releasing it.
+          threadDelay 0.1
+          atomically $ putTMVar releaseFlush ()
+          wait cancelling
+        states <- withLookupTx cache $ \lookupTx -> traverse (lookupTx . txHashOf) [0, 1]
+        pure (offsets, states)
 
 -- | A node that never leads, but votes with these keys.
 votingOnly :: [LeiosSigningKey] -> BlockForging (IOSim s) Blk
