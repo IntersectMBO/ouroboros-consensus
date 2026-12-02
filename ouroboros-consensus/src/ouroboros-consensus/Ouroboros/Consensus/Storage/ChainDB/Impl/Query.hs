@@ -381,7 +381,7 @@ getLatestPerasCertSeen CDB{..} = PerasCertDB.getLatestCertSeen cdbPerasCertDB
 getPerasCertsAfter ::
   ChainDbEnv m blk ->
   PerasRoundNo ->
-  STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+  STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
 getPerasCertsAfter CDB{..} = PerasCertDB.getCertsAfter cdbPerasCertDB
 
 getPerasCertIds ::
