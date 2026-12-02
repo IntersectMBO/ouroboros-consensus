@@ -35,9 +35,10 @@ import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
 import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Foldable (toList)
+import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Sequence.Strict as StrictSeq
 import qualified Data.Set as Set
 import Data.Typeable (Typeable)
@@ -75,11 +76,18 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
 
-  validateEndorserBlock cfg readTables lookupTxCache serialised st =
+  validateEndorserBlock cfg readTables lookupTxCache recordTxCache whetherContinue serialised st =
     case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure $ EbRejected NotSupportedValidateEndorserBlock
+      Nothing -> pure $ Left NotSupportedValidateEndorserBlock
       Just LeiosEraDict ->
-        validateEraEndorserBlock cfg readTables lookupTxCache serialised st
+        validateEraEndorserBlock
+          cfg
+          readTables
+          lookupTxCache
+          recordTxCache
+          whetherContinue
+          serialised
+          st
 
 -- | Decode an endorser block of an era with endorser blocks.
 decodeEndorserBlock ::
@@ -160,23 +168,25 @@ validateEraEndorserBlock ::
   LedgerConfig (ShelleyBlock proto era) ->
   ReadLedgerTables m (ShelleyBlock proto era) ->
   LookupTxCache m ->
+  RecordTxCache m ->
+  m WhetherContinue ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m EbValidation
-validateEraEndorserBlock cfg readTables lookupTxCache serialised st =
+  m (Either ValidateEndorserBlockError ValidationSummary)
+validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache whetherContinue serialised st =
   case decodeEndorserBlock serialised of
-    Left err -> pure $ invalid err
+    Left err -> pure . Left $ InvalidEndorserBlock err
     Right eb -> do
       -- The ledger state with the inputs of all the transactions.
       values <- readTables $ endorserBlockKeys eb
       let nes = shelleyLedgerState $ stowLedgerTables (st `withLedgerTables` values)
       case mkInitEbReBuilderState nes (eb ^. referencesEndorserBlockL) of
-        Left err -> pure $ invalid err
+        Left err -> pure . Left $ InvalidEndorserBlock err
         Right reBuilder -> do
           -- Determine which txs we can just reapply
           let txHashes = map (extractHash . fst) (referencesOf eb)
           validatedBefore <- lookupTxCache protocolVersion txHashes
-          pure . go 0 reBuilder $
+          go 0 reBuilder (MkValidationSummary 0 0) IntMap.empty $
             zip3 txHashes (transactionsOf eb) validatedBefore
  where
   globals = shelleyLedgerGlobals cfg
@@ -184,19 +194,44 @@ validateEraEndorserBlock cfg readTables lookupTxCache serialised st =
   -- The endorser block's slot is also its announcer's.
   slot = fromWithOrigin (SlotNo 0) (getTipSlot st)
 
-  protocolVersion = toVersionWord16 . SL.pvMajor $ getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
+  protocolVersion =
+    toVersionWord16 . SL.pvMajor $
+      getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
 
-  go off reBuilder = \case
-    [] -> case finalizeEbReBuilder reBuilder of
+  -- With the offset of the next transaction, and the transactions validated in
+  -- full so far.
+  go off reBuilder summary validated = \case
+    [] -> finish validated $ case finalizeEbReBuilder reBuilder of
       Left err -> invalid err
-      Right _ -> EbAllTxsApplied
+      Right _ -> Right summary
     (txHash, tx, cached) : rest ->
-      case snocTxEbReBuilder globals reBuilder (supply reBuilder tx cached) of
-        EbReBuilderSuccess reBuilder' _vtx
-          | cached -> EbTxReapplied $ go (off + 1) reBuilder' rest
-          | otherwise -> EbTxValidated protocolVersion off txHash $ go (off + 1) reBuilder' rest
-        EbReBuilderError err _vtx -> invalid err
-        EbReBuilderTxError ix err -> invalid $ EndorsedTxInvalid ix err
+      whetherContinue >>= \case
+        StopValidating -> finish validated $ Left ValidationStopped
+        ContinueValidating ->
+          case snocTxEbReBuilder globals reBuilder (supply reBuilder tx cached) of
+            EbReBuilderSuccess reBuilder' _vtx
+              | cached ->
+                  go
+                    (off + 1)
+                    reBuilder'
+                    summary{summaryReapplied = summaryReapplied summary + 1}
+                    validated
+                    rest
+              | otherwise ->
+                  go
+                    (off + 1)
+                    reBuilder'
+                    summary{summaryValidated = summaryValidated summary + 1}
+                    (IntMap.insert off txHash validated)
+                    rest
+            EbReBuilderError err _vtx -> finish validated $ invalid err
+            EbReBuilderTxError ix err -> finish validated . invalid $ EndorsedTxInvalid ix err
+
+  -- However validating ended, so that validating the block again only
+  -- reapplies these.
+  finish validated result = do
+    unless (IntMap.null validated) $ recordTxCache protocolVersion validated
+    pure result
 
   -- The tx cache records only that a tx validated, not its 'SL.ValidatedTx'.
   --
@@ -208,8 +243,8 @@ validateEraEndorserBlock cfg readTables lookupTxCache serialised st =
          in Left $ SL.unsafeMakeValidatedTx globals (SL.mkMempoolEnv nes slot) (SL.mkMempoolState nes) tx
     | otherwise = Right tx
 
-  invalid :: (Eq e, Show e, Typeable e) => e -> EbValidation
-  invalid = EbRejected . InvalidEndorserBlock
+  invalid :: (Eq e, Show e, Typeable e) => e -> Either ValidateEndorserBlockError a
+  invalid = Left . InvalidEndorserBlock
 
 referencesOf :: EraEndorserBlock era => EndorserBlock era -> [(SafeHash EraIndependentTx, Word32)]
 referencesOf eb = IsList.toList (eb ^. referencesEndorserBlockL . txRefsEbReferencesG)
