@@ -1594,6 +1594,25 @@ instance
                 $ blockPrevHash blk
             )
       ]
+  forMachine _dtal (TraceForgedCertifyingBlock slotNo rbHash announcingPoint ebHash) =
+    mconcat
+      [ "kind" .= String "TraceForgedCertifyingBlock"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "block" .= String (renderHeaderHash (Proxy @blk) rbHash)
+      , "announcingBlock" .= String (renderRealPoint announcingPoint)
+      , "endorserBlock" .= String (Crypto.hashToTextAsHex ebHash)
+      ]
+  forMachine _dtal (TraceForgeNotCertifiable slotNo notCertifiable) =
+    mconcat
+      [ "kind" .= String "TraceForgeNotCertifiable"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "reason" .= String (showT notCertifiable)
+      ]
+  forMachine _dtal (TraceForgeNoLeiosCert announcingPoint) =
+    mconcat
+      [ "kind" .= String "TraceForgeNoLeiosCert"
+      , "announcingBlock" .= String (renderRealPoint announcingPoint)
+      ]
   forMachine _dtal (TraceForgedEndorserBlock slotNo rbHash eb ebMeasure) =
     mconcat
       [ "kind" .= String "TraceForgedEndorserBlock"
@@ -1717,6 +1736,23 @@ instance
       <> showT (unSlotNo mpSlot)
   forHuman (TraceForgedBlock slotNo _ _ _ _) =
     "Forged block in slot " <> showT (unSlotNo slotNo)
+  forHuman (TraceForgedCertifyingBlock slotNo _ announcingPoint ebHash) =
+    "Forged a block in slot "
+      <> showT (unSlotNo slotNo)
+      <> " that certifies endorser block "
+      <> Crypto.hashToTextAsHex ebHash
+      <> ", announced by "
+      <> renderRealPointAsPhrase announcingPoint
+  forHuman (TraceForgeNotCertifiable slotNo notCertifiable) =
+    "The block in slot "
+      <> showT (unSlotNo slotNo)
+      <> " cannot certify an endorser block: "
+      <> showT notCertifiable
+  forHuman (TraceForgeNoLeiosCert announcingPoint) =
+    "Not certifying the endorser block announced by "
+      <> renderRealPointAsPhrase announcingPoint
+      <> ", because the node did not aggregate a quorum of votes for it before"
+      <> " the vote deadline"
   forHuman (TraceForgedEndorserBlock slotNo rbHash eb _) =
     "Forged endorser block in slot "
       <> showT (unSlotNo slotNo)
@@ -1786,6 +1822,9 @@ instance
     [ IntM "forgedSlotLast" (fromIntegral $ unSlotNo slot)
     , CounterM "Forge.forged" Nothing
     ]
+  asMetrics TraceForgedCertifyingBlock{} = []
+  asMetrics TraceForgeNotCertifiable{} = []
+  asMetrics TraceForgeNoLeiosCert{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
     [CounterM "Forge.didnt-adopt" Nothing]
@@ -1827,6 +1866,12 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgingMempoolSnapshot"]
   namespaceFor TraceForgedBlock{} =
     Namespace [] ["ForgedBlock"]
+  namespaceFor TraceForgedCertifyingBlock{} =
+    Namespace [] ["ForgedCertifyingBlock"]
+  namespaceFor TraceForgeNotCertifiable{} =
+    Namespace [] ["ForgeNotCertifiable"]
+  namespaceFor TraceForgeNoLeiosCert{} =
+    Namespace [] ["ForgeNoLeiosCert"]
   namespaceFor TraceForgedEndorserBlock{} =
     Namespace [] ["ForgedEndorserBlock"]
   namespaceFor TraceDidntAdoptBlock{} =
@@ -1853,6 +1898,9 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgeTickedLedgerState"]) _ = Just Debug
   severityFor (Namespace _ ["ForgingMempoolSnapshot"]) _ = Just Debug
   severityFor (Namespace _ ["ForgedBlock"]) _ = Just Info
+  severityFor (Namespace _ ["ForgedCertifyingBlock"]) _ = Just Info
+  severityFor (Namespace _ ["ForgeNotCertifiable"]) _ = Just Debug
+  severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
   severityFor (Namespace _ ["ForgedInvalidBlock"]) _ = Just Error
@@ -2050,6 +2098,29 @@ instance MetaTrace (TraceForgeEvent blk) where
         , "\n"
         , "  * ForgedInvalidBlock (hopefully never, this would indicate a bug)"
         ]
+  documentFor (Namespace _ ["ForgedCertifyingBlock"]) =
+    Just $
+      mconcat
+        [ "We forged a block that contains a Leios certificate. We record the"
+        , " current slot number, the hash of the forged block, the point of the"
+        , " block that announces the certified endorser block, and the hash of"
+        , " that endorser block."
+        ]
+  documentFor (Namespace _ ["ForgeNotCertifiable"]) =
+    Just $
+      mconcat
+        [ "The block in this slot cannot certify an endorser block. We record"
+        , " the current slot number and the reason. The node checks this first,"
+        , " in each slot where it leads."
+        ]
+  documentFor (Namespace _ ["ForgeNoLeiosCert"]) =
+    Just $
+      mconcat
+        [ "The block in this slot can certify the endorser block that the block"
+        , " at this point announces. But the node did not aggregate a quorum of"
+        , " votes for it before the vote deadline, so it has no certificate and"
+        , " the forged block certifies nothing."
+        ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =
     Just $
       mconcat
@@ -2107,6 +2178,9 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgeTickedLedgerState"]
     , Namespace [] ["ForgingMempoolSnapshot"]
     , Namespace [] ["ForgedBlock"]
+    , Namespace [] ["ForgedCertifyingBlock"]
+    , Namespace [] ["ForgeNotCertifiable"]
+    , Namespace [] ["ForgeNoLeiosCert"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
     , Namespace [] ["ForgedInvalidBlock"]
@@ -2661,6 +2735,10 @@ forMachineObjectDiffusionInbound = \case
       [ "kind" .= String "TraceObjectDiffusionInboundCannotRequestMoreObjects"
       , "payload" .= String (Text.pack . show $ payload)
       ]
+  TraceObjectDiffusionInboundServerIdle ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionInboundServerIdle"
+      ]
 
 asMetricsObjectDiffusionInbound ::
   Text.Text ->
@@ -2706,6 +2784,8 @@ namespaceForObjectDiffusionInbound = \case
     Namespace [] ["TraceObjectDiffusionInboundCanRequestMoreObjects"]
   TraceObjectDiffusionInboundCannotRequestMoreObjects _ ->
     Namespace [] ["TraceObjectDiffusionInboundCannotRequestMoreObjects"]
+  TraceObjectDiffusionInboundServerIdle ->
+    Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
 
 documentForObjectDiffusionInbound :: Namespace a -> Maybe Text.Text
 documentForObjectDiffusionInbound = \case
@@ -2728,6 +2808,10 @@ documentForObjectDiffusionInbound = \case
     Just
       "No more objects can be requested from the peer for now; the payload is how\
       \ many are already in flight."
+  Namespace _ ["TraceObjectDiffusionInboundServerIdle"] ->
+    Just
+      "The server reported that it has no object IDs after its current cursor.\
+      \ All previously advertised objects have been processed before this event can be emitted."
   _ -> Nothing
 
 severityForObjectDiffusionInbound :: Namespace a -> Maybe SeverityS
@@ -2737,6 +2821,7 @@ severityForObjectDiffusionInbound = \case
   Namespace _ ["TraceObjectDiffusionInboundRecvControlMessage"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundCanRequestMoreObjects"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundCannotRequestMoreObjects"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionInboundServerIdle"] -> Just Info
   _ -> Nothing
 
 allNamespacesObjectDiffusionInbound :: [Namespace a]
@@ -2746,6 +2831,7 @@ allNamespacesObjectDiffusionInbound =
   , Namespace [] ["TraceObjectDiffusionInboundRecvControlMessage"]
   , Namespace [] ["TraceObjectDiffusionInboundCanRequestMoreObjects"]
   , Namespace [] ["TraceObjectDiffusionInboundCannotRequestMoreObjects"]
+  , Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
   ]
 
 -- | Peras certificate diffusion, inbound side.
@@ -2788,6 +2874,10 @@ forMachineObjectDiffusionOutbound = \case
     mconcat
       [ "kind" .= String "TraceObjectDiffusionOutboundSendMsgReplyObjectIds"
       , "payload" .= String (Text.pack . show $ payload)
+      ]
+  TraceObjectDiffusionOutboundSendMsgServerIdle ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionOutboundSendMsgServerIdle"
       ]
   TraceObjectDiffusionOutboundRecvMsgRequestObjects payload ->
     mconcat
@@ -2834,6 +2924,8 @@ namespaceForObjectDiffusionOutbound = \case
     Namespace [] ["TraceObjectDiffusionOutboundRecvMsgRequestObjectIds"]
   TraceObjectDiffusionOutboundSendMsgReplyObjectIds _ ->
     Namespace [] ["TraceObjectDiffusionOutboundSendMsgReplyObjectIds"]
+  TraceObjectDiffusionOutboundSendMsgServerIdle ->
+    Namespace [] ["TraceObjectDiffusionOutboundSendMsgServerIdle"]
   TraceObjectDiffusionOutboundRecvMsgRequestObjects _ ->
     Namespace [] ["TraceObjectDiffusionOutboundRecvMsgRequestObjects"]
   TraceObjectDiffusionOutboundSendMsgReplyObjects _ ->
@@ -2849,6 +2941,9 @@ documentForObjectDiffusionOutbound = \case
   Namespace _ ["TraceObjectDiffusionOutboundSendMsgReplyObjectIds"] ->
     Just
       "The object ids about to be sent to the peer in reply."
+  Namespace _ ["TraceObjectDiffusionOutboundSendMsgServerIdle"] ->
+    Just
+      "No IDs became available before the bounded blocking wait expired."
   Namespace _ ["TraceObjectDiffusionOutboundRecvMsgRequestObjects"] ->
     Just
       "The peer asked for the objects with these ids."
@@ -2864,6 +2959,7 @@ severityForObjectDiffusionOutbound :: Namespace a -> Maybe SeverityS
 severityForObjectDiffusionOutbound = \case
   Namespace _ ["TraceObjectDiffusionOutboundRecvMsgRequestObjectIds"] -> Just Info
   Namespace _ ["TraceObjectDiffusionOutboundSendMsgReplyObjectIds"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionOutboundSendMsgServerIdle"] -> Just Info
   Namespace _ ["TraceObjectDiffusionOutboundRecvMsgRequestObjects"] -> Just Info
   Namespace _ ["TraceObjectDiffusionOutboundSendMsgReplyObjects"] -> Just Info
   Namespace _ ["TraceObjectDiffusionOutboundTerminated"] -> Just Info
@@ -2873,6 +2969,7 @@ allNamespacesObjectDiffusionOutbound :: [Namespace a]
 allNamespacesObjectDiffusionOutbound =
   [ Namespace [] ["TraceObjectDiffusionOutboundRecvMsgRequestObjectIds"]
   , Namespace [] ["TraceObjectDiffusionOutboundSendMsgReplyObjectIds"]
+  , Namespace [] ["TraceObjectDiffusionOutboundSendMsgServerIdle"]
   , Namespace [] ["TraceObjectDiffusionOutboundRecvMsgRequestObjects"]
   , Namespace [] ["TraceObjectDiffusionOutboundSendMsgReplyObjects"]
   , Namespace [] ["TraceObjectDiffusionOutboundTerminated"]
