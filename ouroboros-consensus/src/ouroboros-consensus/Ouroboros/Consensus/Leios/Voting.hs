@@ -444,7 +444,7 @@ voteInCurrentRounds env currentVar =
 
   -- Go on validating the round's endorser block while the round is current.
   whetherContinue current@MkCurrentRound{currentPoint} = do
-    stillCurrent <- pure True <* atomically (isCurrent current)
+    stillCurrent <- atomically (isCurrent current)
     if stillCurrent
       then ContinueValidating <$ traceWith votingTracer (TraceLeiosEbTxApplying currentPoint)
       else pure StopValidating
