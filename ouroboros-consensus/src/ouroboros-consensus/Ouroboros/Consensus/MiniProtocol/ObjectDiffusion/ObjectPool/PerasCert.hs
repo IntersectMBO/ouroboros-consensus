@@ -43,10 +43,6 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
 import qualified Ouroboros.Consensus.Storage.PerasCertDB.API as PerasCertDB
 import Ouroboros.Consensus.Util.IOLike (IOLike, MonadSTM (..))
 
--- | TODO: replace by `Data.Map.take` as soon as we move to GHC 9.8
-takeAscMap :: Int -> Map k v -> Map k v
-takeAscMap n = Map.fromDistinctAscList . take n . Map.toAscList
-
 -------------------------------------------------------------------------------
 -- Readers
 -------------------------------------------------------------------------------
@@ -57,7 +53,7 @@ makePerasCertPoolReader ::
   , IsPerasCert (PerasCert blk) blk
   ) =>
   ( PerasRoundNo ->
-    STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+    STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
   ) ->
   ObjectPoolReader PerasRoundNo (PerasCert blk) PerasRoundNo m
 makePerasCertPoolReader getCertsAfterSTM =
@@ -69,10 +65,14 @@ makePerasCertPoolReader getCertsAfterSTM =
         if Map.null certsAfterLastKnownNoLimit
           then pure Nothing
           else pure . Just $ do
-            let certsAfterLastKnown = takeAscMap (fromIntegral limit) certsAfterLastKnownNoLimit
-            traverse
-              (\loadCertAction -> (vpcCert . forgetArrivalTime) <$> loadCertAction)
-              certsAfterLastKnown
+            let go 0 _ = pure []
+                go _ [] = pure []
+                go n ((r, loadCert) : rest) = do
+                  cert <- loadCert
+                  case cert of
+                    Nothing -> go n rest
+                    Just c -> ((r, vpcCert (forgetArrivalTime c)) :) <$> go (n - 1) rest
+            Map.fromDistinctAscList <$> go limit (Map.toAscList certsAfterLastKnownNoLimit)
     }
 
 makeTestPerasCertPoolReaderFromCertDB ::
