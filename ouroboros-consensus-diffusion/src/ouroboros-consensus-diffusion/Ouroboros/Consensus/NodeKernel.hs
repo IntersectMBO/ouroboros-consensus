@@ -97,6 +97,7 @@ import Ouroboros.Consensus.Leios.FreshBytes
   , addFresh
   , closureCredit
   , freshMaxBytesFromView
+  , freshWindow
   , maxBlockBodyBytes
   , newFreshBytes
   , newestFirst
@@ -161,7 +162,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , ValidAnnouncement (..)
-  , maxAnnouncementAgeSend
   , validHeaderAnnouncement
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
@@ -719,7 +719,7 @@ initNodeKernel
     -- selection already attached to its header. Starts at the tip, so a
     -- restart refills nothing.
     freshBytes <-
-      newFreshBytes (maxAnnouncementAgeSend leiosAnnouncementAgeLimits) . AF.headSlot
+      newFreshBytes freshWindow . AF.headSlot
         =<< atomically (ChainDB.getCurrentChain chainDB)
     void $
       forkLinkedWatcher registry "NodeKernel.freshBytes" $
@@ -752,11 +752,7 @@ initNodeKernel
               now <- systemTimeCurrent systemTime
               atomically $
                 addFresh freshBytes $
-                  closureCredit
-                    (maxAnnouncementAgeSend leiosAnnouncementAgeLimits)
-                    now
-                    from
-                    closure
+                  closureCredit freshWindow now from closure
             AcquiredEbTxs{} -> pure ()
 
     -- The most one announcement can carry follows the ledger: a parameter

@@ -106,7 +106,7 @@ import Ouroboros.Consensus.Leios.AnnounceState
   , onValidAnnouncement
   , pruneAnnounceState
   )
-import Ouroboros.Consensus.Leios.FreshBytes (closureCredit)
+import Ouroboros.Consensus.Leios.FreshBytes (closureCredit, freshWindow)
 import Ouroboros.Consensus.Leios.NotifyLog
   ( NotifyLog
   , appendNotifyLog
@@ -144,7 +144,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   , ValidAnnouncement (..)
   , defaultLeiosAnnouncementAgeLimits
   , maxAnnouncementAgeRecv
-  , maxAnnouncementAgeSend
   , mkAnnouncingHeader
   , mkLeiosAnnouncementAgeLimits
   )
@@ -1190,15 +1189,15 @@ instance Arbitrary AcquiredClosure where
         , (4, AnnouncedAgo <$> oneof [pure w, pure (w + 1), pure (w - 1), choose (0, 2 * w)])
         ]
    where
-    w = round (maxAnnouncementAgeSend defaultLeiosAnnouncementAgeLimits)
+    w = round freshWindow
   shrink (AcquiredClosure gap n from) =
     [AcquiredClosure gap' n from | gap' <- shrink gap]
       ++ [AcquiredClosure gap n' from | n' <- shrink n]
       ++ [AcquiredClosure gap n Forged | from /= Forged]
 
 -- | Emitted as LeiosFetch would, the acquisitions refill the running node's
--- fresh bytes by what 'closureCredit' gives at each one's time, under the
--- node's announcement relay age.
+-- fresh bytes by what 'closureCredit' gives at each one's time, under
+-- 'freshWindow'.
 prop_closureFreshBytes :: [AcquiredClosure] -> Property
 prop_closureFreshBytes closures =
   runSimOrThrow $ withNode (VerifyingTime 0) nullTracer $ \node -> do
@@ -1211,7 +1210,7 @@ prop_closureFreshBytes closures =
             Unannounced -> AcquiredFetched SNothing
             AnnouncedAgo a -> AcquiredFetched (SJust (RelativeTime (realToFrac now - fromIntegral a)))
       atomically $ emitLeiosAcquisition (nodeLeiosAcquisitions node) (AcquiredEb somePoint 1000 n from)
-      pure (closureCredit (maxAnnouncementAgeSend defaultLeiosAnnouncementAgeLimits) at from n)
+      pure (closureCredit freshWindow at from n)
     threadDelay 0.001
     got <- atomically $ getFreshBytes (nodeKernel node)
     pure $ counterexample (show credits) (got === sum credits)
