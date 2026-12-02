@@ -188,7 +188,7 @@ data ClosureFrom = Forged | Unannounced | AnnouncedAgo NominalDiffTime
 
 instance Arbitrary Closure where
   arbitrary = do
-    w <- elements [1, 7, 300]
+    w <- elements [1, 7, 20, 300]
     now <- RelativeTime . fromIntegral <$> choose (0 :: Int, 100000)
     from <-
       frequency

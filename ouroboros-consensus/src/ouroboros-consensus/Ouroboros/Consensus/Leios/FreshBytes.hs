@@ -14,11 +14,12 @@
 --   node first holds its body ('closureCredit'), since an announcement does not
 --   carry it.
 --
--- Fresh means at most the window after the slot's wall-clock onset, the age up
--- to which endorser block announcements are relayed; older blocks are catch-up
--- and refill nothing. Both halves judge by that one window.
+-- Fresh means at most 'freshWindow' after the slot's wall-clock onset; older
+-- blocks and closures are catch-up and refill nothing. Both halves judge by
+-- that one window.
 module Ouroboros.Consensus.Leios.FreshBytes
   ( FreshBytes
+  , freshWindow
   , newFreshBytes
   , readFreshBytes
   , adoptedBytes
@@ -41,6 +42,12 @@ import Ouroboros.Consensus.Protocol.Abstract (LedgerView)
 import Ouroboros.Consensus.Util.IOLike
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Ouroboros.Network.Block (HasHeader)
+
+-- | How long after its slot's onset a block or a closure still refills: the
+-- certification span under the current parameters (14 s) plus about 5 s for
+-- the announcing block to propagate.
+freshWindow :: NominalDiffTime
+freshWindow = 20
 
 -- | The window, the counter and the newest adopted slot it has considered.
 data FreshBytes m = FreshBytes
