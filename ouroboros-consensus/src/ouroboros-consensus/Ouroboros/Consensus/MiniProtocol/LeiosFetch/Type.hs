@@ -161,7 +161,7 @@ txsBitmapTotalWidth maxTxs =
 -- | @txsBitmapFromTxIndices maxTxs@ names these offsets in a bitmap sized off
 -- @maxTxs@: the node's design ceiling on an endorser block's tx count, so the
 -- bitmap can never be asked to name an offset no endorser block can have.
-txsBitmapFromTxIndices :: Int -> NEIntSet -> Except String TxsBitmap
+txsBitmapFromTxIndices :: Int -> NEIntSet -> Except SparseBitmap.SparseBitmapError TxsBitmap
 txsBitmapFromTxIndices maxTxs = SparseBitmap.fromIndices txsBitmapChunkWidth (txsBitmapTotalWidth maxTxs)
 
 txsBitmapToTxIndices :: TxsBitmap -> NEIntSet

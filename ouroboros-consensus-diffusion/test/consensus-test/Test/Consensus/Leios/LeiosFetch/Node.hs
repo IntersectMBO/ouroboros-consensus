@@ -1682,7 +1682,7 @@ txsBitmapNaming offsets =
   case NEIntSet.nonEmptySet (IntSet.fromList offsets) of
     Nothing -> error "txsBitmapNaming: no offsets"
     Just set -> case runExcept (txsBitmapFromTxIndices maxTxsPerEndorserBlock set) of
-      Left err -> error $ "txsBitmapNaming: " <> err
+      Left err -> error $ "txsBitmapNaming: " <> show err
       Right txsBitmap -> txsBitmap
 
 {-------------------------------------------------------------------------------

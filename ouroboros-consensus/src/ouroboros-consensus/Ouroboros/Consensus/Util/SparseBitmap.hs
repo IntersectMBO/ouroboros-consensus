@@ -4,13 +4,36 @@
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | A non-empty, sparse or chunked bitmap.
+-- | A sparse bitmap: a non-empty set of absolute indices in @[0, totalWidth)@,
+-- stored as a map from chunk index to that chunk's dense
+-- 'NEBitmap.NonEmptyBitmap', each chunk covering @chunkWidth@ indices (the
+-- last chunk may be narrower, covering whatever remains). Only chunks naming
+-- at least one index are stored, so a bitmap over a wide total width still
+-- costs one dense chunk per non-empty chunk, not one over the whole width.
+--
+-- Two independent ways in, one out:
+--
+-- * 'fromIndices' builds one from a set of absolute indices, or
+-- * 'decodeCbor' \/ 'encodeCbor' round-trips one through the wire's CBOR map
+--   of chunk index to chunk bytes.
+--
+-- Both construction paths can fail: 'fromIndices' via 'SparseBitmapError' (a
+-- bad chunk or total width, or an index outside it), and 'decodeCbor' on the
+-- same grounds plus 'SizedNEIntMapError' for the generic non-empty-map shape
+-- (too many entries, none at all, or keys out of order).
+--
+-- 'propSparseBitmap' checks the invariants every 'SparseBitmap' must uphold:
+-- round-tripping through 'fromIndices' \/ 'toIndices' and through
+-- 'encodeCbor' \/ 'decodeCbor', and that 'popCount' agrees with the number of
+-- set indices.
 --
 -- Intended for qualified import:
 --
 -- > import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
 module Ouroboros.Consensus.Util.SparseBitmap
   ( SparseBitmap
+  , SparseBitmapError (..)
+  , SizedNEIntMapError (..)
   , fromIndices
   , toIndices
   , popCount
@@ -27,6 +50,7 @@ import qualified Codec.CBOR.Encoding as CBOR
 import qualified Codec.CBOR.Read as CBOR
 import qualified Codec.CBOR.Write as CBOR
 import Control.DeepSeq (NFData (rnf))
+import Control.Exception (Exception)
 import Control.Monad (foldM, unless, when)
 import Control.Monad.Except (Except, runExcept, throwError)
 import qualified Data.Bitmap.Strict.NonEmpty as NEBitmap
@@ -56,12 +80,35 @@ data SparseBitmap = SparseBitmap
 instance NFData SparseBitmap where
   rnf SparseBitmap{..} = rnf sbMap `seq` rnf sbChunkWidth `seq` rnf sbTotalWidth
 
+-- | Why 'fromIndices' or 'decodeCbor' rejected their arguments. The
+-- @Internal@-prefixed constructor signals a bug in 'SparseBitmap' itself: it
+-- is not reachable by any caller's input.
+data SparseBitmapError
+  = -- | the invalid chunk width
+    NonPositiveChunkWidth !Int
+  | -- | the invalid total width
+    NonPositiveTotalWidth !Int
+  | -- | the negative index
+    NegativeIndex !Int
+  | -- | the index, and the total width it is not below
+    IndexNotBelowTotalWidth !Int !Int
+  | -- | the negative chunk index
+    NegativeChunkIndex !Int
+  | -- | the chunk index, and the last valid chunk index it exceeds
+    ChunkIndexTooLarge !Int !Int
+  | -- | the chunk width an index within a chunk is not below: impossible,
+    -- since 'chunkPart' derives it via @divMod chunkWidth@
+    InternalIndexNotBelowChunkWidth !Int
+  deriving (Eq, Show)
+
+instance Exception SparseBitmapError
+
 -- | @fromIndices width totalWidth indices@ constructs a sparse bitmap @totalWidth@ long from absolute bit indices.
 --
 -- Fails if 'width' or 'totalWidth' is non-positive or an index in @indices@ is outside @[0, totalWidth)@.
-fromIndices :: Int -> Int -> NEIntSet -> Except String SparseBitmap
-fromIndices chunkWidth _ _ | chunkWidth <= 0 = throwError "SparseBitmap: chunk width must be positive"
-fromIndices _ totalWidth _ | totalWidth <= 0 = throwError "SparseBitmap: total width must be positive"
+fromIndices :: Int -> Int -> NEIntSet -> Except SparseBitmapError SparseBitmap
+fromIndices chunkWidth _ _ | chunkWidth <= 0 = throwError (NonPositiveChunkWidth chunkWidth)
+fromIndices _ totalWidth _ | totalWidth <= 0 = throwError (NonPositiveTotalWidth totalWidth)
 fromIndices chunkWidth totalWidth indices = do
   let (first NEList.:| rest) = NEIntSet.toAscList indices
   (firstChunkIndex, firstIndexInChunk) <- chunkPart first
@@ -80,17 +127,16 @@ fromIndices chunkWidth totalWidth indices = do
 
   pure $ SparseBitmap chunks chunkWidth totalWidth
  where
-  mkBitmap :: Int -> NEIntSet -> Except String NEBitmap.NonEmptyBitmap
+  mkBitmap :: Int -> NEIntSet -> Except SparseBitmapError NEBitmap.NonEmptyBitmap
   mkBitmap width idxs =
     case NEBitmap.fromIndices width (fmap fromIntegral (NEIntSet.toAscList idxs) :: NonEmpty Word16) of
-      Nothing -> throwError $ "SparseBitmap: an index is not below the chunk width " <> show width
+      Nothing -> throwError (InternalIndexNotBelowChunkWidth width)
       Just bitmap -> pure bitmap
 
-  chunkPart :: Int -> Except String (Int, Int)
+  chunkPart :: Int -> Except SparseBitmapError (Int, Int)
   chunkPart index
-    | index < 0 = throwError $ "SparseBitmap: index " <> show index <> " must be non-negative"
-    | index >= totalWidth =
-        throwError $ "SparseBitmap: index " <> show index <> " must be below the total width"
+    | index < 0 = throwError (NegativeIndex index)
+    | index >= totalWidth = throwError (IndexNotBelowTotalWidth index totalWidth)
   chunkPart index =
     let (chunkIndex, indexInChunk) = index `divMod` chunkWidth
      in pure (chunkIndex, indexInChunk)
@@ -145,8 +191,8 @@ encodeCbor encodeIndex SparseBitmap{..} =
 -- that its padding bits are clear.
 decodeCbor :: Int -> Int -> CBOR.Decoder s Int -> CBOR.Decoder s SparseBitmap
 decodeCbor chunkWidth totalWidth decodeIndex
-  | chunkWidth <= 0 = fail "SparseBitmap: chunk width must be positive"
-  | totalWidth <= 0 = fail "SparseBitmap: total width must be positive"
+  | chunkWidth <= 0 = fail . show $ NonPositiveChunkWidth chunkWidth
+  | totalWidth <= 0 = fail . show $ NonPositiveTotalWidth totalWidth
   | otherwise = do
       chunks <-
         decodeSizedNEIntMap
@@ -161,14 +207,11 @@ decodeCbor chunkWidth totalWidth decodeIndex
   decodeChunkIndex = do
     chunkIndex <- decodeIndex
     when (chunkIndex < 0) $
-      fail $
-        "SparseBitmap: chunk index " <> show chunkIndex <> " must be non-negative"
+      fail . show $
+        NegativeChunkIndex chunkIndex
     when (chunkIndex > lastChunkIndex') $
-      fail $
-        "SparseBitmap: chunk index "
-          <> show chunkIndex
-          <> " must be less or equal to "
-          <> show lastChunkIndex'
+      fail . show $
+        ChunkIndexTooLarge chunkIndex lastChunkIndex'
     pure chunkIndex
 
   decodeBitmap chunkIndex = do
@@ -191,6 +234,18 @@ encodeSizedNEIntMap encodeKey encodeValue =
       (\key value rest -> encodeKey key <> encodeValue value <> rest)
       CBOR.encodeBreak
 
+-- | Why 'decodeSizedNEIntMap' rejected its arguments or the CBOR it decoded.
+data SizedNEIntMapError
+  = -- | the non-positive maximum entry count
+    NonPositiveMaxEntries !Int
+  | -- | the maximum entry count the map exceeds
+    TooManyEntries !Int
+  | NoEntries
+  | KeysNotStrictlyAscending
+  deriving (Eq, Show)
+
+instance Exception SizedNEIntMapError
+
 -- | @decodeSizedNEIntMap maxEntries decodeKey decodeValue@
 -- decodes a non-empty CBOR map containing at most @maxEntries@ entries. Both
 -- definite- and indefinite-length maps are accepted.
@@ -204,17 +259,14 @@ decodeSizedNEIntMap ::
   (Int -> CBOR.Decoder s a) ->
   CBOR.Decoder s (NEIntMap a)
 decodeSizedNEIntMap maxEntries decodeKey decodeValue
-  | maxEntries <= 0 = fail "SizedNEIntMap: maximum size must be positive"
+  | maxEntries <= 0 = fail . show $ NonPositiveMaxEntries maxEntries
   | otherwise =
       CBOR.decodeMapLenOrIndef >>= \case
         Just entryCount -> decodeDefinite entryCount
         Nothing -> decodeIndefinite
  where
-  tooManyEntries = "SizedNEIntMap: map must have at most " <> show maxEntries <> " entries"
-  zeroEntries = "SizedNEIntMap: map must have at least one entry"
-
-  decodeDefinite entryCount | entryCount > maxEntries = fail tooManyEntries
-  decodeDefinite entryCount | entryCount == 0 = fail zeroEntries
+  decodeDefinite entryCount | entryCount > maxEntries = fail . show $ TooManyEntries maxEntries
+  decodeDefinite entryCount | entryCount == 0 = fail . show $ NoEntries
   decodeDefinite entryCount = do
     (firstKey, firstValue) <- decodeEntry
     go (entryCount - 1) firstKey (NEIntMap.singleton firstKey firstValue)
@@ -226,7 +278,7 @@ decodeSizedNEIntMap maxEntries decodeKey decodeValue
 
   decodeIndefinite =
     CBOR.decodeBreakOr >>= \case
-      True -> fail zeroEntries
+      True -> fail . show $ NoEntries
       False -> do
         (firstKey, firstValue) <- decodeEntry
         go 1 firstKey (NEIntMap.singleton firstKey firstValue)
@@ -235,7 +287,7 @@ decodeSizedNEIntMap maxEntries decodeKey decodeValue
       CBOR.decodeBreakOr >>= \case
         True -> pure acc
         False
-          | entriesRead >= maxEntries -> fail tooManyEntries
+          | entriesRead >= maxEntries -> fail . show $ TooManyEntries maxEntries
           | otherwise -> do
               (key, value) <- decodeIncreasingEntry previousKey
               go (entriesRead + 1) key (NEIntMap.insert key value acc)
@@ -243,7 +295,8 @@ decodeSizedNEIntMap maxEntries decodeKey decodeValue
   decodeIncreasingEntry previousKey = do
     key <- decodeKey
     when (key <= previousKey) $
-      fail "SizedNEIntMap: keys are not strictly ascending"
+      fail . show $
+        KeysNotStrictlyAscending
     value <- decodeValue key
     pure (key, value)
 
