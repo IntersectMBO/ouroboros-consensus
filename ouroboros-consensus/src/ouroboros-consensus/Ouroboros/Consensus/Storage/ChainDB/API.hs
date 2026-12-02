@@ -472,7 +472,7 @@ data ChainDB m blk = ChainDB
   -- be weightier than our current selection, this will trigger a fork switch.
   , getPerasCertsAfter ::
       PerasRoundNo ->
-      STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+      STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
   -- ^ Get all known Peras certs with a ticket number strictly greater than the
   -- given one, in ascending order. The values are 'm' actions to allow
   -- implementations with on-disk storage.
