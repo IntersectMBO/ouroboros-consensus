@@ -500,7 +500,7 @@ chunkPastBound =
 -- | What 'chunk0' decodes to: the bitmap naming offset 1.
 oneTxsBitmap :: TxsBitmap
 oneTxsBitmap =
-  either error id $ runExcept $ txsBitmapFromTxIndices codecMaxTxs (NEIntSet.singleton 1)
+  either (error . show) id $ runExcept $ txsBitmapFromTxIndices codecMaxTxs (NEIntSet.singleton 1)
 
 txsKey :: CBOR.Encoding
 txsKey = CBOR.encodeWord 4

@@ -2,6 +2,27 @@
 {-# LANGUAGE TupleSections #-}
 
 -- | Property-based tests for 'SparseBitmap'.
+--
+-- Three properties, each checking a different direction:
+--
+-- * @propSparseBitmap@: generates valid 'SparseBitmap's (from indices, or by
+--   decoding a freshly-encoded CBOR term) and checks
+--   'SparseBitmap.propSparseBitmap' holds for every one.
+-- * @fromIndices rejects invalid arguments@: generates arguments
+--   'SparseBitmap.fromIndices' must reject (a bad width, or an index outside
+--   it) paired with the exact 'SparseBitmapError' expected, and checks the
+--   actual failure matches structurally — both sides are typed values, no
+--   string matching involved.
+-- * @decodeCbor rejects invalid CBOR@: takes a valid, freshly-generated CBOR
+--   term and mutates it into each way a decoder must reject it (a bad width,
+--   a bad chunk index, too many or too few entries, out-of-order keys, or a
+--   malformed\/all-zero\/padding-violating chunk), paired with the expected
+--   message. 'Codec.CBOR.Decoding.Decoder' only reports failure as a
+--   'String' — there is no typed path through it — so here the expected
+--   message is still computed by @show@ing the same 'SparseBitmapError' \/
+--   'SizedNEIntMapError' value 'SparseBitmap.decodeCbor' itself would
+--   construct, rather than a hand-written literal, so the two sides can't
+--   drift independently.
 module Test.Consensus.Util.SparseBitmap (tests) where
 
 import qualified Codec.CBOR.ByteArray.Sliced as Sliced
@@ -19,6 +40,7 @@ import qualified Data.IntSet.NonEmpty as NEIntSet
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NEList
 import Data.Word (Word16)
+import Ouroboros.Consensus.Util.SparseBitmap (SizedNEIntMapError (..), SparseBitmapError (..))
 import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
 import Test.QuickCheck (chooseInt, listOf1, oneof, tabulate)
 import Test.Tasty (TestTree, testGroup)
@@ -89,21 +111,21 @@ genValidFromIndicesArgs = do
     Nothing -> error "listOf1 produced no indices"
     Just nonEmptyIndices -> pure $ FromIndicesArgs chunkWidth totalWidth nonEmptyIndices
 
-genInvalidFromIndicesArgs :: Gen (FromIndicesArgs, String, String)
+genInvalidFromIndicesArgs :: Gen (FromIndicesArgs, SparseBitmapError, String)
 genInvalidFromIndicesArgs =
   oneof
     [ do
         chunkWidth <- chooseInt (-256, 0)
         pure
           ( FromIndicesArgs chunkWidth 1 (NEIntSet.singleton 0)
-          , "SparseBitmap: chunk width must be positive"
+          , NonPositiveChunkWidth chunkWidth
           , "chunk width must be positive"
           )
     , do
         totalWidth <- chooseInt (-10000, 0)
         pure
           ( FromIndicesArgs 1 totalWidth (NEIntSet.singleton 0)
-          , "SparseBitmap: total width must be positive"
+          , NonPositiveTotalWidth totalWidth
           , "total width must be positive"
           )
     , do
@@ -111,7 +133,7 @@ genInvalidFromIndicesArgs =
         index <- chooseInt (-10000, -1)
         pure
           ( FromIndicesArgs chunkWidth 1 (NEIntSet.singleton index)
-          , "SparseBitmap: index " <> show index <> " must be non-negative"
+          , NegativeIndex index
           , "must be non-negative"
           )
     , do
@@ -119,7 +141,7 @@ genInvalidFromIndicesArgs =
         totalWidth <- chooseInt (1, 10000)
         pure
           ( FromIndicesArgs chunkWidth totalWidth (NEIntSet.singleton totalWidth)
-          , "SparseBitmap: index " <> show totalWidth <> " must be below the total width"
+          , IndexNotBelowTotalWidth totalWidth totalWidth
           , "must be below the total width"
           )
     ]
@@ -157,13 +179,13 @@ genInvalidDecodeCborArgs =
  where
   invalidateChunkWidth (DecodeCborArgs _ totalWidth cbor) =
     ( DecodeCborArgs 0 totalWidth cbor
-    , "SparseBitmap: chunk width must be positive"
+    , show (NonPositiveChunkWidth 0)
     , "chunk width must be positive"
     )
 
   invalidateTotalWidth (DecodeCborArgs chunkWidth _ cbor) =
     ( DecodeCborArgs chunkWidth 0 cbor
-    , "SparseBitmap: total width must be positive"
+    , show (NonPositiveTotalWidth 0)
     , "total width must be positive"
     )
 
@@ -177,7 +199,7 @@ genInvalidDecodeCborArgs =
       (label, _entries, mkMap) = mustBeValidCbor cbor
      in
       ( DecodeCborArgs chunkWidth totalWidth (mkMap [])
-      , "SizedNEIntMap: map must have at least one entry"
+      , show NoEntries
       , "empty " <> label
       )
 
@@ -191,7 +213,7 @@ genInvalidDecodeCborArgs =
         )
      in
       ( DecodeCborArgs chunkWidth totalWidth (mkMap (filledEntries <> [extraEntry]))
-      , "SizedNEIntMap: map must have at most " <> show (maxChunks chunkWidth totalWidth) <> " entries"
+      , show (TooManyEntries (maxChunks chunkWidth totalWidth))
       , "too many entries: " <> label
       )
    where
@@ -218,7 +240,7 @@ genInvalidDecodeCborArgs =
     case mustBeValidCbor cbor of
       (_label, (_, bitmap) : rest, mkMap) ->
         ( DecodeCborArgs chunkWidth totalWidth (mkMap ((CBOR.TInt (-1), bitmap) : rest))
-        , "SparseBitmap: chunk index -1 must be non-negative"
+        , show (NegativeChunkIndex (-1))
         , "chunk index must be non-negative"
         )
       _ -> error "must be non empty"
@@ -227,10 +249,7 @@ genInvalidDecodeCborArgs =
     case mustBeValidCbor cbor of
       (_label, (_, bitmap) : rest, mkMap) ->
         ( DecodeCborArgs chunkWidth totalWidth (mkMap ((CBOR.TInt invalidChunkIndex, bitmap) : rest))
-        , "SparseBitmap: chunk index "
-            <> show invalidChunkIndex
-            <> " must be less or equal to "
-            <> show lastChunkIndex'
+        , show (ChunkIndexTooLarge invalidChunkIndex lastChunkIndex')
         , "chunk index must be in range"
         )
       _ -> error "must be non empty"
@@ -250,7 +269,7 @@ genInvalidDecodeCborArgs =
       (_label, entry : _entries, mkMap) ->
         pure
           ( DecodeCborArgs chunkWidth totalWidth (mkMap [entry, entry])
-          , "SizedNEIntMap: keys are not strictly ascending"
+          , show KeysNotStrictlyAscending
           , "chunk indices must be ascending without duplicates"
           )
       _ -> error "must be non empty"
@@ -269,7 +288,7 @@ genInvalidDecodeCborArgs =
       (_label, entries, mkMap) ->
         pure
           ( DecodeCborArgs chunkWidth totalWidth (mkMap (reverse entries))
-          , "SizedNEIntMap: keys are not strictly ascending"
+          , show KeysNotStrictlyAscending
           , "chunk indices must be ascending"
           )
 
@@ -406,5 +425,6 @@ fromIndicesOrError (FromIndicesArgs chunkWidth totalWidth indices) =
   case runExcept (SparseBitmap.fromIndices chunkWidth totalWidth indices) of
     Left err ->
       error $
-        "positive chunk width, total width and non-empty indices must construct a SparseBitmap: " <> err
+        "positive chunk width, total width and non-empty indices must construct a SparseBitmap: "
+          <> show err
     Right sparseBitmap -> sparseBitmap

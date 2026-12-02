@@ -138,6 +138,7 @@ import Ouroboros.Consensus.Util.IOLike
   , tryPutMVar
   , writeTVar
   )
+import Ouroboros.Consensus.Util.SparseBitmap (SparseBitmapError)
 import Ouroboros.Network.ControlMessage (ControlMessage (..), ControlMessageSTM)
 
 -- | What every LeiosFetch client of the node shares.
@@ -222,7 +223,7 @@ data ExnLeiosFetchRequestInvariantViolated
   = -- | The request's jobs named no offsets at all.
     ExnLeiosBlockTxsRequestEmpty !LeiosPoint
   | -- | The request's offsets could not be named by a 'TxsBitmap'.
-    ExnLeiosBlockTxsRequestBitmap !LeiosPoint !String
+    ExnLeiosBlockTxsRequestBitmap !LeiosPoint !SparseBitmapError
   deriving Show
 
 instance Exception ExnLeiosFetchRequestInvariantViolated

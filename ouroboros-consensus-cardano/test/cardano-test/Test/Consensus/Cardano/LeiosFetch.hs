@@ -90,7 +90,7 @@ prop_nodeCodecMatchesCDDL =
     let genOffset = chooseInt (0, maxTxsPerEndorserBlock - 1)
     offset <- genOffset
     offsets <- listOf genOffset
-    either error pure $
+    either (error . show) pure $
       runExcept $
         txsBitmapFromTxIndices maxTxsPerEndorserBlock $
           NEIntSet.fromList (offset NEList.:| offsets)
