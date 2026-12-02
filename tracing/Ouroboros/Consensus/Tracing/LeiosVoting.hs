@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
@@ -11,44 +12,41 @@ import Cardano.Logging
 import Data.Aeson (Value (String), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Text as Text
-import Ouroboros.Consensus.Block (SlotNo (..))
+import Ouroboros.Consensus.Block (SlotNo (..), ValidationSummary (..))
 import Ouroboros.Consensus.Leios.Types
   ( LeiosPoint (..)
   , LeiosVote (..)
   , RankingBlockHash (..)
   , prettyLeiosPoint
   )
-import Ouroboros.Consensus.Leios.Voting
-  ( TraceLeiosVoting (..)
-  , ValidationSummary (..)
-  )
+import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting (..))
 
 instance LogFormatting TraceLeiosVoting where
   forMachine _dtal = \case
     TraceLeiosEbValidating point ->
       mconcat ["kind" .= String "EbValidating", pointFields point]
-    TraceLeiosEbValidated point summary ->
+    TraceLeiosEbValidated point summary duration ->
       mconcat
         [ "kind" .= String "EbValidated"
         , pointFields point
         , "reapplied" .= summaryReapplied summary
         , "validated" .= summaryValidated summary
-        , "duration" .= summaryDuration summary
+        , "duration" .= duration
         ]
-    TraceLeiosEbTxApplied point ->
-      mconcat ["kind" .= String "EbTxApplied", pointFields point]
-    TraceLeiosVoted vote ->
+    TraceLeiosEbTxApplying point ->
+      mconcat ["kind" .= String "EbTxApplying", pointFields point]
+    TraceLeiosVoted MkLeiosVote{voteAnnouncingRbHash = MkRankingBlockHash rbHash, voteSeatId} ->
       mconcat
         [ "kind" .= String "Voted"
-        , "rbHash" .= String (Text.pack (hashToStringAsHex (unRankingBlockHash (voteAnnouncingRbHash vote))))
-        , "seat" .= leiosSeatIndex (voteSeatId vote)
+        , "rbHash" .= String (Text.pack (hashToStringAsHex rbHash))
+        , "seat" .= leiosSeatIndex voteSeatId
         ]
     TraceLeiosNotVoted point reason ->
       mconcat ["kind" .= String "NotVoted", pointFields point, "reason" .= showT reason]
 
   forHuman = \case
     TraceLeiosEbValidating point -> "Validating endorser block " <> pretty point
-    TraceLeiosEbValidated point summary ->
+    TraceLeiosEbValidated point summary duration ->
       "Validated endorser block "
         <> pretty point
         <> ": reapplied "
@@ -56,10 +54,10 @@ instance LogFormatting TraceLeiosVoting where
         <> " transactions, validated "
         <> showT (summaryValidated summary)
         <> " in full, in "
-        <> showT (realToFrac (summaryDuration summary) * 1000 :: Double)
+        <> showT (realToFrac duration * 1000 :: Double)
         <> " ms"
-    TraceLeiosEbTxApplied point ->
-      "Applied a transaction of endorser block " <> pretty point
+    TraceLeiosEbTxApplying point ->
+      "Applying a transaction of endorser block " <> pretty point
     TraceLeiosVoted vote ->
       "Voted in seat " <> showT (leiosSeatIndex (voteSeatId vote))
     TraceLeiosNotVoted point reason ->
@@ -71,14 +69,14 @@ instance MetaTrace TraceLeiosVoting where
   namespaceFor = \case
     TraceLeiosEbValidating{} -> Namespace [] ["EbValidating"]
     TraceLeiosEbValidated{} -> Namespace [] ["EbValidated"]
-    TraceLeiosEbTxApplied{} -> Namespace [] ["EbTxApplied"]
+    TraceLeiosEbTxApplying{} -> Namespace [] ["EbTxApplying"]
     TraceLeiosVoted{} -> Namespace [] ["Voted"]
     TraceLeiosNotVoted{} -> Namespace [] ["NotVoted"]
 
   severityFor (Namespace _ ["EbValidating"]) _ = Just Info
   severityFor (Namespace _ ["EbValidated"]) _ = Just Info
   -- One per transaction of each endorser block the node validates.
-  severityFor (Namespace _ ["EbTxApplied"]) _ = Just Debug
+  severityFor (Namespace _ ["EbTxApplying"]) _ = Just Debug
   severityFor (Namespace _ ["Voted"]) _ = Just Info
   severityFor (Namespace _ ["NotVoted"]) _ = Just Info
   severityFor _ _ = Nothing
@@ -88,9 +86,9 @@ instance MetaTrace TraceLeiosVoting where
   documentFor (Namespace _ ["EbValidated"]) =
     Just
       "The node applied all transactions of an endorser block its tip announces, and may vote for it: how many it reapplied, as validated before, how many it validated in full, and how long that took in seconds."
-  documentFor (Namespace _ ["EbTxApplied"]) =
+  documentFor (Namespace _ ["EbTxApplying"]) =
     Just
-      "The node applied the next transaction of the endorser block it validates."
+      "The node is about to apply the next transaction of the endorser block it validates."
   documentFor (Namespace _ ["Voted"]) =
     Just "The node voted in a seat for the endorser block of an announcement."
   documentFor (Namespace _ ["NotVoted"]) =
@@ -100,7 +98,7 @@ instance MetaTrace TraceLeiosVoting where
   allNamespaces =
     [ Namespace [] ["EbValidating"]
     , Namespace [] ["EbValidated"]
-    , Namespace [] ["EbTxApplied"]
+    , Namespace [] ["EbTxApplying"]
     , Namespace [] ["Voted"]
     , Namespace [] ["NotVoted"]
     ]

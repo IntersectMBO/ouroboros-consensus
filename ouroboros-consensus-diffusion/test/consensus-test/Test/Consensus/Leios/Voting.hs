@@ -34,6 +34,7 @@ import Data.Traversable (for)
 import Ouroboros.Consensus.Block
   ( SlotNo
   , ValidateEndorserBlockError (..)
+  , ValidationSummary (..)
   , WithOrigin (..)
   , blockSlot
   )
@@ -58,11 +59,7 @@ import Ouroboros.Consensus.Leios.Types
   , mkEndorserBlock
   )
 import Ouroboros.Consensus.Leios.VoteState (getCertificate)
-import Ouroboros.Consensus.Leios.Voting
-  ( NotVotedReason (..)
-  , TraceLeiosVoting (..)
-  , ValidationSummary (..)
-  )
+import Ouroboros.Consensus.Leios.Voting (NotVotedReason (..), TraceLeiosVoting (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.Node.Tracers (Tracers' (..), nullTracers)
@@ -275,7 +272,7 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
         nullTracers
           { leiosVotingTracer = mkTracer $ \ev -> do
               case ev of
-                TraceLeiosEbTxApplied MkLeiosPoint{pointSlotNo} ->
+                TraceLeiosEbTxApplying MkLeiosPoint{pointSlotNo} ->
                   threadDelay (validating pointSlotNo)
                 _ -> pure ()
               atomically $ modifyTVar traced (ev :)
@@ -304,8 +301,8 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
           , certified
           , validated =
               reverse
-                [ (summaryReapplied, summaryValidated)
-                | TraceLeiosEbValidated _ MkValidationSummary{summaryReapplied, summaryValidated} <- evs
+                [ (summaryReapplied summary, summaryValidated summary)
+                | TraceLeiosEbValidated _ summary _ <- evs
                 ]
           , validatedAfter
           }

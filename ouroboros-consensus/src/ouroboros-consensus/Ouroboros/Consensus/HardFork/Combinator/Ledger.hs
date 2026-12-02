@@ -371,28 +371,39 @@ instance
     LedgerConfig (HardForkBlock xs) ->
     ReadLedgerTables m (HardForkBlock xs) ->
     LookupTxCache m ->
+    RecordTxCache m ->
+    m WhetherContinue ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m EbValidation
-  validateEndorserBlock cfg readTables lookupTxCache serialised (HardForkLedgerState st) =
-    hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
-   where
-    cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
+    m (Either ValidateEndorserBlockError ValidationSummary)
+  validateEndorserBlock
+    cfg
+    readTables
+    lookupTxCache
+    recordTxCache
+    whetherContinue
+    serialised
+    (HardForkLedgerState st) =
+      hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
+     where
+      cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
 
-    validateIn ::
-      SingleEraBlock x =>
-      Index xs x ->
-      WrapLedgerConfig x ->
-      Flip LedgerState EmptyMK x ->
-      K (m EbValidation) x
-    validateIn idx (WrapLedgerConfig cfg') (Flip st') =
-      K $
-        validateEndorserBlock
-          cfg'
-          (readTablesOfEra idx readTables)
-          lookupTxCache
-          serialised
-          st'
+      validateIn ::
+        SingleEraBlock x =>
+        Index xs x ->
+        WrapLedgerConfig x ->
+        Flip LedgerState EmptyMK x ->
+        K (m (Either ValidateEndorserBlockError ValidationSummary)) x
+      validateIn idx (WrapLedgerConfig cfg') (Flip st') =
+        K $
+          validateEndorserBlock
+            cfg'
+            (readTablesOfEra idx readTables)
+            lookupTxCache
+            recordTxCache
+            whetherContinue
+            serialised
+            st'
 
 -- | 'ReadLedgerTables' of one era, through those of the hard fork combinator.
 readTablesOfEra ::
