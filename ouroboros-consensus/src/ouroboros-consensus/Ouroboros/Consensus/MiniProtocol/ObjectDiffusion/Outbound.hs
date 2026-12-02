@@ -204,7 +204,16 @@ objectDiffusionOutbound tracer maxFifoLength idleTimeout ObjectPoolReader{..} _v
                       Just getNewObjects -> do
                         content <- getNewObjects
                         if null content
-                          then getNewContentOrIdle
+                          then do
+                            -- A stale disk index can keep offering actions that
+                            -- return no objects. Back off while retaining the
+                            -- original idle deadline, then try again.
+                            retryVar <- registerDelay 0.1
+                            shouldRetry <-
+                              atomically $
+                                (TVar.readTVar idleVar >>= check >> pure False)
+                                  `orElse` (TVar.readTVar retryVar >>= check >> pure True)
+                            if shouldRetry then getNewContentOrIdle else pure Nothing
                           else pure (Just content)
 
               maybeNewContent <- getNewContentOrIdle
