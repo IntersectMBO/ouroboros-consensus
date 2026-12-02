@@ -3,17 +3,24 @@
 {-# LANGUAGE TypeApplications #-}
 
 -- | Checks 'inlineCertifiedEbTxs': what node-to-client ChainSync sends for one
--- block, and what a client decodes from it.
+-- block, and what a client decodes from it. Also checks
+-- 'inlineCertifiedEbTxsFollower', which finds the endorser block each CertRB
+-- certifies.
 module Test.Consensus.Cardano.MiniProtocol.ChainSync.Server (tests) where
 
 import qualified Cardano.Crypto.Hash as Hash
+import Cardano.Ledger.BaseTypes (StrictMaybe (..))
 import qualified Cardano.Ledger.BaseTypes as SL (ProtVer (..))
+import Cardano.Ledger.Block (EbReferencesAnnouncement (..))
 import qualified Cardano.Ledger.Core as Core
+import Cardano.Ledger.Hashes (extractHash)
 import qualified Codec.CBOR.Read as CBOR
 import qualified Codec.CBOR.Write as CBOR
 import Control.Exception (throwIO, try)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as Lazy
+import Data.IORef (atomicModifyIORef', newIORef)
+import Data.List (find)
 import qualified Data.Map.Strict as Map
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Cardano.Block
@@ -23,15 +30,18 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Server
   ( CertRbWithoutEbTxs (..)
   , CertRbWithoutEbTxsReason (..)
   , inlineCertifiedEbTxs
+  , inlineCertifiedEbTxsFollower
   )
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.Serialisation
 import Ouroboros.Consensus.Shelley.HFEras (StandardDijkstraBlock)
 import Ouroboros.Consensus.Shelley.Ledger
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
+import Ouroboros.Consensus.Storage.ChainDB.API (Follower (..), WithPoint (..), withoutPoint)
 import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.Serialisation (EncodeDisk (..))
-import Ouroboros.Network.Block (Serialised (..))
+import Ouroboros.Network.Block (ChainUpdate (..), Serialised (..))
+import Test.Cardano.Ledger.Core.Arbitrary ()
 import qualified Test.Consensus.Byron.Examples as Byron
 import qualified Test.Consensus.Cardano.Examples as Cardano
 import Test.Consensus.Cardano.SupportsLeios
@@ -39,6 +49,7 @@ import Test.Consensus.Cardano.SupportsLeios
   , firstExample
   , genCertRb
   , genEbTxs
+  , genLeiosRb
   , serialisedEb
   , txIdsOf
   )
@@ -52,6 +63,14 @@ import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
 tests =
+  testGroup
+    "node-to-client ChainSync server"
+    [ tests_inlineCertifiedEbTxs
+    , tests_inlineCertifiedEbTxsFollower
+    ]
+
+tests_inlineCertifiedEbTxs :: TestTree
+tests_inlineCertifiedEbTxs =
   testGroup
     "inlineCertifiedEbTxs"
     [ testCase
@@ -96,7 +115,7 @@ test_certRb = do
 test_noAnnouncement :: IO ()
 test_noAnnouncement = do
   let certRb = fixed genDijkstraCertRb
-  expectReason (\case NoAnnouncement -> True; _ -> False) $
+  expectReason isNoAnnouncement $
     send noResolver Nothing certRb (encode codecConfig certRb)
 
 test_undecodable :: IO ()
@@ -168,6 +187,82 @@ decodeAsClient version sent =
   bytes = CBOR.toLazyByteString (encodeNodeToClient Cardano.codecConfig version sent)
 
 {-------------------------------------------------------------------------------
+  The follower
+-------------------------------------------------------------------------------}
+
+tests_inlineCertifiedEbTxsFollower :: TestTree
+tests_inlineCertifiedEbTxsFollower =
+  testGroup "inlineCertifiedEbTxsFollower" $
+    [ testCase "a CertRB after the block that announced its EB gets the EB's transactions" $
+        follow [] [AddBlock announcer, AddBlock certRb]
+          >>= (@?= [AddBlock (stored announcer), AddBlock (stored inlined)])
+    , testCase "after a rollback, the announcement is read from the header at the rollback point" $
+        follow [announcer] [RollBack (blockPoint announcer), AddBlock certRb]
+          >>= (@?= [RollBack (blockPoint announcer), AddBlock (stored inlined)])
+    , testCase "a CertRB that also announces an EB passes that EB on to the next CertRB" $
+        follow [] [AddBlock announcer, AddBlock certRbAnnouncer, AddBlock certRb]
+          >>= ( @?=
+                  [ AddBlock (stored announcer)
+                  , AddBlock (stored (inline eb certRbAnnouncer))
+                  , AddBlock (stored (inline eb' certRb))
+                  ]
+              )
+    ]
+      <> [ testCase ("a CertRB " <> name <> " throws NoAnnouncement") $
+             expectReason isNoAnnouncement (follow [] updates)
+         | (name, updates) <-
+             [ ("first in the chain", [AddBlock certRb])
+             , ("after a block that announced nothing", [AddBlock announcer, AddBlock plain, AddBlock certRb])
+             , ("after a rollback to genesis", [AddBlock announcer, RollBack GenesisPoint, AddBlock certRb])
+             ]
+         ]
+ where
+  ann = fixed arbitrary
+  ann' = fixed (arbitrary `suchThat` (/= ann))
+  announcer = fixed (dijkstraOnly (genLeiosRb False (SJust ann)))
+  certRbAnnouncer = fixed (dijkstraOnly (genLeiosRb True (SJust ann')))
+  plain = fixed (dijkstraOnly (genLeiosRb False SNothing))
+  certRb = fixed genDijkstraCertRb
+  ebTxs = fixed genEbTxs
+  eb = serialisedEb ebTxs
+  eb' = serialisedEb (fixed (genEbTxs `suchThat` ((/= map Core.txIdTx ebTxs) . map Core.txIdTx)))
+  inline e = either (error . show) id . inlineEndorserBlockTxs e
+  inlined = inline eb certRb
+  stored = encode codecConfig
+
+  -- The endorser block a block announced: at its slot, under the hash in its
+  -- announcement.
+  announcedBy a blk = MkLeiosPoint (blockSlot blk) (extractHash (ebReferencesAnnouncementHash a))
+
+  -- 'eb' is announced by 'announcer', and 'eb'' by 'certRbAnnouncer'.
+  resolveEb =
+    resolveFrom [(announcedBy ann announcer, eb), (announcedBy ann' certRbAnnouncer, eb')]
+
+  -- What 'inlineCertifiedEbTxsFollower' sends when its follower gives
+  -- 'updates'. Headers for rollbacks are looked up in 'known'.
+  follow known updates = do
+    remaining <- newIORef updates
+    let next = atomicModifyIORef' remaining $ \case
+          [] -> ([], Nothing)
+          u : us -> (us, Just (fmap (\b -> WithPoint (getHeader b, stored b) (blockPoint b)) u))
+        flr =
+          Follower
+            { followerInstruction = next
+            , followerInstructionBlocking =
+                next >>= maybe (throwIO $ userError "no more updates") pure
+            , followerForward = \_ -> pure Nothing
+            , followerClose = pure ()
+            }
+        getHeaderAt rpt = pure $ getHeader <$> find ((== rpt) . blockRealPoint) known
+    flr' <-
+      inlineCertifiedEbTxsFollower blockConfig codecConfig resolveEb getHeaderAt flr
+    let loop =
+          followerInstruction flr' >>= \case
+            Nothing -> pure []
+            Just u -> (fmap withoutPoint u :) <$> loop
+    loop
+
+{-------------------------------------------------------------------------------
   Running the function
 -------------------------------------------------------------------------------}
 
@@ -221,9 +316,12 @@ announcement = MkLeiosPoint (SlotNo 0) (Hash.castHash (Hash.hashWith (const memp
 
 -- | A resolver that has this endorser block at 'announcement', and no other.
 resolveTo :: SerialisedEndorserBlock -> ResolveEndorserBlock IO
-resolveTo eb point
-  | point == announcement = pure eb
-  | otherwise = throwIO $ userError "resolved the wrong endorser block"
+resolveTo eb = resolveFrom [(announcement, eb)]
+
+-- | A resolver that has these endorser blocks at these points, and no others.
+resolveFrom :: [(LeiosPoint, SerialisedEndorserBlock)] -> ResolveEndorserBlock IO
+resolveFrom ebs requested =
+  maybe (throwIO $ userError "resolved the wrong endorser block") pure $ lookup requested ebs
 
 -- | A resolver the test does not expect to be called.
 noResolver :: ResolveEndorserBlock IO
@@ -232,6 +330,9 @@ noResolver _ = throwIO $ userError "the resolver was called"
 -- | Bytes that are not a block.
 notBytes :: Serialised StandardDijkstraBlock
 notBytes = Serialised (Lazy.fromStrict (BS8.pack "not a block"))
+
+isNoAnnouncement :: CertRbWithoutEbTxsReason -> Bool
+isNoAnnouncement = \case NoAnnouncement -> True; _ -> False
 
 -- | That the action throws 'CertRbWithoutEbTxs' with a reason the predicate
 -- accepts.
@@ -253,10 +354,13 @@ fixed :: Gen a -> a
 fixed gen = unGen gen (mkQCGen 0) 30
 
 genDijkstraCertRb :: Gen StandardDijkstraBlock
-genDijkstraCertRb =
-  genCertRb >>= \case
+genDijkstraCertRb = dijkstraOnly genCertRb
+
+dijkstraOnly :: Gen (CardanoBlock StandardCrypto) -> Gen StandardDijkstraBlock
+dijkstraOnly gen =
+  gen >>= \case
     BlockDijkstra blk -> pure blk
-    _ -> error "genCertRb: not a Dijkstra block"
+    _ -> error "dijkstraOnly: not a Dijkstra block"
 
 -- | The block as the ChainDB stores it.
 encode :: EncodeDisk blk blk => CodecConfig blk -> blk -> Serialised blk

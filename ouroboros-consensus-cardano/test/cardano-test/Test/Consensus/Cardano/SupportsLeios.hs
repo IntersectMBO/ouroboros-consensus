@@ -8,6 +8,7 @@ module Test.Consensus.Cardano.SupportsLeios
 
     -- * Generators, also used by the ChainSync server tests
   , genCertRb
+  , genLeiosRb
   , genEbTxs
   , serialisedEb
   , firstExample
@@ -18,6 +19,7 @@ module Test.Consensus.Cardano.SupportsLeios
   ) where
 
 import Cardano.Ledger.BaseTypes (StrictMaybe (..))
+import Cardano.Ledger.Block (EbReferencesAnnouncement)
 import qualified Cardano.Ledger.Block as SL
 import Cardano.Ledger.Core (Tx, TxLevel (TopTx))
 import qualified Cardano.Ledger.Core as Core
@@ -94,37 +96,44 @@ test_eraWithoutLeios =
   Generators
 -------------------------------------------------------------------------------}
 
--- | A CertRB in the form the node stores it, with a certificate in its body and
--- no transactions. Its header is the example Dijkstra block's header, changed
--- to claim a certificate and to hold the hash of this body.
+-- | A CertRB in the form the node stores it: a certificate in its body and no
+-- transactions.
 genCertRb :: Gen (CardanoBlock StandardCrypto)
-genCertRb = do
-  body <- genSmallDijkstraCertBlockBody @DijkstraEra
+genCertRb = genLeiosRb True SNothing
+
+-- | A Dijkstra block built on the example block's header, with the given
+-- certificate flag and announcement. Its body holds a certificate if the flag
+-- is set, and transactions otherwise.
+genLeiosRb ::
+  Bool ->
+  StrictMaybe EbReferencesAnnouncement ->
+  Gen (CardanoBlock StandardCrypto)
+genLeiosRb containsCert announcement = do
+  body <-
+    if containsCert
+      then genSmallDijkstraCertBlockBody @DijkstraEra
+      else genSmallDijkstraTxsBlockBody @DijkstraEra
   pure . BlockDijkstra . mkShelleyBlock $
-    SL.Block
-      (Header (claimCert (headerBody hdr) body) (headerSig hdr))
-      body
+    SL.Block (Header (hb' body) (headerSig hdr)) body
  where
   SL.Block hdr _ = shelleyBlockRaw (firstExample Shelley.examplesDijkstra)
-
--- | The header body for a CertRB with this body.
-claimCert :: HeaderBody StandardCrypto -> Core.BlockBody DijkstraEra -> HeaderBody StandardCrypto
-claimCert hb body =
-  mkHeaderBody (Proxy @DijkstraEra) $
-    HeaderBodyRaw
-      { hbrBlockNo = hbBlockNo hb
-      , hbrSlotNo = hbSlotNo hb
-      , hbrPrev = hbPrev hb
-      , hbrVk = hbVk hb
-      , hbrVrfVk = hbVrfVk hb
-      , hbrVrfRes = hbVrfRes hb
-      , hbrBodySize = hbBodySize hb
-      , hbrBodyHash = Core.hashBlockBody body
-      , hbrOCert = hbOCert hb
-      , hbrVersionInfo = hbVersionInfo hb
-      , hbrBlockBodyContainsLeiosCert = True
-      , hbrEbReferencesAnnouncement = SNothing
-      }
+  hb = headerBody hdr
+  hb' body =
+    mkHeaderBody (Proxy @DijkstraEra) $
+      HeaderBodyRaw
+        { hbrBlockNo = hbBlockNo hb
+        , hbrSlotNo = hbSlotNo hb
+        , hbrPrev = hbPrev hb
+        , hbrVk = hbVk hb
+        , hbrVrfVk = hbVrfVk hb
+        , hbrVrfRes = hbVrfRes hb
+        , hbrBodySize = hbBodySize hb
+        , hbrBodyHash = Core.hashBlockBody body
+        , hbrOCert = hbOCert hb
+        , hbrVersionInfo = hbVersionInfo hb
+        , hbrBlockBodyContainsLeiosCert = containsCert
+        , hbrEbReferencesAnnouncement = announcement
+        }
 
 -- | 1 to 5 small transactions, in order.
 genEbTxs :: Gen [Tx TopTx DijkstraEra]
