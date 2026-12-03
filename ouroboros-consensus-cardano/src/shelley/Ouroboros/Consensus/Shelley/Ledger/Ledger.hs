@@ -582,6 +582,9 @@ data ShelleyLedgerEvent era
     ShelleyLedgerEventBBODY (STS.Event (Core.EraRule "BBODY" era))
   | -- | An event emitted during the chain tick
     ShelleyLedgerEventTICK (STS.Event (Core.EraRule "TICK" era))
+  | -- | An event emitted when applying an endorser block. Only an era with
+    -- endorser blocks emits it.
+    ShelleyLedgerEventEB (STS.Event (Core.EraRule "EB" era))
 
 instance
   ShelleyCompatible proto era =>

@@ -21,7 +21,12 @@ import Cardano.Ledger.Binary
   )
 import qualified Cardano.Ledger.Block as Core
 import qualified Cardano.Ledger.Core as Core
-import Cardano.Ledger.Dijkstra (DijkstraApplyBlock, applyEndorserBlockNoValidation)
+import Cardano.Ledger.Dijkstra
+  ( DijkstraApplyBlock
+  , InvalidEndorserBlockReferences (..)
+  , applyEndorserBlockNoValidation
+  )
+import qualified Cardano.Ledger.Dijkstra as Dijkstra (DijkstraApplyBlock (..))
 import Cardano.Ledger.Dijkstra.Block.Endorser (EbTransactions (..), EraEndorserBlock (..))
 import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder
   ( EbReBuilderResult (..)
@@ -29,20 +34,26 @@ import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder
   )
 import Cardano.Ledger.Dijkstra.PParams (DijkstraEraPParams)
 import Cardano.Ledger.Dijkstra.Rules (EbPredFailure)
+import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
 import Cardano.Ledger.Hashes (EraIndependentTx, SafeHash, extractHash)
 import qualified Cardano.Ledger.Shelley.API as SL
 import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
 import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
+import qualified Control.Exception as Exception
+import qualified Control.State.Transition.Extended as STS
+import Data.Bifoldable (bifoldMap)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Sequence.Strict as StrictSeq
 import qualified Data.Set as Set
 import Data.Typeable (Typeable)
 import Data.Word (Word32)
 import qualified GHC.IsList as IsList
+import GHC.Stack (callStack)
 import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Ledger.Abstract
@@ -70,10 +81,10 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
     toPoint SL.EbAnnouncement{SL.ebAnnouncement = ann, SL.ebAnnouncementSlotNo = slot} =
       MkLeiosPoint slot (extractHash (Core.ebReferencesAnnouncementHash ann))
 
-  applyEndorserBlock cfg readTables serialised st =
+  applyEndorserBlock evs cfg readTables serialised st =
     case getLeiosEraDict (Proxy @era) of
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
-      Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
+      Just LeiosEraDict -> applyEraEndorserBlock evs cfg readTables serialised st
 
   validateEndorserBlock cfg readTables lookupTxCache onTxValidated serialised st =
     case getLeiosEraDict (Proxy @era) of
@@ -163,12 +174,17 @@ applyEraEndorserBlock ::
   , DijkstraEraPParams era
   , Show (EbPredFailure era)
   ) =>
+  ComputeLedgerEvents ->
   LedgerConfig (ShelleyBlock proto era) ->
   ReadLedgerTables m (ShelleyBlock proto era) ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either ApplyEndorserBlockError (LedgerState (ShelleyBlock proto era) DiffMK))
-applyEraEndorserBlock cfg readTables serialised st =
+  m
+    ( Either
+        ApplyEndorserBlockError
+        (LedgerResult (ShelleyBlock proto era) (LedgerState (ShelleyBlock proto era) DiffMK))
+    )
+applyEraEndorserBlock evs cfg readTables serialised st =
   case decodeEndorserBlock serialised of
     Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> do
@@ -178,15 +194,53 @@ applyEraEndorserBlock cfg readTables serialised st =
   apply eb values =
     let before = st `withLedgerTables` values
         stowed = stowLedgerTables before
-        after =
-          stowed
-            { shelleyLedgerState =
-                applyEndorserBlockNoValidation @(Leios.Header StandardCrypto)
-                  (shelleyLedgerGlobals cfg)
-                  (shelleyLedgerState stowed)
-                  eb
-            }
-     in trackingToDiffs $ calculateDifference before $ unstowLedgerTables after
+        (newEpochState, events) = applyLedger (shelleyLedgerState stowed) eb
+        after = stowed{shelleyLedgerState = newEpochState}
+     in LedgerResult
+          { lrEvents = map ShelleyLedgerEventEB events
+          , lrResult = trackingToDiffs $ calculateDifference before $ unstowLedgerTables after
+          }
+
+  -- Without events, call the ledger's 'applyEndorserBlockNoValidation'.
+  -- That function throws its events away, so with events, do the same work
+  -- here: apply the transactions without validating them, keep the events,
+  -- and check the references.
+  applyLedger nes eb = case evs of
+    OmitLedgerEvents ->
+      ( applyEndorserBlockNoValidation @(Leios.Header StandardCrypto)
+          (shelleyLedgerGlobals cfg)
+          nes
+          eb
+      , []
+      )
+    ComputeLedgerEvents ->
+      let (nes', _failures, events) =
+            Dijkstra.applyEndorserBlock @(Leios.Header StandardCrypto)
+              STS.EPReturn
+              STS.ValidateNone
+              (shelleyLedgerGlobals cfg)
+              nes
+              eb
+       in case invalidReferences nes eb of
+            Nothing -> (nes', events)
+            Just failures -> Exception.throw $ InvalidEndorserBlockReferences failures callStack
+
+  -- The checks of the ledger's 'applyEndorserBlockNoValidation', copied from it,
+  -- which the @EB@ rule skips without validation. Keep them in step with it.
+  invalidReferences nes eb =
+    let refs = eb ^. referencesEndorserBlockL
+     in case SL.strictMaybeToMaybe (nes ^. SL.nesEsL . SL.esLStateL . SL.lsLastEbAnnouncementL) of
+          Nothing ->
+            Just $
+              Dijkstra.EbWasNotAnnouncedInEB (Dijkstra.EbWasNotAnnounced $ Core.hashAnnotated refs) NE.:| []
+          Just announcement ->
+            -- The failures, if any. This is 'failureToMaybe' from
+            -- validation-selective, which this package does not depend on.
+            bifoldMap Just (const Nothing) $
+              Dijkstra.validateEbReferences
+                (nes ^. SL.nesEsL . SL.curPParamsEpochStateL)
+                announcement
+                refs
 
 -- | 'validateEndorserBlock' in an era with endorser blocks: re-build it with
 -- the ledger's endorser block re-builder on the announcing block's ledger
