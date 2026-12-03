@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -52,6 +53,7 @@ import Cardano.Ledger.Dijkstra
   , DijkstraApplyBlock
   , DijkstraEra
   )
+import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder (EraEndorserBlockReBuilder (..))
 import Cardano.Ledger.Dijkstra.BlockBody (DijkstraEraBlockBody)
 import Cardano.Ledger.Dijkstra.PParams (DijkstraEraPParams)
 import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
@@ -172,6 +174,7 @@ data LeiosEraDict era where
     , DijkstraEraPParams era
     , Show (Dijkstra.EbPredFailure era)
     , Core.InjectRuleFailure "BBODY" Dijkstra.DijkstraBbodyPredFailure era
+    , EraEndorserBlockReBuilder era
     ) =>
     LeiosEraDict era
 
