@@ -30,9 +30,9 @@ import Cardano.Protocol.Leios.BlockHeader
   , HeaderBodyRaw (..)
   , headerBody
   , headerSig
-  , mkHeader
   , mkHeaderBody
   )
+import qualified Cardano.Protocol.Leios.BlockHeader as Leios (Header (..))
 import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Lens.Micro ((^.))
@@ -114,7 +114,7 @@ genLeiosRb containsCert announcement = do
       then genSmallDijkstraCertBlockBody @DijkstraEra
       else genSmallDijkstraTxsBlockBody @DijkstraEra
   pure . BlockDijkstra . mkShelleyBlock $
-    SL.Block (mkHeader (Proxy @DijkstraEra) (hb' body) (headerSig hdr)) body
+    SL.Block (Leios.Header (hb' body) (headerSig hdr)) body
  where
   SL.Block hdr _ = shelleyBlockRaw (firstExample Shelley.examplesDijkstra)
   hb = headerBody hdr
