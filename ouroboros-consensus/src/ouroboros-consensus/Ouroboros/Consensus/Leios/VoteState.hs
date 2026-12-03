@@ -57,6 +57,7 @@ import Cardano.Crypto.Leios
   , Weight
   , aggregateLeiosCert
   , resolveLeiosSeat
+  , unLeiosVerificationKey
   )
 import Cardano.Prelude (isJust, unlessM)
 import Control.Monad (when)
@@ -321,7 +322,7 @@ validateVote acceptedVote =
     Nothing -> Left SeatNotResolvable
     Just LeiosSeat{seatVKey = SNothing} -> Left SeatHasNoKey
     Just LeiosSeat{seatVKey = SJust vk, seatWeight} ->
-      case verifyDSIGN () vk voteAnnouncingRbHash voteSignature of
+      case verifyDSIGN () (unLeiosVerificationKey vk) voteAnnouncingRbHash voteSignature of
         Left err -> Left . BadSignature $ Text.pack err
         Right () -> Right $ mkValidated seatWeight
  where

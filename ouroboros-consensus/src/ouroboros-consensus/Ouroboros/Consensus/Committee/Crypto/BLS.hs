@@ -60,9 +60,11 @@ import Cardano.Crypto.DSIGN
   , SigDSIGN (..)
   , VerKeyDSIGN (..)
   )
-import Cardano.Crypto.EllipticCurve.BLS12_381 (blsIsInf, blsMSM)
-import qualified Cardano.Crypto.Hash as Hash
 import Cardano.Crypto.DSIGN.BLS12381 (PossessionProofDSIGN (..))
+import Cardano.Crypto.EllipticCurve.BLS12_381 (blsIsInf, blsMSM, checkInGroup)
+import Cardano.Crypto.EllipticCurve.BLS12_381.Internal (UncheckedPoint (..))
+import qualified Cardano.Crypto.Hash as Hash
+import Cardano.Crypto.Leios (unLeiosVerificationKey)
 import Cardano.Crypto.Util (SignableRepresentation (..), bytesToNatural)
 import Cardano.Ledger.Hashes (HASH, KeyHash (..), StakePool)
 import Cardano.Ledger.State (BlsKey (..))
@@ -150,7 +152,7 @@ publicKeyFromLedgerBlsKey ::
   PublicKey r
 publicKeyFromLedgerBlsKey scope key =
   PublicKey
-    { unPublicKey = blsPubKey key
+    { unPublicKey = unLeiosVerificationKey (blsPubKey key)
     , publicKeyScope = scope
     }
 
@@ -398,19 +400,16 @@ linearizeAndVerifyVRFs keys@(firstKey :| restKeys) msg sigs = do
           (fromIntegral . signatureNatural)
           sigs
 
+  keyPoints <-
+    traverse (\(PublicKey (VerKeyBLS12381 p) _) -> inGroup "key" p) keys
+  sigPoints <-
+    traverse (\(Signature (SigBLS12381 p)) -> inGroup "signature" p) sigs
+
   let linearizedKeyPoint =
-        blsMSM
-          . NonEmpty.toList
-          . NonEmpty.zip scalars
-          . NonEmpty.map (\(PublicKey (VerKeyBLS12381 p) _) -> p)
-          $ keys
+        blsMSM . NonEmpty.toList $ NonEmpty.zip scalars keyPoints
 
   let linearizedSigPoint =
-        blsMSM
-          . NonEmpty.toList
-          . NonEmpty.zip scalars
-          . NonEmpty.map (\(Signature (SigBLS12381 p)) -> p)
-          $ sigs
+        blsMSM . NonEmpty.toList $ NonEmpty.zip scalars sigPoints
 
   when (blsIsInf linearizedKeyPoint) $
     Left "Resulting key point is at infinity, cannot linearize"
@@ -420,11 +419,15 @@ linearizeAndVerifyVRFs keys@(firstKey :| restKeys) msg sigs = do
 
   let linearizedKey =
         PublicKey
-          (VerKeyBLS12381 linearizedKeyPoint)
+          (VerKeyBLS12381 (UncheckedPoint linearizedKeyPoint))
           (publicKeyScope firstKey)
 
   let linearizedSig =
         Signature
-          (SigBLS12381 linearizedSigPoint)
+          (SigBLS12381 (UncheckedPoint linearizedSigPoint))
 
   verifyWithRole @VRF linearizedKey msg linearizedSig
+ where
+  inGroup what =
+    either (\err -> Left $ "The " <> what <> " is not in the group: " <> show err) Right
+      . checkInGroup
