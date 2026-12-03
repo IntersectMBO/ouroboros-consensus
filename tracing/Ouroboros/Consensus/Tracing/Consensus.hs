@@ -1608,6 +1608,23 @@ instance
       , "slot" .= toJSON (unSlotNo slotNo)
       , "reason" .= String (showT notCertifiable)
       ]
+  forMachine _dtal (TraceForgePrepared slotNo size) =
+    mconcat
+      [ "kind" .= String "TraceForgePrepared"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "txs" .= toJSON (msNumTxs size)
+      ]
+  forMachine _dtal (TraceForgePreparedPartial slotNo size) =
+    mconcat
+      [ "kind" .= String "TraceForgePreparedPartial"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "txs" .= toJSON (msNumTxs size)
+      ]
+  forMachine _dtal (TraceForgeUnprepared slotNo) =
+    mconcat
+      [ "kind" .= String "TraceForgeUnprepared"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      ]
   forMachine _dtal (TraceForgeNoLeiosCert announcingPoint) =
     mconcat
       [ "kind" .= String "TraceForgeNoLeiosCert"
@@ -1748,6 +1765,22 @@ instance
       <> showT (unSlotNo slotNo)
       <> " cannot certify an endorser block: "
       <> showT notCertifiable
+  forHuman (TraceForgePrepared slotNo size) =
+    "Forging in slot "
+      <> showT (unSlotNo slotNo)
+      <> " the block prepared with "
+      <> showT (msNumTxs size)
+      <> " transactions"
+  forHuman (TraceForgePreparedPartial slotNo size) =
+    "The block for slot "
+      <> showT (unSlotNo slotNo)
+      <> " was not prepared in time, forging it with the "
+      <> showT (msNumTxs size)
+      <> " transactions it holds"
+  forHuman (TraceForgeUnprepared slotNo) =
+    "No block prepared for slot "
+      <> showT (unSlotNo slotNo)
+      <> ", forging one without an endorser block"
   forHuman (TraceForgeNoLeiosCert announcingPoint) =
     "Not certifying the endorser block announced by "
       <> renderRealPointAsPhrase announcingPoint
@@ -1824,6 +1857,9 @@ instance
     ]
   asMetrics TraceForgedCertifyingBlock{} = []
   asMetrics TraceForgeNotCertifiable{} = []
+  asMetrics TraceForgePrepared{} = []
+  asMetrics TraceForgePreparedPartial{} = []
+  asMetrics TraceForgeUnprepared{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
@@ -1870,6 +1906,12 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgedCertifyingBlock"]
   namespaceFor TraceForgeNotCertifiable{} =
     Namespace [] ["ForgeNotCertifiable"]
+  namespaceFor TraceForgePrepared{} =
+    Namespace [] ["ForgePrepared"]
+  namespaceFor TraceForgePreparedPartial{} =
+    Namespace [] ["ForgePreparedPartial"]
+  namespaceFor TraceForgeUnprepared{} =
+    Namespace [] ["ForgeUnprepared"]
   namespaceFor TraceForgeNoLeiosCert{} =
     Namespace [] ["ForgeNoLeiosCert"]
   namespaceFor TraceForgedEndorserBlock{} =
@@ -1900,6 +1942,9 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgedBlock"]) _ = Just Info
   severityFor (Namespace _ ["ForgedCertifyingBlock"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNotCertifiable"]) _ = Just Debug
+  severityFor (Namespace _ ["ForgePrepared"]) _ = Just Info
+  severityFor (Namespace _ ["ForgePreparedPartial"]) _ = Just Warning
+  severityFor (Namespace _ ["ForgeUnprepared"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
@@ -2106,6 +2151,20 @@ instance MetaTrace (TraceForgeEvent blk) where
         , " block that announces the certified endorser block, and the hash of"
         , " that endorser block."
         ]
+  documentFor (Namespace _ ["ForgePrepared"]) =
+    Just "We forge the block prepared for this slot."
+  documentFor (Namespace _ ["ForgePreparedPartial"]) =
+    Just $
+      mconcat
+        [ "The block for this slot was not prepared in time, so we forge it"
+        , "  with the transactions that are ready. A longer lead time avoids this."
+        ]
+  documentFor (Namespace _ ["ForgeUnprepared"]) =
+    Just $
+      mconcat
+        [ "No block is prepared for this slot on its predecessor, so we forge"
+        , "  one within the mempool's time bound and announce no endorser block."
+        ]
   documentFor (Namespace _ ["ForgeNotCertifiable"]) =
     Just $
       mconcat
@@ -2180,6 +2239,9 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgedBlock"]
     , Namespace [] ["ForgedCertifyingBlock"]
     , Namespace [] ["ForgeNotCertifiable"]
+    , Namespace [] ["ForgePrepared"]
+    , Namespace [] ["ForgePreparedPartial"]
+    , Namespace [] ["ForgeUnprepared"]
     , Namespace [] ["ForgeNoLeiosCert"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
