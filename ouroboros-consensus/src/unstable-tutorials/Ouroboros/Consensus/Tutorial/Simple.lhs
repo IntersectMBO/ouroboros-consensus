@@ -541,7 +541,6 @@ Leios, which `SP` does not use:
 >   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
 >   getLeiosKeys = defaultGetLeiosKeys
 >   getLeiosLedgerView = defaultGetLeiosLedgerView
->   getLeiosKeys = defaultGetLeiosKeys
 
 Our example requires some additional configuration instances to be defined -
 we'll gloss over these for the time being but they allow for some additional
