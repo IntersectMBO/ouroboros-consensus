@@ -35,6 +35,7 @@ module Test.Consensus.Leios.TestBlock
   ( -- * Block
     Header (..)
   , LeiosTestBlock (..)
+  , headerOnly
   , maxLeiosTestChainLength
 
     -- * Building chains
@@ -199,12 +200,21 @@ import Test.Util.TestBlock (TestHash (..), Validity (..), unTestHash)
   Block
 -------------------------------------------------------------------------------}
 
--- | A block is just its header: nothing here fetches or applies a body.
-newtype LeiosTestBlock = LeiosTestBlock
-  { ltbHeader :: Header LeiosTestBlock
+-- | A block is its header, plus the transactions node-to-client ChainSync
+-- inlines into a CertRB. Nothing here fetches or applies a body, and every
+-- block a test builds has no transactions: only 'inlineEndorserBlockTxs' adds
+-- them.
+data LeiosTestBlock = LeiosTestBlock
+  { ltbHeader :: !(Header LeiosTestBlock)
+  , ltbTxs :: ![BS.ByteString]
+  -- ^ The bytes of each transaction, in order.
   }
   deriving stock (Eq, Show, Generic)
   deriving anyclass NoThunks
+
+-- | A block with this header and no transactions.
+headerOnly :: Header LeiosTestBlock -> LeiosTestBlock
+headerOnly hdr = LeiosTestBlock hdr []
 
 -- | The hash is a path through the tree of forks, exactly as
 -- 'Test.Util.TestBlock.TestHash': an identity assigned by the test rather than
@@ -295,7 +305,7 @@ instance Condense LeiosTestBlock where
       ]
 
 instance Condense (Header LeiosTestBlock) where
-  condense = condense . LeiosTestBlock
+  condense = condense . headerOnly
 
 {-------------------------------------------------------------------------------
   Building chains
@@ -324,7 +334,7 @@ forkLeiosBlock blk =
 
 mkLeiosTestBlock :: TestHash -> SlotNo -> LeiosTestBlock
 mkLeiosTestBlock hash slot =
-  LeiosTestBlock
+  headerOnly $
     LeiosTestHeader
       { lthHash = hash
       , lthSlot = slot
@@ -336,7 +346,7 @@ mkLeiosTestBlock hash slot =
       }
 
 onHeader :: (Header LeiosTestBlock -> Header LeiosTestBlock) -> LeiosTestBlock -> LeiosTestBlock
-onHeader f = LeiosTestBlock . f . ltbHeader
+onHeader f blk = blk{ltbHeader = f (ltbHeader blk)}
 
 -- | Announce the endorser block with this hash, claiming this size.
 setAnnouncement :: EndorserBlockHash -> BytesSize -> LeiosTestBlock -> LeiosTestBlock
@@ -760,8 +770,9 @@ instance HasNestedContent f LeiosTestBlock
 -------------------------------------------------------------------------------}
 
 instance Serialise LeiosTestBlock where
-  encode (LeiosTestBlock hdr) = encode hdr
-  decode = LeiosTestBlock <$> decode
+  -- The header comes first, as 'getBinaryBlockInfo' expects.
+  encode (LeiosTestBlock hdr txs) = encode hdr <> encode txs
+  decode = LeiosTestBlock <$> decode <*> decode
 
 instance Serialise (Header LeiosTestBlock) where
   encode LeiosTestHeader{..} =
@@ -976,7 +987,7 @@ instance BlockSupportsMetrics LeiosTestBlock where
   isSelfIssued = isSelfIssuedConstUnknown
 
 instance BlockSupportsLeios LeiosTestBlock where
-  blockLeiosCert (LeiosTestBlock hdr) = case lthLeiosCert hdr of
+  blockLeiosCert (LeiosTestBlock hdr _txs) = case lthLeiosCert hdr of
     NoLeiosTestCert -> Nothing
     HasLeiosTestCert cert -> Just cert
 
@@ -985,6 +996,10 @@ instance BlockSupportsLeios LeiosTestBlock where
   -- The ledger has no transactions, so an endorser block applies nothing,
   -- whatever transactions it references.
   applyEndorserBlock _cfg _readTables _serialised = pure . Right . convertMapKind
+
+  -- The transactions are kept as bytes, so this never fails.
+  inlineEndorserBlockTxs serialised blk =
+    Right blk{ltbTxs = map leiosTxBytes (serialisedTransactions serialised)}
 
   -- A transaction applies, bar 'inapplicableEbTx', and changes nothing. An
   -- endorser block holds up to 1000 bytes of them.

@@ -16,7 +16,7 @@ import qualified Cardano.Ledger.BaseTypes as SL (strictMaybeToMaybe)
 import Cardano.Ledger.Binary
   ( Annotator
   , DecCBOR (decCBOR)
-  , DecoderError
+  , DecoderError (..)
   , decodeFullAnnotator
   )
 import qualified Cardano.Ledger.Block as Core
@@ -88,6 +88,30 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
           whetherContinue
           serialised
           st
+
+  -- Only an era with a 'LeiosEraDict' has endorser blocks.
+  inlineEndorserBlockTxs serialised blk =
+    case getLeiosEraDict (Proxy @era) of
+      Nothing -> Left $ DecoderErrorCustom "EndorserBlock" "an era without Leios"
+      Just LeiosEraDict -> inlineEraEndorserBlockTxs serialised blk
+
+-- | 'inlineEndorserBlockTxs' in an era with endorser blocks.
+inlineEraEndorserBlockTxs ::
+  forall proto era.
+  (ShelleyCompatible proto era, DecCBOR (Annotator (Core.Tx Core.TopTx era))) =>
+  SerialisedEndorserBlock ->
+  ShelleyBlock proto era ->
+  Either DecoderError (ShelleyBlock proto era)
+inlineEraEndorserBlockTxs (MkSerialisedEndorserBlock _ txsBytes) blk = do
+  txs <- forM txsBytes $ \(MkLeiosTx bytes) ->
+    decodeFullAnnotator (Core.eraProtVerLow @era) "Tx" decCBOR (Lazy.fromStrict bytes)
+  pure
+    blk
+      { shelleyBlockRaw =
+          SL.Block hdr (body & Core.txSeqBlockBodyL .~ StrictSeq.fromList txs)
+      }
+ where
+  SL.Block hdr body = shelleyBlockRaw blk
 
 -- | Decode an endorser block of an era with endorser blocks.
 decodeEndorserBlock ::

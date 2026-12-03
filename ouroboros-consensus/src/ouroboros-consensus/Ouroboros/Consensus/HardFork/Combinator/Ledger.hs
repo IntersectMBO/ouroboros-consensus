@@ -365,6 +365,10 @@ instance
           serialised
           st'
 
+  inlineEndorserBlockTxs serialised (HardForkBlock (OneEraBlock blk)) =
+    fmap (HardForkBlock . OneEraBlock) . hsequence' $
+      hcmap proxySingle (Comp . fmap I . inlineEndorserBlockTxs serialised . unI) blk
+
   validateEndorserBlock ::
     forall m.
     Monad m =>
