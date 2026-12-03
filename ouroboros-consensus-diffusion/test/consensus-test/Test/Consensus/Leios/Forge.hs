@@ -386,7 +386,7 @@ blockAfter = \case
   GenesisPoint -> firstLeiosBlock 0
   BlockPoint _ (TestHash path) ->
     successorLeiosBlock $
-      LeiosTestBlock (ltbHeader (firstLeiosBlock 0)){lthHash = TestHash path}
+      headerOnly (ltbHeader (firstLeiosBlock 0)){lthHash = TestHash path}
 
 txInSlot :: SlotNo -> ByteString
 txInSlot slot = BS8.pack ("tx in slot " <> show (unSlotNo slot))
