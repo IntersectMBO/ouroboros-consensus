@@ -662,7 +662,6 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   rnMempoolTimeoutConfig
                   rnTxSubmissionLogicVersion
                   rnPreparedForgingLeadSlots
-                  rnTxSubmissionLogicVersion
                   rnTxSubmissionInitDelay
             nodeKernel <- initNodeKernel nodeKernelArgs
             rnNodeKernelHook registry nodeKernel
@@ -1103,7 +1102,6 @@ mkNodeKernelArgs ::
   Maybe Mempool.MempoolTimeoutConfig ->
   TxSubmissionLogicVersion ->
   Word ->
-  TxSubmissionLogicVersion ->
   TxSubmissionInitDelay ->
   m (NodeKernelArgs m addrNTN (ConnectionId addrNTC) blk)
 mkNodeKernelArgs
@@ -1134,7 +1132,6 @@ mkNodeKernelArgs
   mempoolTimeoutConfig
   txLogicVersion
   preparedForgingLeadSlots
-  txLogicVersion
   txSubmissionInitDelay =
     do
       let (kaRng, rng') = splitGen rng
