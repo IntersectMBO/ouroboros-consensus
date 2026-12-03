@@ -28,8 +28,13 @@ module Ouroboros.Consensus.Leios.Voting
   , runLeiosVoting
   ) where
 
-import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
-import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId)
+import Cardano.Crypto.DSIGN (signDSIGN)
+import Cardano.Crypto.Leios
+  ( LeiosSeatId
+  , LeiosSigningKey
+  , deriveLeiosVerificationKey
+  , getLeiosSeatId
+  )
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Control.Applicative (empty, (<|>))
 import qualified Control.Concurrent.Class.MonadSTM as LazySTM
@@ -563,7 +568,7 @@ mkElection keys view onset =
     , electionSeats =
         [ (key, seat)
         | key <- keys
-        , Just seat <- [getLeiosSeatId (deriveVerKeyDSIGN key) llvCommittee]
+        , Just seat <- [getLeiosSeatId (deriveLeiosVerificationKey key) llvCommittee]
         ]
     , electionLHdr = milliseconds32ToNominalDiffTime llvAnnouncementPeriod
     , electionEnds = addRelTime (milliseconds32ToNominalDiffTime llvVotePeriod) (voteFrom window)
