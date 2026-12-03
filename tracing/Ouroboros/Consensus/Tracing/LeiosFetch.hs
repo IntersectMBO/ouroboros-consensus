@@ -18,13 +18,10 @@ import Control.Exception (displayException)
 import Data.Aeson (Object, Value (String), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
-import qualified Data.Bits as Bits
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Text as Text
-import Data.Word (Word16, Word64)
 import Network.TypedProtocol.Codec (AnyMessage (..))
-import Numeric (showHex)
 import Ouroboros.Consensus.Block (SlotNo (..))
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
@@ -43,8 +40,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchServerEvent (..)
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch, Message (..))
-import Ouroboros.Network.Block (Serialised (..))
 import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
+import Ouroboros.Network.Block (Serialised (..))
 
 instance
   (LogFormatting peer, Show peer) =>
@@ -328,8 +325,8 @@ instance LogFormatting (AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBl
       mconcat
         [ "kind" .= String "MsgLeiosBlockTxsRequest"
         , ebPoint slot ebHash
-        , "numTxs" .= sum (map (Bits.popCount . snd) bitmaps)
-        , "bitmaps" .= map bitmapString bitmaps
+        , "numTxs" .= SparseBitmap.popCount bitmaps
+        , "bitmaps" .= SparseBitmap.pretty bitmaps
         ]
     MsgLeiosBlockTxs txs ->
       mconcat
@@ -344,10 +341,6 @@ instance LogFormatting (AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBl
 
     ebPoint :: SlotNo -> EndorserBlockHash -> Object
     ebPoint (SlotNo slot) ebHash = mconcat ["ebSlot" .= slot, "ebHash" .= ebHashValue ebHash]
-
-    bitmapString :: (Word16, Word64) -> String
-    bitmapString (idx, bits) =
-      show idx <> ":0x" <> replicate (Bits.countLeadingZeros bits `div` 4) '0' <> showHex bits ""
 
 instance MetaTrace (AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx)) where
   namespaceFor (AnyMessageAndAgency _stok msg) = case msg of
