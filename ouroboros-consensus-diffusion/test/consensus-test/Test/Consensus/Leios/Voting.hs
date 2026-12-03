@@ -19,15 +19,16 @@ import Control.Concurrent.Class.MonadSTM.Strict
   , newEmptyTMVarIO
   , newTVarIO
   , putTMVar
-  , readTMVar
   , readTVarIO
+  , retry
   , takeTMVar
   )
-import Control.Monad.Class.MonadAsync (cancel, forConcurrently, wait, withAsync)
+import Control.Monad.Class.MonadAsync (asyncThreadId, forConcurrently, withAsync)
+import Control.Monad.Class.MonadFork (myThreadId)
 import Control.Monad.Class.MonadTime.SI (DiffTime, Time (..), getMonotonicTime)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
-import Control.Tracer (mkTracer, nullTracer)
+import Control.Tracer (mkTracer)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.Foldable (for_)
@@ -222,8 +223,18 @@ tests =
         votes down @?= []
         notVoted @?= [EbInvalid (InvalidEndorserBlock $ LeiosTestEbTxRejected LeiosTestTxRejected)]
         validatedAfter @?= Map.singleton (txHashOf 0) minBound
-    , testCase "cancellation while waiting to flush preserves the validated batch" $
-        cancelledCacheBatch @?= ([0, 1], replicate 2 (SJust (TxValidated minBound)))
+    , testCase "the coordinator flushes cancelled workers' batches and clears the buffer" $
+        cancelledWorkerCacheBatches @?= ([[0, 1], [0, 1]], True, replicate 4 (SJust (TxValidated minBound)))
+    , testCase "a cancelled attempt flushes its validated transactions before the next attempt" $ do
+        let Outcome{validated} =
+              runVoting
+                voting
+                  { ups = [[announce someAnnouncingBlock, announceAt 2.2 nextAnnouncingBlock]]
+                  , adopts = [(1.5, someAnnouncingBlock), (2.5, nextAnnouncingBlock)]
+                  , endorserBlocks = [(2, someAnnouncingBlock, validTxs), (3, nextAnnouncingBlock, validTxs)]
+                  , validating = \slot -> if slot == 1 then 10 else 0
+                  }
+        validated @?= [(1, 0)]
     , testCase "the node validates no transaction of an endorser block with one that does not decode" $ do
         let Outcome{notVoted, validatedAfter} =
               runVoting voting{endorserBlocks = [(2, someAnnouncingBlock, validTxs <> [invalidEbTx])]}
@@ -351,15 +362,17 @@ waitUntil at = do
   Time now <- getMonotonicTime
   threadDelay (max 0 (at - now))
 
--- | Hold up the cache update until cancellation has reached the voter, then
--- release it. Both transactions must be published together before it stops.
-cancelledCacheBatch :: ([Int], [StrictMaybe (TxState () VersionWord16)])
-cancelledCacheBatch = runSimOrThrow $ do
+-- | Cancel two workers after validation. The coordinator must flush each batch
+-- itself and clear the buffer between them.
+cancelledWorkerCacheBatches :: ([[Int]], Bool, [StrictMaybe (TxState () VersionWord16)])
+cancelledWorkerCacheBatches = runSimOrThrow $ do
   nodeDBs <- emptyNodeDBs
   leiosDB <- newLeiosDBInMemory
   acquired <- newEmptyTMVarIO
+  validated <- newEmptyTMVarIO
   flushing <- newEmptyTMVarIO
   releaseFlush <- newEmptyTMVarIO
+  flushed <- newEmptyTMVarIO
   withNodeUnderTest (defaultNodeUnderTestConfig k ledgerConfig) nullTracers nodeDBs leiosDB $ \node -> do
     let
       kernel = nodeKernel node
@@ -368,9 +381,12 @@ cancelledCacheBatch = runSimOrThrow $ do
       blockedCache =
         cache
           { insertLandedTxs = \landedPoint landed -> do
-              atomically $ putTMVar flushing (map ltOffset landed)
+              flusher <- myThreadId
+              atomically $ putTMVar flushing (map ltOffset landed, flusher)
               atomically $ takeTMVar releaseFlush
-              insertLandedTxs cache landedPoint landed
+              result <- insertLandedTxs cache landedPoint landed
+              atomically $ putTMVar flushed ()
+              pure result
           }
       env =
         MkVotingEnv
@@ -381,17 +397,19 @@ cancelledCacheBatch = runSimOrThrow $ do
           , votingAnnounceState = getLeiosAnnounceState kernel
           , votingVoteState = getLeiosVoteState kernel
           , votingSystemTime = lfcSystemTime context
-          , votingTracer = nullTracer
+          , votingTracer = mkTracer $ \event -> case event of
+              TraceLeiosEbValidated{} -> do
+                atomically $ putTMVar validated ()
+                atomically retry
+              _ -> pure ()
           , votingSubscribeAcquiredEbTxs = pure (takeTMVar acquired)
           }
       txs = validTxs <> ["another valid transaction"]
-      eb = mkEndorserBlock [(txHashOf off, fromIntegral (BS.length tx)) | (off, tx) <- zip [0 ..] txs]
-      point = MkLeiosPoint (blockSlot someAnnouncingBlock) (ebHashOf someAnnouncingBlock)
-    withAsync (runLeiosVoting env (take 1 seatKeys)) $ \voter ->
-      withAsync (runPeer node 20 (PeerAddr 1) (PeerSpec 0 [] [announce someAnnouncingBlock])) $ \_ -> do
-        waitUntil 1.5
-        addBlocksAfter node Origin [someAnnouncingBlock]
-        waitUntil 2
+      acquire blk firstHash = do
+        let
+          point = MkLeiosPoint (blockSlot blk) (ebHashOf blk)
+          txHashAt off = txHashOf (firstHash + off)
+          eb = mkEndorserBlock [(txHashAt off, fromIntegral (BS.length tx)) | (off, tx) <- zip [0 ..] txs]
         withWriter leiosDB $ \writer -> do
           _ <- await =<< writeEbBody writer point eb Map.empty (Map.fromList (zip [0 ..] txs))
           pure ()
@@ -400,18 +418,40 @@ cancelledCacheBatch = runSimOrThrow $ do
           insertLandedTxs
             cache
             point
-            [ MkLandedTx off (txHashOf off) (fromIntegral (BS.length tx)) (TxInserted ())
+            [ MkLandedTx off (txHashAt off) (fromIntegral (BS.length tx)) (TxInserted ())
             | (off, tx) <- zip [0 ..] txs
             ]
         atomically $ putTMVar acquired point
-        offsets <- atomically $ readTMVar flushing
-        withAsync (cancel voter) $ \cancelling -> do
-          -- Let cancellation reach the blocked flush before releasing it.
-          threadDelay 0.1
-          atomically $ putTMVar releaseFlush ()
-          wait cancelling
-        states <- withLookupTx cache $ \lookupTx -> traverse (lookupTx . txHashOf) [0, 1]
-        pure (offsets, states)
+    withAsync (runLeiosVoting env (take 1 seatKeys)) $ \voter ->
+      withAsync
+        ( runPeer
+            node
+            20
+            (PeerAddr 1)
+            (PeerSpec 0 [] [announce someAnnouncingBlock, announceAt 2.2 nextAnnouncingBlock])
+        )
+        $ \_ -> do
+          let collectBatch = do
+                (offsets, flusher) <- atomically $ takeTMVar flushing
+                atomically $ putTMVar releaseFlush ()
+                atomically $ takeTMVar flushed
+                pure (offsets, flusher == asyncThreadId voter)
+          waitUntil 1.5
+          addBlocksAfter node Origin [someAnnouncingBlock]
+          waitUntil 2
+          acquire someAnnouncingBlock 0
+          atomically $ takeTMVar validated
+          waitUntil 2.5
+          addBlocksAfter node (NotOrigin someAnnouncingBlock) [nextAnnouncingBlock]
+          first <- collectBatch
+          waitUntil 3
+          acquire nextAnnouncingBlock 2
+          atomically $ takeTMVar validated
+          waitUntil 3.5
+          addBlocksAfter node (NotOrigin nextAnnouncingBlock) [successorLeiosBlock nextAnnouncingBlock]
+          second <- collectBatch
+          states <- withLookupTx cache $ \lookupTx -> traverse (lookupTx . txHashOf) [0 .. 3]
+          pure ([fst first, fst second], snd first && snd second, states)
 
 -- | A node that never leads, but votes with these keys.
 votingOnly :: [LeiosSigningKey] -> BlockForging (IOSim s) Blk

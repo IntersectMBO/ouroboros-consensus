@@ -33,7 +33,7 @@ import Data.List (partition)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SJust))
-import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar)
+import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar, writeMutVar)
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime)
 import Data.Traversable (for)
@@ -44,6 +44,7 @@ import Ouroboros.Consensus.Block
   , BlockSupportsProtocol (..)
   , ConvertRawHash
   , RealPoint
+  , RecordTxCache
   , SlotNo
   , ValidateEndorserBlockError (..)
   , ValidationSummary (..)
@@ -109,7 +110,6 @@ import Ouroboros.Consensus.Util.IOLike
   , check
   , labelThisThread
   , retry
-  , uninterruptibleMask_
   )
 import Ouroboros.Consensus.Util.Time (nominalDelay)
 import qualified Ouroboros.Network.AnchoredFragment as AF
@@ -195,6 +195,9 @@ runLeiosVoting ::
   m Void
 runLeiosVoting env keys = do
   nextAcquisition <- votingSubscribeAcquiredEbTxs
+  -- One worker appends at a time. After joining it, the coordinator flushes
+  -- and clears this reusable buffer before starting another worker.
+  pending <- newMutVar []
   -- * A map entry is inserted by a closure acquisition that could lead to a
   --   vote. We cannot avoid maintaining state that accumulates these
   --   acquisition events, because the closure might arrive before the node
@@ -260,7 +263,7 @@ runLeiosVoting env keys = do
         withAsync
           ( do
               labelThisThread "LeiosVoting.attemptToVote"
-              attemptToVote env point announcing electionView
+              attemptToVote env (recordTxCache pending) point announcing electionView
           )
           $ \worker ->
             innerLoopUntil $
@@ -270,7 +273,9 @@ runLeiosVoting env keys = do
                         pure (Just (Left TooLate))
                     )
                 <|> (Nothing <$ blockUntilSelectionChanged target)
-      -- Note that this attempt's worker thread must have already stopped.
+      -- Flushing and clearing the buffer is safe: the previous worker cannot
+      -- still be running, and the next worker has not been spawned yet.
+      flushTxCache point pending
       outerLoop =<< case outcome of
         Nothing -> pure voterFloor
         Just result -> do
@@ -290,6 +295,7 @@ runLeiosVoting env keys = do
   MkVotingEnv
     { votingConfig
     , votingChainDB
+    , votingTxCache
     , votingSystemTime
     , votingTracer
     , votingSubscribeAcquiredEbTxs
@@ -298,6 +304,18 @@ runLeiosVoting env keys = do
   lcfg = configLedger votingConfig
 
   traceNotVoted point reason = traceWith votingTracer (TraceLeiosNotVoted point reason)
+
+  -- The LeiosDB holds the endorser block at its point, so each of its transactions
+  -- landed there. The size counts only arrival bytes, which the voter ignores.
+  recordTxCache pending protocolVersion off txHash =
+    let tx = MkLandedTx off txHash 0 (TxValidated protocolVersion)
+     in tx `seq` modifyMutVar' pending (tx :)
+
+  flushTxCache point pending = do
+    completed <- readMutVar pending
+    unless (null completed) $ do
+      void $ insertLandedTxs votingTxCache point (reverse completed)
+      writeMutVar pending []
 
 {-------------------------------------------------------------------------------
  How to attempt one vote
@@ -316,12 +334,14 @@ attemptToVote ::
   , ConvertRawHash blk
   ) =>
   VotingEnv m blk ->
+  RecordTxCache m ->
   LeiosPoint ->
   RealPoint blk ->
   ElectionView ->
   m (Either NotVotedReason [LeiosVote])
 attemptToVote
   env
+  recordTxCache
   point@MkLeiosPoint{pointSlotNo = slot}
   announcing
   MkElectionView{electionView, electionWindow, electionSeats, electionLHdr, electionEnds} = runExceptT $ do
@@ -335,7 +355,8 @@ attemptToVote
     -- This step may be expensive, but recall that it is interruptible if the
     -- loop decides this attempt is no longer worthwhile.
     summary <-
-      ExceptT $ validateAcquiredEb lcfg votingChainDB votingLeiosDb votingTxCache point announcing
+      ExceptT $
+        validateAcquiredEb lcfg votingChainDB votingLeiosDb votingTxCache recordTxCache point announcing
     lift $ traceWith votingTracer (TraceLeiosEbValidated point summary)
 
     lift $ do
@@ -417,11 +438,12 @@ validateAcquiredEb ::
   ChainDB m blk ->
   LeiosDbHandle m ->
   LeiosTxCache m () VersionWord16 b ->
+  RecordTxCache m ->
   LeiosPoint ->
   -- | The block that announced it
   RealPoint blk ->
   m (Either NotVotedReason ValidationSummary)
-validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
+validateAcquiredEb lcfg chainDB leiosDb txCache recordTxCache point announcing =
   -- NOTE if the performance savings are determined to matter, this reader
   -- should be safe to reuse among the worker threads, since they do not run
   -- _concurrently_.
@@ -435,16 +457,14 @@ validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
         extLedger <- atomically $ roforkerGetLedgerState forker
         -- NOTE that unexpected exceptions from the ledger code propagate, just
         -- as in ChainSel (when it is validating txs in an RB).
-        -- Publish one batch, including the validated prefix if interrupted.
-        bracket (newMutVar []) flushTxCache $ \pending ->
-          first EbInvalid
-            <$> validateEndorserBlock
-              lcfg
-              (roforkerReadTables forker)
-              lookupTxCache
-              (recordTxCache pending)
-              (MkSerialisedEndorserBlock body txs)
-              (ledgerState extLedger)
+        first EbInvalid
+          <$> validateEndorserBlock
+            lcfg
+            (roforkerReadTables forker)
+            lookupTxCache
+            recordTxCache
+            (MkSerialisedEndorserBlock body txs)
+            (ledgerState extLedger)
  where
   withForkerAt at k =
     bracket
@@ -454,20 +474,6 @@ validateAcquiredEb lcfg chainDB leiosDb txCache point announcing =
 
   lookupTxCache protocolVersion txHashes =
     withLookupTx txCache $ \lookupTx -> for txHashes $ fmap (== SJust (TxValidated protocolVersion)) . lookupTx
-
-  -- The LeiosDB holds the endorser block at its point, so each of its transactions
-  -- landed there. The size counts only arrival bytes, which the voter ignores.
-  recordTxCache pending protocolVersion off txHash =
-    let tx = MkLandedTx off txHash 0 (TxValidated protocolVersion)
-     in tx `seq` modifyMutVar' pending (tx :)
-
-  -- Ordinary bracket cleanup can still be cancelled while waiting for the cache
-  -- lock. Make this bounded flush uninterruptible to preserve the batch.
-  flushTxCache pending = uninterruptibleMask_ $ do
-    completed <- readMutVar pending
-    unless (null completed) $
-      void $
-        insertLandedTxs txCache point (reverse completed)
 
 -- | The value, or stop with the reason.
 (?>=) :: Monad m => Maybe a -> e -> ExceptT e m a
