@@ -1,16 +1,21 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE TypeApplications #-}
 
 -- | Tests of how the ChainDB and the LeiosDB interact: which endorser blocks the
 -- ChainDB has the LeiosDB keep, once the blocks that announce and certify them
--- are immutable, and when ChainSel may select a block certifying one.
+-- are immutable, when ChainSel may select a block certifying one, and what
+-- node-to-client ChainSync sends for it.
 module Test.Consensus.Leios.ChainDB (tests) where
 
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
 import Cardano.Crypto.Leios (VerificationError (..))
+import Codec.Serialise (deserialise)
 import Control.Monad (forM_, void)
 import Control.Monad.Class.MonadSTM (atomically)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
+import Control.ResourceRegistry (withRegistry)
+import Control.Tracer (nullTracer)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.List.NonEmpty (NonEmpty (..))
@@ -26,6 +31,7 @@ import Ouroboros.Consensus.Block
   , blockSlot
   , castPoint
   )
+import Ouroboros.Consensus.Config (configBlock, configCodec)
 import Ouroboros.Consensus.Ledger.Extended (ExtValidationError (..))
 import Ouroboros.Consensus.Leios.Acquisitions
   ( LeiosAcquisition (..)
@@ -34,11 +40,16 @@ import Ouroboros.Consensus.Leios.Acquisitions
 import Ouroboros.Consensus.Leios.Cert (LeiosCertRejection (..), LeiosClaim (..))
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..))
 import Ouroboros.Consensus.Leios.Types
+import Ouroboros.Consensus.MiniProtocol.ChainSync.Server
+  ( chainSyncBlockServerFollower
+  , chainSyncBlocksServer
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (isFocusedPoint)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
+import Ouroboros.Consensus.Storage.ChainDB.Impl.Query (getKnownEndorserBlock)
 import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBInMemory)
 import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbHandle (..)
@@ -51,6 +62,13 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
 import Ouroboros.Consensus.Util.IOLike (readMVar)
 import Ouroboros.Consensus.Util.STM (forgetFingerprint)
 import qualified Ouroboros.Network.AnchoredFragment as AF
+import Ouroboros.Network.Block (Tip)
+import Ouroboros.Network.Protocol.ChainSync.Server
+  ( ChainSyncServer (..)
+  , ServerStIdle (..)
+  , ServerStIntersect (..)
+  , ServerStNext (..)
+  )
 import Test.Consensus.Leios.Committee (certOf)
 import Test.Consensus.Leios.NodeUnderTest
 import Test.Consensus.Leios.TestBlock
@@ -102,7 +120,68 @@ tests =
         $ runSimOrThrow lostRowBeforeAnother @?= (blockPoint announcingA, False, True)
     , testCase "a verified certificate has LeiosFetch fetch the endorser block it certifies" $
         runSimOrThrow certifiedIsFetched @?= ([(blockSlot announcingA, pointEbHash pointA)], True)
+    , testCase
+        "a node-to-client client that intersects at the block announcing A gets the block certifying A with A's transactions"
+        $ runSimOrThrow afterIntersectingAtAnnouncingA
+          @?= ( Just (blockPoint announcingA)
+              , [Left (blockPoint announcingA), Right certifyingA{ltbTxs = [txA]}]
+              )
     ]
+
+-- | The node's chain is 'announcingA' then 'certifyingA', and the LeiosDB has
+-- A's transactions. A node-to-client client already has 'announcingA', so it
+-- starts from there and never receives that block on this connection.
+--
+-- Returns where the client and the node's chain meet, and the next two
+-- messages the client gets: a rollback (a point) or a block (decoded as the
+-- client would).
+afterIntersectingAtAnnouncingA ::
+  IOSim s (Maybe (Point LeiosTestBlock), [Either (Point LeiosTestBlock) LeiosTestBlock])
+afterIntersectingAtAnnouncingA = do
+  leiosDb <- newLeiosDBInMemory
+  withWriter leiosDb $ \writer -> do
+    void $ await =<< writeEbBody writer pointA ebA mempty mempty
+    void $ await =<< writeTxs writer pointA (Map.singleton 0 txA)
+  withNodeOver leiosDb $ \node -> do
+    -- Let the slots of the chain's blocks pass, so none is from the future.
+    threadDelay 20
+    addBlocks node [announcingA, certifyingA]
+    threadDelay 1
+    let chainDB = nodeChainDB node
+        cfg = nodeTopLevelConfig node
+    -- A connection has its own follower and LeiosDB reader, as in the node.
+    withReader leiosDb $ \reader -> withRegistry $ \registry -> do
+      follower <- chainSyncBlockServerFollower chainDB registry
+      server <-
+        runChainSyncServer $
+          chainSyncBlocksServer
+            nullTracer
+            chainDB
+            (configBlock cfg)
+            (configCodec cfg)
+            (getKnownEndorserBlock (Proxy @LeiosTestBlock) reader)
+            follower
+      (found, server') <-
+        recvMsgFindIntersect server [blockPoint announcingA] >>= \case
+          SendMsgIntersectFound pt _tip next -> (,) (Just pt) <$> runChainSyncServer next
+          SendMsgIntersectNotFound _tip next -> (,) Nothing <$> runChainSyncServer next
+      (first, server'') <- requestNext server'
+      (second, _) <- requestNext server''
+      pure (found, [first, second])
+ where
+  requestNext ::
+    ServerStIdle (Serialised LeiosTestBlock) (Point LeiosTestBlock) (Tip LeiosTestBlock) (IOSim s) () ->
+    IOSim
+      s
+      ( Either (Point LeiosTestBlock) LeiosTestBlock
+      , ServerStIdle (Serialised LeiosTestBlock) (Point LeiosTestBlock) (Tip LeiosTestBlock) (IOSim s) ()
+      )
+  requestNext server =
+    recvMsgRequestNext server >>= \case
+      Right _await -> error "requestNext: the server is at the node's tip"
+      Left (SendMsgRollBackward pt _tip next) -> (,) (Left pt) <$> runChainSyncServer next
+      Left (SendMsgRollForward (Serialised bytes) _tip next) ->
+        (,) (Right (deserialise bytes)) <$> runChainSyncServer next
 
 -- | The node adds 'announcingA' and 'certifyingA', whose certificate ChainSel
 -- verifies. For each new valid claim the ChainDB then passes on, its slot and
