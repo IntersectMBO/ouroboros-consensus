@@ -408,7 +408,6 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               defaultTxSubmissionLogicVersion
               -- How many slots ahead to prepare a block.
               1
-              defaultTxSubmissionLogicVersion
               NoTxSubmissionInitDelay
         kernel <- initNodeKernel kernelArgs
         peerMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration

@@ -885,6 +885,7 @@ test-suite consensus-test
     cardano-base,
     cardano-binary,
     cardano-crypto-class:{cardano-crypto-class, testlib},
+    cardano-crypto-leios,
     cardano-diffusion:api,
     cardano-ledger-binary,
     cardano-ledger-core:{cardano-ledger-core, testlib},

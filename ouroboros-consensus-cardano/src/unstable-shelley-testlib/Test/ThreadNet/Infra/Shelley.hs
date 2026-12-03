@@ -50,7 +50,7 @@ import Cardano.Crypto.KES
   , unsoundPureDeriveVerKeyKES
   , unsoundPureGenKeyKES
   )
-import Cardano.Crypto.Leios (LeiosDSIGN, LeiosSigningKey)
+import Cardano.Crypto.Leios (LeiosDSIGN, LeiosSigningKey, deriveLeiosVerificationKey)
 import Cardano.Crypto.Seed (mkSeedFromBytes)
 import qualified Cardano.Crypto.Seed as Cardano.Crypto
 import Cardano.Crypto.VRF
@@ -473,7 +473,7 @@ mkGenesisConfig pVer k f d maxLovelaceSupply slotLength kesCfg coreNodes =
                 SL.sppBlsKey =
                   SL.SJust $
                     BlsKey
-                      { blsPubKey = deriveVerKeyDSIGN cnBLS
+                      { blsPubKey = deriveLeiosVerificationKey cnBLS
                       , blsPossessionProof = createPossessionProofDSIGN cnBLS
                       }
               }

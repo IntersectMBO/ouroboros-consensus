@@ -578,7 +578,7 @@ voteFor blk seat =
   MkLeiosVote
     rbHash
     (LeiosSeatId seat)
-    (signDSIGN leiosSignContext rbHash (seatKeys !! fromIntegral seat))
+    (signDSIGN () rbHash (seatKeys !! fromIntegral seat))
  where
   rbHash = toRankingBlockHash (Proxy @LeiosTestBlock) (blockHash blk)
 
