@@ -63,10 +63,9 @@ import Cardano.Crypto.DSIGN
 import Cardano.Crypto.EllipticCurve.BLS12_381 (blsIsInf, blsMSM, checkInGroup)
 import Cardano.Crypto.EllipticCurve.BLS12_381.Internal (UncheckedPoint (..))
 import qualified Cardano.Crypto.Hash as Hash
-import Cardano.Crypto.Leios (unLeiosVerificationKey)
+import Cardano.Crypto.Leios (LeiosVerificationKey, unLeiosVerificationKey)
 import Cardano.Crypto.Util (SignableRepresentation (..), bytesToNatural)
 import Cardano.Ledger.Hashes (HASH)
-import Cardano.Ledger.State (BlsKey (..))
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Coerce (coerce)
@@ -147,11 +146,11 @@ data PublicKey r = PublicKey
 
 publicKeyFromLedgerBlsKey ::
   KeyScope ->
-  BlsKey ->
+  LeiosVerificationKey pp ->
   PublicKey r
 publicKeyFromLedgerBlsKey scope key =
   PublicKey
-    { unPublicKey = unLeiosVerificationKey (blsPubKey key)
+    { unPublicKey = unLeiosVerificationKey key
     , publicKeyScope = scope
     }
 

@@ -30,8 +30,13 @@ module Ouroboros.Consensus.Leios.Voting
   , runLeiosVoting
   ) where
 
-import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
-import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId)
+import Cardano.Crypto.DSIGN (signDSIGN)
+import Cardano.Crypto.Leios
+  ( LeiosSeatId
+  , LeiosSigningKey
+  , deriveLeiosVerificationKey
+  , getLeiosSeatId
+  )
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Cardano.Prelude (whenM)
 import Control.Applicative (empty, (<|>))
@@ -561,7 +566,7 @@ newVoteRound systemTime lcfg keys slot st = runExceptT $ do
       seats =
         [ (key, seat)
         | key <- keys
-        , Just seat <- [getLeiosSeatId (deriveVerKeyDSIGN key) llvCommittee]
+        , Just seat <- [getLeiosSeatId (deriveLeiosVerificationKey key) llvCommittee]
         ]
   when (null seats) $ throwError NotOnCommittee
   closing <-

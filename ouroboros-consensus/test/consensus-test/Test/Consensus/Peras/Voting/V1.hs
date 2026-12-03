@@ -6,10 +6,16 @@
 module Test.Consensus.Peras.Voting.V1 (tests) where
 
 import qualified Cardano.Crypto.Hash as Hash
+import Cardano.Crypto.Leios
+  ( LeiosVerificationKey
+  , ProvenPossession
+  , mkLeiosVerificationKey
+  , unsafeProveLeiosVerificationKey
+  )
 import Cardano.Ledger.Coin (Coin (..), compactCoinOrError, knownNonZeroCoin)
 import Cardano.Ledger.Hashes (StakePool)
 import Cardano.Ledger.Keys (KeyHash, toVRFVerKeyHash)
-import Cardano.Ledger.State (BlsKey (..), IndividualPoolStake (..), PoolDistr (..))
+import Cardano.Ledger.State (IndividualPoolStake (..), PoolDistr (..))
 import qualified Data.ByteString as BS
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
@@ -41,18 +47,14 @@ import Test.Util.Peras.V1 (genPrivateKey)
 data KeyCase = NoKey | HasKey
   deriving (Show, Eq, Bounded, Enum)
 
-genBlsKeyFor :: KeyHash StakePool -> Gen BlsKey
-genBlsKeyFor stakePoolHash = do
+-- | A key whose possession was proven at registration, as the ledger keeps it.
+genBlsKeyFor :: KeyHash StakePool -> Gen (LeiosVerificationKey ProvenPossession)
+genBlsKeyFor _stakePoolHash = do
   sk <- genPrivateKey (Proxy @POP)
-  let pk = BLS.derivePublicKey sk
-      pop = BLS.createProofOfPossession sk stakePoolHash
-  pure
-    BlsKey
-      { blsPubKey = BLS.rawPublicKey pk
-      , blsPossessionProof = BLS.rawProofOfPossession pop
-      }
+  pure . unsafeProveLeiosVerificationKey . mkLeiosVerificationKey . BLS.rawPublicKey $
+    BLS.derivePublicKey sk
 
-mkStake :: StrictMaybe BlsKey -> IndividualPoolStake
+mkStake :: StrictMaybe (LeiosVerificationKey ProvenPossession) -> IndividualPoolStake
 mkStake blsKey =
   IndividualPoolStake
     { individualPoolStake = 1
