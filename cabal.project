@@ -73,8 +73,8 @@ source-repository-package
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-keys
-  tag: a549816eca553796229df017980ea945cfda3d29
-  --sha256: sha256-UFi8gv6+WtpjeAUaY+dkOiAWUeQTjT9XqpFhQjq9FFA=
+  tag: 6100179aa4851f5a602bfba540fb129766316d07
+  --sha256: sha256-Kk/YYR7WG4jbubJOimkR1id5gsMz4Uih6zjy19fn36s=
   subdir:
     cardano-keys
 
@@ -106,9 +106,6 @@ source-repository-package
     eras/dijkstra/impl
 
 allow-newer:
+    , cardano-keys:*
     , cardano-config:cardano-crypto-class
-    , cardano-keys:cardano-crypto-class
     , kes-agent:cardano-crypto-class
-    , cardano-keys:cardano-ledger-core
-    , cardano-keys:cardano-ledger-shelley
-    , cardano-keys:cardano-protocol
