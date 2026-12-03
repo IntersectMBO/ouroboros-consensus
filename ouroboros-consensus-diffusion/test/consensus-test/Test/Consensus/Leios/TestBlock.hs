@@ -995,7 +995,8 @@ instance BlockSupportsLeios LeiosTestBlock where
 
   -- The ledger has no transactions, so an endorser block applies nothing,
   -- whatever transactions it references.
-  applyEndorserBlock _cfg _readTables _serialised = pure . Right . convertMapKind
+  applyEndorserBlock _evs _cfg _readTables _serialised =
+    pure . Right . pureLedgerResult . convertMapKind
 
   -- A transaction applies, bar 'inapplicableEbTx', and changes nothing. An
   -- endorser block holds up to 1000 bytes of them.
