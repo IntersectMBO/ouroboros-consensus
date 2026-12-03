@@ -35,12 +35,15 @@ instance LogFormatting TraceLeiosVoting where
         ]
     TraceLeiosEbTxApplying point ->
       mconcat ["kind" .= String "EbTxApplying", pointFields point]
-    TraceLeiosVoted MkLeiosVote{voteAnnouncingRbHash = MkRankingBlockHash rbHash, voteSeatId} ->
-      mconcat
-        [ "kind" .= String "Voted"
-        , "rbHash" .= String (Text.pack (hashToStringAsHex rbHash))
-        , "seat" .= leiosSeatIndex voteSeatId
-        ]
+    TraceLeiosVoted
+      point
+      MkLeiosVote{voteAnnouncingRbHash = MkRankingBlockHash rbHash, voteSeatId} ->
+        mconcat
+          [ "kind" .= String "Voted"
+          , pointFields point
+          , "rbHash" .= String (Text.pack (hashToStringAsHex rbHash))
+          , "seat" .= leiosSeatIndex voteSeatId
+          ]
     TraceLeiosNotVoted point reason ->
       mconcat ["kind" .= String "NotVoted", pointFields point, "reason" .= showT reason]
 
@@ -58,8 +61,11 @@ instance LogFormatting TraceLeiosVoting where
         <> " ms"
     TraceLeiosEbTxApplying point ->
       "Applying a transaction of endorser block " <> pretty point
-    TraceLeiosVoted vote ->
-      "Voted in seat " <> showT (leiosSeatIndex (voteSeatId vote))
+    TraceLeiosVoted point vote ->
+      "Voted for endorser block "
+        <> pretty point
+        <> " in seat "
+        <> showT (leiosSeatIndex (voteSeatId vote))
     TraceLeiosNotVoted point reason ->
       "Did not vote for endorser block " <> pretty point <> ": " <> showT reason
    where

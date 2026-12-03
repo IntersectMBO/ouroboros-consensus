@@ -156,7 +156,7 @@ data TraceLeiosVoting
     -- it validates.
     TraceLeiosEbTxApplying !LeiosPoint
   | -- | The node voted for the endorser block of an announcement.
-    TraceLeiosVoted LeiosVote
+    TraceLeiosVoted !LeiosPoint LeiosVote
   | TraceLeiosNotVoted !LeiosPoint NotVotedReason
   deriving Show
 
@@ -397,7 +397,7 @@ voteInCurrentRounds env currentVar =
                     castVotes current >>= \case
                       Left reason -> notVoted current reason
                       Right votes -> do
-                        for_ votes $ traceWith votingTracer . TraceLeiosVoted
+                        for_ votes $ traceWith votingTracer . TraceLeiosVoted currentPoint
                         conclude current True
 
   notVoted current@MkCurrentRound{currentPoint} reason = do
@@ -498,9 +498,13 @@ voteInCurrentRounds env currentVar =
               }
       -- The vote state keeps one vote per seat and election slot, besides the
       -- keeper's floor.
-      case partition ((== Added) . snd) results of
+      case partition (isAdded . snd) results of
         ([], (_, result) : _) -> throwError (VoteNotAdded result)
         (added, _) -> pure (map fst added)
+
+  isAdded = \case
+    Added{} -> True
+    _ -> False
 
 -- | Why the node did not vote for an endorser block.
 traceNotVoted :: Monad m => VotingEnv m blk -> LeiosPoint -> NotVotedReason -> m ()

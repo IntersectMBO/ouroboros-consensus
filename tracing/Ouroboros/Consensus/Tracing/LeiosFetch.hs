@@ -1,18 +1,39 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
--- | How the node's LeiosFetch client's and server's events are logged.
+-- | How the node's LeiosFetch client's and server's events, and the LeiosFetch
+-- messages it sends and receives, are logged.
+--
+-- The messages' fields follow the Leios prototype's, so that tools reading its
+-- logs, like the Leios visualizer, read these too.
 module Ouroboros.Consensus.Tracing.LeiosFetch () where
 
 import Cardano.Crypto.Hash (hashToStringAsHex)
 import Cardano.Logging
 import Control.Exception (displayException)
-import Data.Aeson (Value (String), (.=))
+import Data.Aeson (Object, Value (String), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Bits as Bits
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Text as Text
+import Data.Word (Word16, Word64)
+import Network.TypedProtocol.Codec (AnyMessage (..))
+import Numeric (showHex)
 import Ouroboros.Consensus.Block (SlotNo (..))
-import Ouroboros.Consensus.Leios.Types (LeiosPoint (..), prettyLeiosPoint)
+import Ouroboros.Consensus.Leios.Types
+  ( EndorserBlock
+  , EndorserBlockHash
+  , LeiosPoint (..)
+  , LeiosTx (..)
+  , hashSerialisedEndorserBlock
+  , prettyLeiosPoint
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server (ExnLeiosInvalidRequest (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( FetchArrivalBytes (..)
@@ -21,6 +42,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchClientEvent (..)
   , TraceLeiosFetchServerEvent (..)
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch, Message (..))
+import Ouroboros.Network.Block (Serialised (..))
 
 instance
   (LogFormatting peer, Show peer) =>
@@ -54,6 +77,13 @@ instance
       mconcat ["kind" .= String "BlockAcquired", pointFields point, "age" .= age]
     TraceLeiosFetchClientBlockTxsAcquired point age ->
       mconcat ["kind" .= String "BlockTxsAcquired", pointFields point, "age" .= age]
+    TraceLeiosFetchClientTimings point what marks ->
+      mconcat
+        [ "kind" .= String "Timings"
+        , pointFields point
+        , "what" .= what
+        , "millis" .= Aeson.object [Key.fromString l .= (realToFrac d * 1000 :: Double) | (l, d) <- marks]
+        ]
    where
     arrivalFields (MkFetchArrivalBytes invalid evicted good extra) =
       mconcat
@@ -86,6 +116,8 @@ instance
     TraceLeiosFetchClientBlockAcquired point _ -> "Acquired endorser block " <> pretty point
     TraceLeiosFetchClientBlockTxsAcquired point _ ->
       "Acquired the transactions of endorser block " <> pretty point
+    TraceLeiosFetchClientTimings point what marks ->
+      "Timings of " <> Text.pack what <> " " <> pretty point <> ": " <> Text.pack (show marks)
    where
     pretty = Text.pack . prettyLeiosPoint
     summaryHuman summary =
@@ -108,12 +140,14 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
     TraceLeiosFetchClientTxsArrived{} -> Namespace [] ["TxsArrived"]
     TraceLeiosFetchClientBlockAcquired{} -> Namespace [] ["BlockAcquired"]
     TraceLeiosFetchClientBlockTxsAcquired{} -> Namespace [] ["BlockTxsAcquired"]
+    TraceLeiosFetchClientTimings{} -> Namespace [] ["Timings"]
 
   severityFor (Namespace _ ["BlockArrived"]) _ = Just Debug
   severityFor (Namespace _ ["BlockTxSources"]) _ = Just Info
   severityFor (Namespace _ ["TxsArrived"]) _ = Just Debug
   severityFor (Namespace _ ["BlockAcquired"]) _ = Just Info
   severityFor (Namespace _ ["BlockTxsAcquired"]) _ = Just Info
+  severityFor (Namespace _ ["Timings"]) _ = Just Debug
   severityFor _ _ = Nothing
 
   documentFor (Namespace _ ["BlockArrived"]) =
@@ -131,6 +165,9 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
   documentFor (Namespace _ ["BlockTxsAcquired"]) =
     Just
       "The node acquired all the transactions of an endorser block it fetched; its age is how long after its point's slot began."
+  documentFor (Namespace _ ["Timings"]) =
+    Just
+      "How long each stage of taking an endorser block body or its transactions in took, in milliseconds."
   documentFor _ = Nothing
 
   allNamespaces =
@@ -139,6 +176,7 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
     , Namespace [] ["TxsArrived"]
     , Namespace [] ["BlockAcquired"]
     , Namespace [] ["BlockTxsAcquired"]
+    , Namespace [] ["Timings"]
     ]
 
 pointFields :: LeiosPoint -> Aeson.Object
@@ -273,4 +311,59 @@ instance MetaTrace TraceLeiosFetchServerEvent where
     , Namespace [] ["BlockDbFailure"]
     , Namespace [] ["TxsDbFailure"]
     , Namespace [] ["OpenReaderDbFailure"]
+    ]
+
+instance LogFormatting (AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx)) where
+  forMachine _dtal (AnyMessageAndAgency _stok msg) = case msg of
+    MsgLeiosBlockRequest (MkLeiosPoint slot ebHash) ->
+      mconcat ["kind" .= String "MsgLeiosBlockRequest", ebPoint slot ebHash]
+    MsgLeiosBlock eb@(Serialised bytes) ->
+      mconcat
+        [ "kind" .= String "MsgLeiosBlock"
+        , "ebHash" .= ebHashValue (hashSerialisedEndorserBlock eb)
+        , "ebBytesSize" .= BSL.length bytes
+        ]
+    MsgLeiosBlockTxsRequest (MkLeiosPoint slot ebHash) bitmaps ->
+      mconcat
+        [ "kind" .= String "MsgLeiosBlockTxsRequest"
+        , ebPoint slot ebHash
+        , "numTxs" .= sum (map (Bits.popCount . snd) bitmaps)
+        , "bitmaps" .= map bitmapString bitmaps
+        ]
+    MsgLeiosBlockTxs txs ->
+      mconcat
+        [ "kind" .= String "MsgLeiosBlockTxs"
+        , "numTxs" .= length txs
+        , "txsBytesSize" .= sum (fmap (BS.length . leiosTxBytes) txs)
+        ]
+    MsgDone -> "kind" .= String "MsgDone"
+   where
+    ebHashValue :: EndorserBlockHash -> Value
+    ebHashValue = String . Text.pack . hashToStringAsHex
+
+    ebPoint :: SlotNo -> EndorserBlockHash -> Object
+    ebPoint (SlotNo slot) ebHash = mconcat ["ebSlot" .= slot, "ebHash" .= ebHashValue ebHash]
+
+    bitmapString :: (Word16, Word64) -> String
+    bitmapString (idx, bits) =
+      show idx <> ":0x" <> replicate (Bits.countLeadingZeros bits `div` 4) '0' <> showHex bits ""
+
+instance MetaTrace (AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx)) where
+  namespaceFor (AnyMessageAndAgency _stok msg) = case msg of
+    MsgLeiosBlockRequest{} -> Namespace [] ["BlockRequest"]
+    MsgLeiosBlock{} -> Namespace [] ["Block"]
+    MsgLeiosBlockTxsRequest{} -> Namespace [] ["BlockTxsRequest"]
+    MsgLeiosBlockTxs{} -> Namespace [] ["BlockTxs"]
+    MsgDone -> Namespace [] ["Done"]
+
+  severityFor _ _ = Just Debug
+
+  documentFor _ = Nothing
+
+  allNamespaces =
+    [ Namespace [] ["BlockRequest"]
+    , Namespace [] ["Block"]
+    , Namespace [] ["BlockTxsRequest"]
+    , Namespace [] ["BlockTxs"]
+    , Namespace [] ["Done"]
     ]

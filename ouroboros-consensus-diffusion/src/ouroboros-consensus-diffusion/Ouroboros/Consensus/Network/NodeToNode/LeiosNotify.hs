@@ -161,8 +161,8 @@ leiosNotifyClient
               checkAndUpdate $ checkLeiosVotes cfg maxClockSkew immLedger now votes
             for_ accepted $ \vote@MkAcceptedVote{acceptedVote, voteElectionSlot} ->
               addVote voteState systemTime vote >>= \case
-                Added ->
-                  traceWith tracer $ TraceLeiosNotifyClientVoteAdded acceptedVote
+                Added weight tally ->
+                  traceWith tracer $ TraceLeiosNotifyClientVoteAdded acceptedVote weight tally
                 VoteInvalid reason ->
                   throwIO $ ExnLeiosInvalidVote acceptedVote voteElectionSlot reason
                 ArrivedTooLate ->
