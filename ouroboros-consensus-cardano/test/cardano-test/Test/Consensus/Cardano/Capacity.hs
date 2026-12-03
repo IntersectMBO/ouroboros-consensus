@@ -213,7 +213,7 @@ prop_dijkstraNoQuorum st =
       transition
       ( nes
           & nesEsL . esSnapshotsL . ssStakeSetL . ssLeiosCommitteeL
-            .~ UnsafeLeiosCommittee (pure LeiosSeat{seatWeight = 1, seatVKey = SNothing})
+            .~ LeiosCommittee (pure LeiosSeat{seatWeight = 1, seatVKey = SNothing})
           & nesEsL . curPParamsEpochStateL . ppLeiosQuorumStakeThresholdL .~ maxBound
       )
       ledgerTables
