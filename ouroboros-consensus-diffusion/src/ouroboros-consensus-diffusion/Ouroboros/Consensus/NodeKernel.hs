@@ -21,10 +21,11 @@ module Ouroboros.Consensus.NodeKernel
   , initNodeKernel
   , leiosDeadlinePruner
   , leiosDeadlinePrunerInterval
+  , NodeLeiosTxCache
+  , newNodeLeiosTxCache
   , toConsensusMode
   ) where
 
-import Cardano.Base.Bytes (byteArrayToByteString)
 import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Network.ConsensusMode (ConsensusMode (..))
@@ -49,7 +50,6 @@ import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
 import Data.Bits (finiteBitSize)
-import Data.ByteString (ByteString)
 import Data.Data (Typeable)
 import Data.Either (partitionEithers)
 import Data.Foldable (for_, traverse_)
@@ -78,7 +78,6 @@ import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions (..))
 import Ouroboros.Consensus.Leios.AnnounceState
   ( AnnounceState
   , newAnnounceState
-  , onValidAnnouncement
   )
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
 import Ouroboros.Consensus.Leios.NotifyLog
@@ -89,15 +88,15 @@ import Ouroboros.Consensus.Leios.NotifyLog
   )
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosLedgerView)
 import Ouroboros.Consensus.Leios.TxCache
-  ( defaultLeiosTxCacheShift
+  ( LeiosTxCache
+  , PackedEndorserBlock
+  , defaultLeiosTxCacheShift
   , newHashTableLeiosTxCache
   , worstCaseCacheTxCount
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
-  , LeiosMempoolTxs (..)
-  , TxHash
   , toRankingBlockHash
   )
 import Ouroboros.Consensus.Leios.VoteState (VoteState, getCertificate, newVoteState, pruneVotes)
@@ -117,26 +116,25 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   , SomeHeaderInFutureCheck
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (LeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
   , LeiosPeerLifetimeId (..)
-  , leiosFetchAnnouncementFocuser
   , leiosFetchCertificateFocuser
   , leiosFetchDecisionLoop
   , newLeiosFetchKernel
   , onForgedLeiosEb
   , pruneLeiosFetchToImmTip
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.LocalReuse (mempoolLocalSource, newLocalReuse)
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.ReceiptTasks as Receipts
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
-  , ValidAnnouncement (..)
   , validHeaderAnnouncement
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   ( LeiosNotifyPeerState
   )
-import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
 import Ouroboros.Consensus.Node.GSM (GsmNodeKernelArgs (..))
 import qualified Ouroboros.Consensus.Node.GSM as GSM
@@ -301,13 +299,16 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- ^ The claims of the new Leios certifications validated since this last
   -- returned, each with the announcement it certifies, blocking until there is
   -- one; see 'Ouroboros.Consensus.Leios.NewValidClaims.NewLeiosValidClaims'.
-  -- The node kernel is its only consumer.
+  -- The node kernel is its only consumer. Pending notifications are volatile,
+  -- separate from accepted payload work; see
+  -- @docs/fetch-policy/leiosfetch-improved.md#verified-certificate-notifications@.
   , leiosFetchRng :: StdGen
-  -- ^ Seeds the LeiosFetch decision loop's PRNG.
-  , leiosTxCacheSalt :: (Word64, Word64)
-  -- ^ Secret salt for the cache's SipHash, independent of the decision-loop
-  -- PRNG. The standard IO node arguments obtain it from OS entropy; tests
-  -- supply it explicitly so simulations remain deterministic.
+  -- ^ Root whose left split seeds the LeiosFetch decision loop.
+  , leiosTxCache :: NodeLeiosTxCache m
+  -- ^ Shared cache, allocated before opening ChainDB and wired to retirement
+  -- before database promotion can run.
+  , leiosFetchConfig :: LeiosFetchStaticEnv
+  -- ^ Validated ordinary fetch credit and patience settings.
   , leiosAnnouncementAgeLimits :: LeiosAnnouncementAgeLimits
   -- ^ How old an announcement the node relays or accepts.
   , initChainDB :: StorageConfig blk -> InitChainDB m blk -> m ()
@@ -334,6 +335,26 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , getDiffusionPipeliningSupport :: DiffusionPipeliningSupport
   }
 
+-- | Cache shared by forging, fetching, validation and database retirement.
+type NodeLeiosTxCache m = LeiosTxCache m () VersionWord16 PackedEndorserBlock
+
+-- | Allocate before opening ChainDB so no background promotion can predate cache
+-- retirement. The standard IO startup supplies an independent, OS-generated
+-- 128-bit secret; simulations supply an explicit deterministic salt pair.
+-- Peers choose the keys, so keep the salted mutable table.
+newNodeLeiosTxCache :: IOLike m => (Word64, Word64) -> m (NodeLeiosTxCache m)
+newNodeLeiosTxCache (salt0, salt1) = do
+  -- At the default shift of 22, entries take 160 MiB and the occupancy bitset
+  -- another 0.5 MiB. Keep a bucket free for backward-shift deletion. Check the
+  -- production configuration here; tests deliberately use smaller tables.
+  when
+    ( defaultLeiosTxCacheShift < 6
+        || defaultLeiosTxCacheShift > finiteBitSize (0 :: Int) - 7
+        || toInteger worstCaseCacheTxCount >= 2 ^ defaultLeiosTxCacheShift
+    )
+    $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
+  newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
+
 initNodeKernel ::
   forall m addrNTN addrNTC blk.
   ( IOLike m
@@ -352,11 +373,12 @@ initNodeKernel
     , tracers
     , chainDB
     , leiosDB
+    , leiosTxCache
     , leiosAcquisitions
     , nextNewLeiosValidClaims
     , leiosFetchRng
-    , leiosTxCacheSalt
     , leiosAnnouncementAgeLimits
+    , leiosFetchConfig
     , initChainDB
     , blockFetchConfiguration
     , btime
@@ -500,40 +522,42 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.leiosDeadlinePruner" $
         leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState
 
-    -- Keep the decision-loop generator separate from the independently
-    -- supplied secret salt: peers choose the cache's keys and can observe
-    -- outputs of other protocol PRNGs.
+    -- Keep the existing decision stream independent of the cache secret.
     let (leiosFetchPrng, _) = splitGen leiosFetchRng
-        (salt0, salt1) = leiosTxCacheSalt
-    -- Preallocate the cache's backing arrays here: at the default shift of 22,
-    -- entries take 160 MiB and the occupancy bitset another 0.5 MiB.
-    -- Keep at least one bucket free for backward-shift deletion. Check the
-    -- production configuration here; tests deliberately use smaller tables.
-    when
-      ( defaultLeiosTxCacheShift < 6
-          || defaultLeiosTxCacheShift > finiteBitSize (0 :: Int) - 7
-          || toInteger worstCaseCacheTxCount >= 2 ^ defaultLeiosTxCacheShift
-      )
-      $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
-    leiosTxCache <- newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
+    receiptTasks <- Receipts.newReceiptTasks
     leiosWriter <- allocateWriter registry leiosDB
+    let localReuse = newLocalReuse (mempoolLocalSource mempool)
     leiosFetchKernel <-
-      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
-        MkLeiosFetchClientContext
-          { lfcStaticEnv = defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes)
-          , lfcOutstanding = outstanding
-          , lfcReady = ready
-          , lfcTxCache = leiosTxCache
-          , lfcWriter = leiosWriter
-          , lfcNotify = emitLeiosAcquisition leiosAcquisitions
-          , lfcSystemTime = systemTime
-          , lfcMempoolTxs = leiosTxsInMempool mempool
-          , -- Each trace names the connection, not which of its registrations.
-            lfcTracer =
-              contramap
-                (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
-                (leiosFetchClientTracer tracers)
-          }
+      newLeiosFetchKernel
+        chainDB
+        leiosDB
+        leiosFetchConfig
+        (Receipts.receiptClosing receiptTasks)
+        leiosFetchPrng
+        $ \outstanding ready runtime bodies retired ->
+          MkLeiosFetchClientContext
+            { lfcStaticEnv = leiosFetchConfig
+            , lfcOutstanding = outstanding
+            , lfcReady = ready
+            , lfcRuntime = runtime
+            , lfcTxCache = leiosTxCache
+            , lfcReceiptTasks = receiptTasks
+            , lfcLocalReuse = localReuse
+            , lfcBodyWork = bodies
+            , lfcBodyRetired = retired
+            , lfcWriter = leiosWriter
+            , lfcNotify = emitLeiosAcquisition leiosAcquisitions
+            , lfcSystemTime = systemTime
+            , lfcDetailTracer =
+                contramap
+                  (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
+                  (leiosFetchDetailTracer tracers)
+            , -- Each trace names the connection, not which of its registrations.
+              lfcTracer =
+                contramap
+                  (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
+                  (leiosFetchClientTracer tracers)
+            }
     void $
       forkLinkedThread registry "NodeKernel.leiosFetchDecisionLoop" $
         leiosFetchDecisionLoop cfg chainDB btime leiosFetchKernel
@@ -545,11 +569,8 @@ initNodeKernel
           leiosVoteState
           leiosNotifyClientStates
           leiosFetchKernel
-    -- Its death takes the node down, as 'leiosFetchAnnouncementFocuser'
-    -- requires.
-    void $
-      forkLinkedThread registry "NodeKernel.leiosFetchAnnouncementFocuser" $
-        leiosFetchAnnouncementFocuser leiosFetchKernel
+    -- A dequeued batch cannot be recovered by a duplicate certificate.
+    -- Keep unexpected focuser failure linked to the node invocation.
     void $
       forkLinkedThread registry "NodeKernel.leiosFetchCertificateFocuser" $
         leiosFetchCertificateFocuser (atomically nextNewLeiosValidClaims) leiosFetchKernel
@@ -557,46 +578,37 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.leiosOfferRelay" $
         leiosOfferRelay nextLeiosAcquisition leiosNotifyLog
 
-    -- The node takes in each endorser block its forge produces, with the header
-    -- announcing it, through the handlers an announcement and an endorser block
-    -- from a peer go through, with no peer. As for a header ChainSync validated,
-    -- the announcement needs no further check: the forge built the header.
+    -- Take in each forged endorser block, with its announcing header, through
+    -- the same acquisition path as data from a peer. Storage work belongs to
+    -- the existing node-owned workers: waiting for LeiosDB must not hold up
+    -- submission of the ranking block after bounded admission, and replacing
+    -- forging credentials must not interrupt an already accepted operation.
     --
-    -- Most of that work is done by this worker, so that neither LeiosFetch nor
-    -- the LeiosDB can delay the forge adding the ranking block, and so that
-    -- cancelling the forge, as when the forging credentials change, cannot
-    -- interrupt it: the worker stops only with the node. The forge only accepts
-    -- the announcement and queues the endorser block for the worker, in one
-    -- transaction. That is merely nice to have: a cancelled forge then never
-    -- leaves the node relaying an announcement whose endorser block it does not
-    -- take in, which only makes Leios throughput a bit more reliable.
+    -- Acceptance, metadata and payload admission, and the exact-point local
+    -- claim commit together. The claim suppresses network fetches even before
+    -- the worker marks ReceivingFromForge; another ranking block in the same
+    -- slot can announce this EB and make the honest chain need it meanwhile.
+    -- A worker waits for metadata, submits the combined body/TX write and
+    -- settles positive confirmation before offering either half to peers.
     --
-    -- An endorser block still queued when the node stops is never fully
-    -- written, though its ranking block may already be in the ChainDB. That
-    -- ranking block remains valid without it, and no block will ever certify it:
-    -- its announcement still diffuses, but the node offers an endorser block and
-    -- its txs only once they are written, so no honest peer will ever offer
-    -- either, and so no honest peer can vote on it. A slow (buggy, overwhelmed or
-    -- unlucky) LeiosDB widens this window: the worker takes in one endorser
-    -- block at a time, waiting for room in the LeiosDB's write queue, where it
-    -- can lose every race for a freed slot to the node's other writes, and then
-    -- for the write to land.
+    -- Queued, running and receipt-waiting payloads share four slots. A full
+    -- queue backpressures the forge before acceptance; otherwise this callback
+    -- returns without waiting for writer admission or durability. Normal node
+    -- shutdown drains accepted work before storage closes. Exceptional shutdown
+    -- cancels and joins its owners; callback return never proves possession.
     --
-    -- The queue is unbounded, but receives at most one endorser block per
-    -- ranking block the node forges, so it stays stochastically small, unless
-    -- the LeiosDB has slowed to a completely unacceptable bottleneck.
-    forgedEbs <- newTQueueIO
-    void $
-      forkLinkedThread registry "NodeKernel.forgedEndorserBlocks" $
-        forever $ do
-          (anc, forged) <- atomically $ readTQueue forgedEbs
-          onForgedLeiosEb leiosFetchKernel anc forged
+    -- Retain these bounds, including the separate 128-entry metadata queue.
+    -- Saturation can delay submission of the ranking block before acceptance.
+    -- TODO(consensus team): A guarantee that EB handling never delays that
+    -- submission needs an explicit forging policy, such as reserving capacity
+    -- before constructing the EB and deciding what to forge when capacity is
+    -- unavailable. Moving the wait to an unbounded queue or forked thread hides
+    -- the backlog rather than settling that policy.
     let onForgedEb onset hdr leiosView forged = do
           mbValid <- validHeaderAnnouncement systemTime cfg hdr onset leiosView
           -- A forged header announces the endorser block forged with it.
-          for_ mbValid $ \valid -> atomically $ do
-            void $ onValidAnnouncement leiosAnnounceState valid
-            writeTQueue forgedEbs (announcingHeader valid, forged)
+          for_ mbValid $ \valid -> do
+            onForgedLeiosEb leiosFetchKernel leiosAnnounceState valid forged
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController st onForgedEb leiosVoteState (LazySTM.takeTMVar blockForgingVar)
@@ -852,27 +864,15 @@ getLeiosCertToForge tracer voteState announcingPoint _announcement = do
  where
   RealPoint _ announcingHash = announcingPoint
 
--- | For the subset of these txs the Mempool currently holds, their bytes as an
--- endorser block references them; and the major protocol version the Mempool
--- validated them all under.
-leiosTxsInMempool ::
-  IOLike m =>
-  Mempool m blk ->
-  Set TxHash ->
-  m (LeiosMempoolTxs ByteString)
-leiosTxsInMempool mempool hashes = do
-  MkLeiosMempoolTxs indexed protVer <- atomically $ getLeiosTxIndex mempool
-  -- Converted here, so that the peer's thread copies only the requested txs' bytes.
-  pure $!
-    MkLeiosMempoolTxs (Map.map byteArrayToByteString (Map.restrictKeys indexed hashes)) protVer
-
 {-------------------------------------------------------------------------------
   Leios pruning
 -------------------------------------------------------------------------------}
 
--- | Prune what the node holds only until the immutable tip passes it, each time
--- the immutable tip's slot advances: every LeiosNotify client's state, the
--- 'AnnounceState', the 'VoteState''s certificates, and the LeiosFetch state.
+-- | Retire node metadata at each advancing immutable slot: LeiosNotify client
+-- state, accepted announcements and certificates in one transaction, then fetch
+-- state and cache metadata at that same slot. Storage promotion independently
+-- fences the cache through its wrapped handle; this loop does not perform GC.
+-- See @docs/fetch-policy/leiosfetch-improved.md#immutable-tip-pruning@.
 leiosImmutableTipPruner ::
   (IOLike m, RunNode blk) =>
   ChainDB m blk ->
