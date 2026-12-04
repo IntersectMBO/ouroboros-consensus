@@ -13,7 +13,7 @@ import Ouroboros.Consensus.Util.IOLike (IOLike)
 makeFast
   , makeSlow ::
     IOLike m =>
-    Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16 PackedEndorserBlock)
+    Int -> Word64 -> Word64 -> m (LeiosTxCache m () VersionWord16)
 {-# OPAQUE makeFast #-}
 makeFast = newHashTableLeiosTxCache
 {-# OPAQUE makeSlow #-}
