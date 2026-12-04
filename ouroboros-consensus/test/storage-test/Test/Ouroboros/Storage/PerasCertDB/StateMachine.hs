@@ -88,6 +88,9 @@ tests =
     , testProperty "GC retains a certificate while its write is in progress" $
         once $
           ioProperty prop_gcDuringWrite
+    , testProperty "reopening restores persisted certificates in the model" $
+        once $
+          ioProperty prop_modelReopen
     , testProperty "diffusion continues past unreadable certificates" $
         once $
           ioProperty prop_boundedUnreadable
@@ -111,6 +114,33 @@ boundedTestDB = do
     PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3, 4]
   pure db
+
+-- Reopening restores persisted rounds even after their volatile copies are GC'd.
+prop_modelReopen :: IO Property
+prop_modelReopen = do
+  hasFS <- simHasFS' MockFS.empty
+  let args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS)
+      cert = boundedTestCert 1
+      duplicate = cert{getArrivalTime = RelativeTime 42}
+      model =
+        Model.reopenDB $
+          Model.garbageCollect (SlotNo 1) $
+            snd $
+              Model.addCert (Model.openDB Model.initModel) cert
+      (expected, _) = Model.addCert model duplicate
+  db <- PerasCertDB.createDB args
+  _ <- join $ atomically $ PerasCertDB.addCert db cert
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  reopened <- PerasCertDB.createDB args
+  actual <- join $ atomically $ PerasCertDB.addCert reopened duplicate
+  snapshot <- atomically $ forgetFingerprint <$> PerasCertDB.getWeightSnapshot reopened
+  pure $
+    conjoin
+      [ counterexample "the model and database reject the stored round" $
+          actual === expected .&&. actual === PerasCertAlreadyInDB
+      , counterexample "the model restores the persisted certificate weight" $
+          snapshot === Model.getWeightSnapshot model
+      ]
 
 -- A failed retry must retain the certificate until a later GC can persist it.
 prop_gcRetriesFailedWrite :: IO Property
