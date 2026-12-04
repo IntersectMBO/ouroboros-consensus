@@ -8,7 +8,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE StandaloneDeriving #-}
-{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE UndecidableInstances #-}
 
 -- | The data structure that holds the cached ledger states.
 module Ouroboros.Consensus.Storage.LedgerDB.V2.LedgerSeq
@@ -17,7 +17,6 @@ module Ouroboros.Consensus.Storage.LedgerDB.V2.LedgerSeq
 
     -- * The ledger seq
   , LedgerSeq (..)
-  , LedgerSeq'
   , StateRef (..)
   , closeLedgerSeq
   , empty
@@ -57,7 +56,9 @@ import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config.SecurityParam
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
+import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
+import Ouroboros.Consensus.Peras.Context
 import Ouroboros.Consensus.Storage.LedgerDB.API
 import Ouroboros.Consensus.Storage.LedgerDB.Forker
   ( ResolveEndorserBlock
@@ -89,10 +90,11 @@ import Prelude hiding (read)
 -- When applying diffs to a table, we will first duplicate the handle, then
 -- apply the diffs in the copy. It is expected that duplicating the handle
 -- takes constant time.
-data LedgerTablesHandle m l blk = LedgerTablesHandle
+data LedgerTablesHandle m blk = LedgerTablesHandle
   { close :: !(m ())
   -- ^ Close the handle
-  , duplicateWithDiffs :: !(l blk EmptyMK -> l blk DiffMK -> m (LedgerTablesHandle m l blk))
+  , duplicateWithDiffs ::
+      !(ExtLedgerState blk EmptyMK -> ExtLedgerState blk DiffMK -> m (LedgerTablesHandle m blk))
   -- ^ Create a new handle by duplicating this one and push some diffs to it.
   --
   -- The first argument has to be the ledger state before applying
@@ -104,15 +106,18 @@ data LedgerTablesHandle m l blk = LedgerTablesHandle
   -- This is expected to be used when applying new blocks onto a forker, which
   -- happens only in chain selection (see 'forkerPush') and initial chain
   -- selection (see 'reapplyBlock').
-  , duplicate :: !(m (LedgerTablesHandle m l blk))
+  , duplicate :: !(m (LedgerTablesHandle m blk))
   -- ^ Create an duplicate of a handle. This will be used when opening read-only
   -- forkers and also to open the first handle for a forker used in chain
   -- selection.
-  , read :: !(l blk EmptyMK -> LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK))
+  , read :: !(ExtLedgerState blk EmptyMK -> LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK))
   -- ^ Read values for the given keys from the tables, and deserialize them as
   -- if they were from the same era as the given ledger state.
   , readRange ::
-      !(l blk EmptyMK -> (Maybe (TxIn blk), Int) -> m (LedgerTables blk ValuesMK, Maybe (TxIn blk)))
+      !( ExtLedgerState blk EmptyMK ->
+         (Maybe (TxIn blk), Int) ->
+         m (LedgerTables blk ValuesMK, Maybe (TxIn blk))
+       )
   -- ^ Read the requested number of values, possibly starting from the given
   -- key, from the tables, and deserialize them as if they were from the same
   -- era as the given ledger state.
@@ -127,11 +132,11 @@ data LedgerTablesHandle m l blk = LedgerTablesHandle
   -- back into the next iteration of the range read. If the function returns
   -- Nothing, it means the read returned no results, or in other words, we
   -- reached the end of the ledger tables.
-  , readAll :: !(l blk EmptyMK -> m (LedgerTables blk ValuesMK))
+  , readAll :: !(ExtLedgerState blk EmptyMK -> m (LedgerTables blk ValuesMK))
   -- ^ Costly read all operation, not to be used in Consensus but only in
   -- snapshot-converter executable. The values will be read as if they were from
   -- the same era as the given ledger state.
-  , takeHandleSnapshot :: !(l blk EmptyMK -> String -> m (Maybe CRC))
+  , takeHandleSnapshot :: !(ExtLedgerState blk EmptyMK -> String -> m (Maybe CRC))
   -- ^ Take a snapshot of a handle. The given ledger state is used to decide the
   -- encoding of the values based on the current era.
   --
@@ -139,7 +144,7 @@ data LedgerTablesHandle m l blk = LedgerTablesHandle
   , tablesSize :: !Int
   -- ^ Consult the size of the ledger tables in the database.
   }
-  deriving NoThunks via OnlyCheckWhnfNamed "LedgerTablesHandle" (LedgerTablesHandle m l blk)
+  deriving NoThunks via OnlyCheckWhnfNamed "LedgerTablesHandle" (LedgerTablesHandle m blk)
 
 {-------------------------------------------------------------------------------
   StateRef, represents a full ledger state, i.e. with a handle for its tables
@@ -162,21 +167,23 @@ data LedgerTablesHandle m l blk = LedgerTablesHandle
 -- Therefore it sounds reasonable to hold a @LedgerState blk EmptyMK@ with no
 -- values, and a @LedgerTables blk ValuesMK@ next to it, that will live its
 -- entire lifetime as @LedgerTables@ of the @HardForkBlock@.
-data StateRef m l blk = StateRef
-  { state :: !(l blk EmptyMK)
-  , tables :: !(LedgerTablesHandle m l blk)
+data StateRef m blk = StateRef
+  { state :: !(ExtLedgerState blk EmptyMK)
+  , tables :: !(LedgerTablesHandle m blk)
   }
   deriving Generic
 
-deriving instance (IOLike m, NoThunks (l blk EmptyMK)) => NoThunks (StateRef m l blk)
+deriving instance
+  (IOLike m, NoThunks (PerasVotingCommittee blk), LedgerSupportsProtocol blk) =>
+  NoThunks (StateRef m blk)
 
-instance Eq (l blk EmptyMK) => Eq (StateRef m l blk) where
+instance (Eq (PerasVotingCommittee blk), LedgerSupportsProtocol blk) => Eq (StateRef m blk) where
   (==) = (==) `on` state
 
-instance Show (l blk EmptyMK) => Show (StateRef m l blk) where
+instance (Show (PerasVotingCommittee blk), LedgerSupportsProtocol blk) => Show (StateRef m blk) where
   show = show . state
 
-instance GetTip (l blk) => Anchorable (WithOrigin SlotNo) (StateRef m l blk) (StateRef m l blk) where
+instance IsLedger LedgerState blk => Anchorable (WithOrigin SlotNo) (StateRef m blk) (StateRef m blk) where
   asAnchor = id
   getAnchorMeasure _ = getTipSlot . state
 
@@ -184,17 +191,23 @@ instance GetTip (l blk) => Anchorable (WithOrigin SlotNo) (StateRef m l blk) (St
   The LedgerSeq
 -------------------------------------------------------------------------------}
 
-newtype LedgerSeq m l blk = LedgerSeq
-  { getLedgerSeq :: AnchoredSeq (WithOrigin SlotNo) (StateRef m l blk) (StateRef m l blk)
+newtype LedgerSeq m blk = LedgerSeq
+  { getLedgerSeq ::
+      AnchoredSeq (WithOrigin SlotNo) (StateRef m blk) (StateRef m blk)
   }
   deriving Generic
 
-deriving newtype instance (IOLike m, NoThunks (l blk EmptyMK)) => NoThunks (LedgerSeq m l blk)
+deriving newtype instance
+  ( IOLike m
+  , NoThunks (PerasVotingCommittee blk)
+  , LedgerSupportsProtocol blk
+  ) =>
+  NoThunks (LedgerSeq m blk)
 
-deriving newtype instance Eq (l blk EmptyMK) => Eq (LedgerSeq m l blk)
-deriving newtype instance Show (l blk EmptyMK) => Show (LedgerSeq m l blk)
-
-type LedgerSeq' m blk = LedgerSeq m ExtLedgerState blk
+deriving newtype instance
+  (Eq (PerasVotingCommittee blk), LedgerSupportsProtocol blk) => Eq (LedgerSeq m blk)
+deriving newtype instance
+  (Show (PerasVotingCommittee blk), LedgerSupportsProtocol blk) => Show (LedgerSeq m blk)
 
 {-------------------------------------------------------------------------------
   Construction
@@ -202,29 +215,27 @@ type LedgerSeq' m blk = LedgerSeq m ExtLedgerState blk
 
 -- | Creates an empty @LedgerSeq@
 empty ::
-  ( GetTip (l blk)
-  , IOLike m
-  ) =>
-  l blk EmptyMK ->
+  (IsLedger LedgerState blk, IOLike m) =>
+  ExtLedgerState blk EmptyMK ->
   init ->
-  (init -> m (LedgerTablesHandle m l blk)) ->
-  m (LedgerSeq m l blk)
+  (init -> m (LedgerTablesHandle m blk)) ->
+  m (LedgerSeq m blk)
 empty st tbs new = LedgerSeq . AS.Empty . StateRef st <$> new tbs
 
 -- | Creates an empty @LedgerSeq@
 empty' ::
-  ( GetTip (l blk)
+  ( IsLedger LedgerState blk
   , IOLike m
-  , HasLedgerTables l blk
+  , HasLedgerTables LedgerState blk
   ) =>
-  l blk ValuesMK ->
-  (l blk ValuesMK -> m (LedgerTablesHandle m l blk)) ->
-  m (LedgerSeq m l blk)
+  ExtLedgerState blk ValuesMK ->
+  (ExtLedgerState blk ValuesMK -> m (LedgerTablesHandle m blk)) ->
+  m (LedgerSeq m blk)
 empty' st = empty (forgetLedgerTables st) st
 
 -- | Close all 'LedgerTablesHandle' in this 'LedgerSeq', in particular that on
 -- the anchor.
-closeLedgerSeq :: Monad m => LedgerSeq m l blk -> m ()
+closeLedgerSeq :: Monad m => LedgerSeq m blk -> m ()
 closeLedgerSeq (LedgerSeq l) =
   mapM_ (close . tables) $ AS.anchor l : AS.toOldestFirst l
 
@@ -237,12 +248,17 @@ closeLedgerSeq (LedgerSeq l) =
 --
 -- The @fst@ component of the result should be run to close the pruned states.
 reapplyThenPush ::
-  (IOLike m, ApplyBlock l blk, BlockSupportsLeios blk, l ~ ExtLedgerState) =>
+  ( IOLike m
+  , BlockSupportsPeras blk
+  , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
+  , LedgerSupportsProtocol blk
+  ) =>
   ResolveEndorserBlock m ->
-  LedgerDbCfg l blk ->
+  LedgerDbCfg blk ->
   blk ->
-  LedgerSeq m l blk ->
-  m (LedgerSeq m l blk)
+  LedgerSeq m blk ->
+  m (LedgerSeq m blk)
 reapplyThenPush doResolveEb cfg ap db = do
   newSt <- reapplyBlock (ledgerDbCfgComputeLedgerEvents cfg) (ledgerDbCfg cfg) doResolveEb ap db
   let (m, db') = pruneToImmTipOnly $ extend newSt db
@@ -250,13 +266,18 @@ reapplyThenPush doResolveEb cfg ap db = do
   pure db'
 
 reapplyBlock ::
-  (ApplyBlock l blk, BlockSupportsLeios blk, l ~ ExtLedgerState, IOLike m) =>
+  ( IOLike m
+  , BlockSupportsPeras blk
+  , StateSupportsPerasEpochContext blk
+  , BlockSupportsLeios blk
+  , LedgerSupportsProtocol blk
+  ) =>
   ComputeLedgerEvents ->
-  LedgerCfg l blk ->
+  LedgerCfg ExtLedgerState blk ->
   ResolveEndorserBlock m ->
   blk ->
-  LedgerSeq m l blk ->
-  m (StateRef m l blk)
+  LedgerSeq m blk ->
+  m (StateRef m blk)
 reapplyBlock evs cfg doResolveEb b db = do
   let StateRef st tbs = currentHandle db
   (vals, ebDiffs) <- applyEndorserBlockIfCertified cfg doResolveEb (read tbs st) b st
@@ -278,10 +299,10 @@ reapplyBlock evs cfg doResolveEb b db = do
 --
 -- where @lX@ is a ledger state from slot @X-1@ (or 'Origin' for @l0@).
 prune ::
-  (Monad m, GetTip (l blk)) =>
+  (IsLedger LedgerState blk, Monad m) =>
   LedgerDbPrune ->
-  LedgerSeq m l blk ->
-  (m (), LedgerSeq m l blk)
+  LedgerSeq m blk ->
+  (m (), LedgerSeq m blk)
 prune howToPrune (LedgerSeq ldb) = case howToPrune of
   LedgerDbPruneAll ->
     (closeButHead before, LedgerSeq after)
@@ -319,10 +340,10 @@ prune howToPrune (LedgerSeq ldb) = case howToPrune of
 -- >>> AS.toOldestFirst ldb' == [l1, l2, l3, l4]
 -- True
 extend ::
-  GetTip (l blk) =>
-  StateRef m l blk ->
-  LedgerSeq m l blk ->
-  LedgerSeq m l blk
+  IsLedger LedgerState blk =>
+  StateRef m blk ->
+  LedgerSeq m blk ->
+  LedgerSeq m blk
 extend newState =
   LedgerSeq . (:> newState) . getLedgerSeq
 
@@ -337,9 +358,9 @@ extend newState =
 -- >>> AS.anchor ldb' == l3 && AS.toOldestFirst ldb' == []
 -- True
 pruneToImmTipOnly ::
-  (Monad m, GetTip (l blk)) =>
-  LedgerSeq m l blk ->
-  (m (), LedgerSeq m l blk)
+  (IsLedger LedgerState blk, Monad m) =>
+  LedgerSeq m blk ->
+  (m (), LedgerSeq m blk)
 pruneToImmTipOnly = prune LedgerDbPruneAll
 
 {-------------------------------------------------------------------------------
@@ -355,10 +376,10 @@ pruneToImmTipOnly = prune LedgerDbPruneAll
 -- >>> fmap (([l1] ==) . AS.toOldestFirst . getLedgerSeq) (rollbackN 2 ldb)
 -- Just True
 rollbackN ::
-  GetTip (l blk) =>
+  IsLedger LedgerState blk =>
   Word64 ->
-  LedgerSeq m l blk ->
-  Maybe (LedgerSeq m l blk)
+  LedgerSeq m blk ->
+  Maybe (LedgerSeq m blk)
 rollbackN n ldb
   | n <= maxRollback ldb =
       Just $ LedgerSeq (AS.dropNewest (fromIntegral n) $ getLedgerSeq ldb)
@@ -374,10 +395,10 @@ rollbackN n ldb
 -- >>> ldb = LedgerSeq $ AS.fromOldestFirst l0 [l1, l2, l3]
 -- >>> l3s == current ldb
 -- True
-current :: GetTip (l blk) => LedgerSeq m l blk -> l blk EmptyMK
+current :: IsLedger LedgerState blk => LedgerSeq m blk -> ExtLedgerState blk EmptyMK
 current = state . currentHandle
 
-currentHandle :: GetTip (l blk) => LedgerSeq m l blk -> StateRef m l blk
+currentHandle :: IsLedger LedgerState blk => LedgerSeq m blk -> StateRef m blk
 currentHandle = headAnchor . getLedgerSeq
 
 -- | The ledger state at the anchor of the Volatile chain (i.e. the immutable
@@ -386,10 +407,10 @@ currentHandle = headAnchor . getLedgerSeq
 -- >>> ldb = LedgerSeq $ AS.fromOldestFirst l0 [l1, l2, l3]
 -- >>> l0s == anchor ldb
 -- True
-anchor :: LedgerSeq m l blk -> l blk EmptyMK
+anchor :: LedgerSeq m blk -> ExtLedgerState blk EmptyMK
 anchor = state . anchorHandle
 
-anchorHandle :: LedgerSeq m l blk -> StateRef m l blk
+anchorHandle :: LedgerSeq m blk -> StateRef m blk
 anchorHandle = AS.anchor . getLedgerSeq
 
 -- | All snapshots currently stored by the ledger DB (new to old)
@@ -400,7 +421,7 @@ anchorHandle = AS.anchor . getLedgerSeq
 -- >>> ldb = LedgerSeq $ AS.fromOldestFirst l0 [l1, l2, l3]
 -- >>> [(0, l3s), (1, l2s), (2, l1s)] == snapshots ldb
 -- True
-snapshots :: LedgerSeq m l blk -> [(Word64, l blk EmptyMK)]
+snapshots :: LedgerSeq m blk -> [(Word64, ExtLedgerState blk EmptyMK)]
 snapshots =
   zip [0 ..]
     . map state
@@ -412,7 +433,7 @@ snapshots =
 -- >>> ldb = LedgerSeq $ AS.fromOldestFirst l0 [l1, l2, l3]
 -- >>> maxRollback ldb
 -- 3
-maxRollback :: GetTip (l blk) => LedgerSeq m l blk -> Word64
+maxRollback :: IsLedger LedgerState blk => LedgerSeq m blk -> Word64
 maxRollback =
   fromIntegral
     . AS.length
@@ -423,7 +444,7 @@ maxRollback =
 -- >>> ldb = LedgerSeq $ AS.fromOldestFirst l0 [l1, l2, l3]
 -- >>> tip ldb == getTip l3s
 -- True
-tip :: GetTip (l blk) => LedgerSeq m l blk -> Point (l blk)
+tip :: IsLedger LedgerState blk => LedgerSeq m blk -> Point (ExtLedgerState blk)
 tip = castPoint . getTip . current
 
 -- | Have we seen at least @k@ blocks?
@@ -433,7 +454,7 @@ tip = castPoint . getTip . current
 -- True
 -- >>> isSaturated (SecurityParam (unsafeNonZero 4)) ldb
 -- False
-isSaturated :: GetTip (l blk) => SecurityParam -> LedgerSeq m l blk -> Bool
+isSaturated :: IsLedger LedgerState blk => SecurityParam -> LedgerSeq m blk -> Bool
 isSaturated (SecurityParam k) db =
   maxRollback db >= unNonZero k
 
@@ -450,14 +471,10 @@ isSaturated (SecurityParam k) db =
 -- >>> getPastLedgerAt (Point (At (Block 1 1)) :: Point B) ldb == Just l2s
 -- True
 getPastLedgerAt ::
-  ( HasHeader blk
-  , GetTip (l blk)
-  , HeaderHash (l blk) ~ HeaderHash blk
-  , StandardHash (l blk)
-  ) =>
+  (IsLedger LedgerState blk, HasHeader blk) =>
   Point blk ->
-  LedgerSeq m l blk ->
-  Maybe (l blk EmptyMK)
+  LedgerSeq m blk ->
+  Maybe (ExtLedgerState blk EmptyMK)
 getPastLedgerAt pt db = current <$> rollback pt db
 
 -- | Roll back the volatile states up to the specified point.
@@ -472,10 +489,8 @@ getPastLedgerAt pt db = current <$> rollback pt db
 -- >>> AS.anchor ldb' == l0 && AS.toOldestFirst ldb' == [l1, l2]
 -- True
 rollbackToPoint ::
-  ( StandardHash (l blk)
-  , GetTip (l blk)
-  ) =>
-  Point (l blk) -> LedgerSeq m l blk -> Maybe (LedgerSeq m l blk)
+  (StandardHash blk, IsLedger LedgerState blk) =>
+  Point (ExtLedgerState blk) -> LedgerSeq m blk -> Maybe (LedgerSeq m blk)
 rollbackToPoint pt (LedgerSeq ldb) = do
   LedgerSeq
     <$> AS.rollback
@@ -490,8 +505,7 @@ rollbackToPoint pt (LedgerSeq ldb) = do
 -- >>> AS.anchor ldb' == l0 && AS.toOldestFirst ldb' == []
 -- True
 rollbackToAnchor ::
-  GetTip (l blk) =>
-  LedgerSeq m l blk -> LedgerSeq m l blk
+  IsLedger LedgerState blk => LedgerSeq m blk -> LedgerSeq m blk
 rollbackToAnchor (LedgerSeq vol) =
   LedgerSeq (AS.Empty (AS.anchor vol))
 
@@ -502,14 +516,10 @@ rollbackToAnchor (LedgerSeq vol) =
 -- When no ledger state (or anchor) has the given 'Point', 'Nothing' is
 -- returned.
 rollback ::
-  ( HasHeader blk
-  , GetTip (l blk)
-  , HeaderHash (l blk) ~ HeaderHash blk
-  , StandardHash (l blk)
-  ) =>
+  (IsLedger LedgerState blk, HasHeader blk) =>
   Point blk ->
-  LedgerSeq m l blk ->
-  Maybe (LedgerSeq m l blk)
+  LedgerSeq m blk ->
+  Maybe (LedgerSeq m blk)
 rollback pt db
   | pt == castPoint (getTip (anchor db)) =
       Just $ rollbackToAnchor db
@@ -517,8 +527,7 @@ rollback pt db
       rollbackToPoint (castPoint pt) db
 
 immutableTipSlot ::
-  GetTip (l blk) =>
-  LedgerSeq m l blk -> WithOrigin SlotNo
+  IsLedger LedgerState blk => LedgerSeq m blk -> WithOrigin SlotNo
 immutableTipSlot =
   getTipSlot
     . state
@@ -528,9 +537,9 @@ immutableTipSlot =
 -- | Transform the underlying volatile 'AnchoredSeq' using the given functions.
 volatileStatesBimap ::
   AS.Anchorable (WithOrigin SlotNo) a b =>
-  (l blk EmptyMK -> a) ->
-  (l blk EmptyMK -> b) ->
-  LedgerSeq m l blk ->
+  (ExtLedgerState blk EmptyMK -> a) ->
+  (ExtLedgerState blk EmptyMK -> b) ->
+  LedgerSeq m blk ->
   AS.AnchoredSeq (WithOrigin SlotNo) a b
 volatileStatesBimap f g =
   AS.bimap (f . state) (g . state)
@@ -541,43 +550,81 @@ volatileStatesBimap f g =
 -------------------------------------------------------------------------------}
 
 -- $setup
--- >>> :set -XTypeFamilies -XUndecidableInstances -XFlexibleInstances -XTypeApplications -XMultiParamTypeClasses
+-- >>> :set -XTypeFamilies -XUndecidableInstances -XFlexibleInstances -XFlexibleContexts -XTypeApplications -XMultiParamTypeClasses
 -- >>> import qualified Ouroboros.Network.AnchoredSeq as AS
 -- >>> import Ouroboros.Network.Block
 -- >>> import Ouroboros.Network.Point
+-- >>> import Ouroboros.Consensus.Block (BlockProtocol)
+-- >>> import Ouroboros.Consensus.HeaderValidation (genesisHeaderState)
+-- >>> import Ouroboros.Consensus.Ledger.Extended
+-- >>> import Ouroboros.Consensus.Ledger.Peras (PerasState (..))
 -- >>> import Ouroboros.Consensus.Ledger.Tables
 -- >>> import Ouroboros.Consensus.Ledger.Tables.Utils
 -- >>> import Ouroboros.Consensus.Ledger.Basics
 -- >>> import Ouroboros.Consensus.Config
+-- >>> import Ouroboros.Consensus.Peras.Context (PerasEpochContextResolver (..))
+-- >>> import Ouroboros.Consensus.Protocol.BFT (Bft)
+-- >>> import Ouroboros.Consensus.Ticked (Ticked)
 -- >>> import Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory
 -- >>> import Ouroboros.Consensus.Util.IndexedMemPack
 -- >>> import Ouroboros.Consensus.Storage.LedgerDB.API
 -- >>> import Cardano.Ledger.BaseTypes.NonZero
+-- >>> import Data.Function (on)
+-- >>> import Data.Maybe.Strict (StrictMaybe (..))
 -- >>> import Data.Void
 -- >>> import Cardano.Slotting.Slot
 -- >>> import Data.Proxy
+-- >>> import NoThunks.Class (NoThunks (..))
 --
 -- >>> data B
 -- >>> type instance HeaderHash B = Int
 -- >>> instance StandardHash B
 -- >>> instance HasHeader B where getHeaderFields = undefined
+-- >>> type instance BlockProtocol B = Bft Void
 --
 -- >>> type instance TxIn B = Void
 -- >>> type instance TxOut B = Void
 --
--- >>> data instance LedgerState B (mk :: MapKind) = LS (Point B)
--- >>> instance Eq (LedgerState B EmptyMK) where LS p1 == LS p2 = p1 == p2
+-- >>> data instance LedgerState B (mk :: MapKind) = LS (Point B) deriving (Eq, Show)
+-- >>> data instance Ticked LedgerState B (mk :: MapKind) = TLS (Point B)
+-- >>> type instance LedgerCfg LedgerState B = ()
 -- >>> :{
+--  instance NoThunks (LedgerState B mk) where
+--    wNoThunks _ _ = pure Nothing
+--    showTypeOf _ = "LedgerState B"
 --  instance GetTip (LedgerState B) where
 --    getTip (LS p) = castPoint p
+--  instance GetTip (Ticked LedgerState B) where
+--    getTip (TLS p) = castPoint p
+--  instance IsLedger LedgerState B where
+--    type LedgerErr LedgerState B = ()
+--    applyChainTickLedgerResult = undefined
+-- :}
+--
+-- Ledger states (and therefore 'StateRef's and 'LedgerSeq's) are compared by
+-- their 'ledgerState' only, as @B@ does not satisfy 'LedgerSupportsProtocol'.
+--
+-- >>> :{
+--  instance {-# OVERLAPPING #-} Eq (ExtLedgerState B mk) where
+--    (==) = (==) `on` ledgerState
+--  instance {-# OVERLAPPING #-} Eq (StateRef m B) where
+--    (==) = (==) `on` state
+--  instance {-# OVERLAPPING #-} Eq (LedgerSeq m B) where
+--    (==) = (==) `on` getLedgerSeq
 -- :}
 --
 -- >>> :{
---  s = [ LS (Point Origin)
---      , LS (Point (At (Block 0 0)))
---      , LS (Point (At (Block 1 1)))
---      , LS (Point (At (Block 2 2)))
---      , LS (Point (At (Block 3 3)))
+--  ext p =
+--    ExtLedgerState
+--      (LS p)
+--      (genesisHeaderState ())
+--      (PerasState (PerasEpochContextResolverError "") SNothing)
+--  s :: [ExtLedgerState B EmptyMK]
+--  s = [ ext (Point Origin)
+--      , ext (Point (At (Block 0 0)))
+--      , ext (Point (At (Block 1 1)))
+--      , ext (Point (At (Block 2 2)))
+--      , ext (Point (At (Block 3 3)))
 --      ]
 -- :}
 --
@@ -606,7 +653,7 @@ volatileStatesBimap f g =
 --        (\_ _ -> pure (trivialLedgerTables (Proxy @LedgerState), Nothing))
 --        (\_ -> pure (trivialLedgerTables (Proxy @LedgerState)))
 --        (\_ _ -> undefined)
---        0 :: LedgerTablesHandle IO LedgerState B
+--        0 :: LedgerTablesHandle IO B
 -- :}
 --
 -- >>> [l0, l1, l2, l3, l4] = map (flip StateRef emptyHandle) s
