@@ -38,7 +38,7 @@ import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasCert
   ( makeTestPerasCertPoolReaderFromCertDB
   )
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
-import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot)
+import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot, mkPerasWeightSnapshot)
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
 import Ouroboros.Consensus.Storage.PerasCertDB.API
   ( AddPerasCertResult (..)
@@ -66,7 +66,18 @@ tests =
     "PerasCertDB"
     [ adjustQuickCheckTests (* 100) $ testProperty "q-d" $ prop_qd
     , testProperty "bounded certificate queries" $ once $ ioProperty prop_boundedQueries
-    , testProperty "cached certificates do not cause disk reads" $ once $ ioProperty prop_cachedCertAvoidsDiskReads
+    , testProperty "cached certificates do not cause disk reads" $
+        once $
+          ioProperty prop_cachedCertAvoidsDiskReads
+    , testProperty "garbage-collected certificates remain available from disk" $
+        once $
+          ioProperty prop_garbageCollectedCertAvailable
+    , testProperty "temporarily missing historical certificate remains indexed" $
+        once $
+          ioProperty prop_temporarilyMissing
+    , testProperty "bounded query ordering across cache and disk" $
+        once $
+          ioProperty prop_queryBoundaries
     , testProperty "diffusion continues past unreadable certificates" $
         once $
           ioProperty prop_boundedUnreadable
@@ -90,6 +101,94 @@ boundedTestDB = do
     PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3, 4]
   pure db
+
+-- Make certificates historical by evicting them from the volatile cache.
+withHistoricalDb :: (HasFS IO MockFS.HandleMock -> PerasCertDB IO TestBlock -> IO a) -> IO a
+withHistoricalDb action = do
+  hasFS <- simHasFS' MockFS.empty
+  db <-
+    PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
+  mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3]
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  action hasFS db
+
+-- An evicted certificate is still returned from disk, including after reopening.
+prop_garbageCollectedCertAvailable :: IO Property
+prop_garbageCollectedCertAvailable = do
+  hasFS <- simHasFS' MockFS.empty
+  let args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS)
+      weight = perasWeight perasTestParams
+      mkCert roundNo slot =
+        WithArrivalTime (RelativeTime 0) $
+          ValidatedPerasCert
+            { vpcCert =
+                MockPerasCert
+                  (PerasRoundNo roundNo)
+                  (BlockPoint (SlotNo slot) (TestHash (roundNo NE.:| [])))
+                  (NESet.singleton (PerasSeatIndex 1))
+            , vpcCertBoost = weight
+            }
+      oldCert = mkCert 1 1
+      retainedCert = mkCert 2 2
+  db <- PerasCertDB.createDB args
+  mapM_ (join . atomically . PerasCertDB.addCert db) [oldCert, retainedCert]
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 2)
+  (snapshot, ids, actions) <-
+    atomically $
+      (,,)
+        <$> (forgetFingerprint <$> PerasCertDB.getWeightSnapshot db)
+        <*> PerasCertDB.getCertIds db
+        <*> PerasCertDB.getCertsAfter db (PerasRoundNo 0) 2
+  results <- traverse id actions
+  reopened <- PerasCertDB.createDB args
+  reopenedActions <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) 2
+  reopenedResults <- traverse id reopenedActions
+  pure $
+    conjoin
+      [ counterexample "only the newer weight remains volatile" $
+          snapshot === mkPerasWeightSnapshot [(getPerasCertPoint retainedCert, weight)]
+      , counterexample "the historical round remains indexed" $ Set.member (PerasRoundNo 1) ids
+      , counterexample "both certificates remain queryable after GC" $
+          results === Map.fromList [(PerasRoundNo 1, Just oldCert), (PerasRoundNo 2, Just retainedCert)]
+      , counterexample "the old certificate survives reopening" $
+          Map.lookup (PerasRoundNo 1) reopenedResults === Just (Just oldCert)
+      ]
+
+-- A transiently missing file stays indexed and can be read on a later attempt.
+prop_temporarilyMissing :: IO Property
+prop_temporarilyMissing = withHistoricalDb $ \hasFS db -> do
+  actions <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 1) 1
+  renameFile hasFS (mkFsPath ["2.cert"]) (mkFsPath ["2.tmp"])
+  unavailable <- sequence (Map.lookup (PerasRoundNo 2) actions)
+  ids <- atomically $ PerasCertDB.getCertIds db
+  renameFile hasFS (mkFsPath ["2.tmp"]) (mkFsPath ["2.cert"])
+  retryActions <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 1) 1
+  recovered <- sequence (Map.lookup (PerasRoundNo 2) retryActions)
+  pure $
+    conjoin
+      [ counterexample "missing file is skipped" $ unavailable === Just Nothing
+      , counterexample "missing round stays indexed" $ Set.member (PerasRoundNo 2) ids
+      , counterexample "later query can read the restored file" $
+          recovered === Just (Just (boundedTestCert 2))
+      ]
+
+-- The limit and exclusive boundary apply across historical and cached rounds.
+prop_queryBoundaries :: IO Property
+prop_queryBoundaries = withHistoricalDb $ \_ db -> do
+  _ <- join $ atomically $ PerasCertDB.addCert db (boundedTestCert 5)
+  first <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 0) 2
+  next <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 2) 2
+  pastEnd <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo maxBound) 2
+  firstValues <- traverse id first
+  nextValues <- traverse id next
+  pure $
+    conjoin
+      [ counterexample "first page is ordered and excludes its lower boundary" $
+          firstValues === Map.fromList [(PerasRoundNo r, Just (boundedTestCert r)) | r <- [1, 2]]
+      , counterexample "next page combines historical and cached certificates" $
+          nextValues === Map.fromList [(PerasRoundNo r, Just (boundedTestCert r)) | r <- [3, 5]]
+      , counterexample "query past the last round is empty" $ Map.null pastEnd
+      ]
 
 prop_boundedQueries :: IO Property
 prop_boundedQueries = do
@@ -117,7 +216,9 @@ prop_cachedCertAvoidsDiskReads = do
               modifyIORef' opened (path :)
               hOpen rawFS path mode
           }
-  db <- PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS countedFS))
+  db <-
+    PerasCertDB.createDB
+      (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS countedFS))
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2]
   join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [3, 4]
