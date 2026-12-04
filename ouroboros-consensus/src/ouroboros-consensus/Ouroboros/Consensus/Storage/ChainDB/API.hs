@@ -94,6 +94,7 @@ import Data.Map (Map)
 import Data.Maybe.Strict (StrictMaybe (SNothing))
 import Data.Set (Set)
 import Data.Typeable (Typeable)
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (WithArrivalTime)
@@ -472,10 +473,11 @@ data ChainDB m blk = ChainDB
   -- be weightier than our current selection, this will trigger a fork switch.
   , getPerasCertsAfter ::
       PerasRoundNo ->
+      Word64 ->
       STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
-  -- ^ Get all known Peras certs with a ticket number strictly greater than the
-  -- given one, in ascending order. The values are 'm' actions to allow
-  -- implementations with on-disk storage.
+  -- ^ Get up to the given number of known Peras certs with a round strictly
+  -- greater than the given one, in ascending order. Each action may return
+  -- 'Nothing' if the certificate cannot be read.
   , getPerasCertIds :: STM m (Set PerasRoundNo)
   -- ^ Get the set of all Peras certificate round numbers currently in the
   -- database.
