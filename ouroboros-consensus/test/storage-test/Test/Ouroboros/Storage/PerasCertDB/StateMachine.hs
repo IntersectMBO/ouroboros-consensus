@@ -16,12 +16,13 @@
 
 module Test.Ouroboros.Storage.PerasCertDB.StateMachine (tests) where
 
-import Control.Monad (join)
+import qualified Control.Concurrent as Concurrent
+import Control.Monad (join, when)
 import Control.Monad.State
 import Control.Tracer (nullTracer)
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -78,6 +79,15 @@ tests =
     , testProperty "bounded query ordering across cache and disk" $
         once $
           ioProperty prop_queryBoundaries
+    , testProperty "GC retries failed writes without losing certificates" $
+        once $
+          ioProperty prop_gcRetriesFailedWrite
+    , testProperty "delayed initial write does not overwrite GC retry" $
+        once $
+          ioProperty prop_gcAndDelayedWrite
+    , testProperty "GC retains a certificate while its write is in progress" $
+        once $
+          ioProperty prop_gcDuringWrite
     , testProperty "diffusion continues past unreadable certificates" $
         once $
           ioProperty prop_boundedUnreadable
@@ -101,6 +111,122 @@ boundedTestDB = do
     PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3, 4]
   pure db
+
+-- A failed retry must retain the certificate until a later GC can persist it.
+prop_gcRetriesFailedWrite :: IO Property
+prop_gcRetriesFailedWrite = do
+  rawFS <- simHasFS' MockFS.empty
+  failing <- newIORef True
+  attempts <- newIORef (0 :: Int)
+  let fs =
+        rawFS
+          { hPutSome = \h bytes -> do
+              modifyIORef' attempts (+ 1)
+              shouldFail <- readIORef failing
+              if shouldFail
+                then removeFile rawFS (mkFsPath ["forced-error"]) >> pure 0
+                else hPutSome rawFS h bytes
+          }
+      args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS fs)
+      cert = boundedTestCert 1
+  db <- PerasCertDB.createDB args
+  _ <- join $ atomically $ PerasCertDB.addCert db cert
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  failedAttempts <- readIORef attempts
+  (ids, actions, snapshot) <-
+    atomically $
+      (,,)
+        <$> PerasCertDB.getCertIds db
+        <*> PerasCertDB.getCertsAfter db (PerasRoundNo 0) 1
+        <*> (forgetFingerprint <$> PerasCertDB.getWeightSnapshot db)
+  retained <- traverse id actions
+  writeIORef failing False
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  successfulAttempts <- readIORef attempts
+  reopened <- PerasCertDB.createDB args
+  reopenedActions <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) 1
+  recovered <- traverse id reopenedActions
+  pure $
+    conjoin
+      [ counterexample "initial write and GC retry were attempted" $ failedAttempts >= 2
+      , counterexample "failed write remains indexed" $ Set.member (PerasRoundNo 1) ids
+      , counterexample "failed write remains queryable" $
+          retained === Map.singleton (PerasRoundNo 1) (Just cert)
+      , counterexample "GC removes its chain-selection weight" $ snapshot === mkPerasWeightSnapshot []
+      , counterexample "later GC retries the write" $ successfulAttempts > failedAttempts
+      , counterexample "successful retry survives reopening" $
+          recovered === Map.singleton (PerasRoundNo 1) (Just cert)
+      ]
+
+-- If GC writes first, the delayed original write must not write the file again.
+prop_gcAndDelayedWrite :: IO Property
+prop_gcAndDelayedWrite = do
+  rawFS <- simHasFS' MockFS.empty
+  writes <- newIORef (0 :: Int)
+  let fs = rawFS{hPutSome = \h bytes -> modifyIORef' writes (+ 1) >> hPutSome rawFS h bytes}
+      args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS fs)
+      cert = boundedTestCert 1
+  db <- PerasCertDB.createDB args
+  originalWrite <- atomically $ PerasCertDB.addCert db cert
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  writesAfterGC <- readIORef writes
+  result <- originalWrite
+  writesAfterOriginal <- readIORef writes
+  duplicate <- join $ atomically $ PerasCertDB.addCert db cert{getArrivalTime = RelativeTime 42}
+  reopened <- PerasCertDB.createDB args
+  actions <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) 1
+  recovered <- traverse id actions
+  pure $
+    conjoin
+      [ counterexample "GC writes the pending certificate" $ writesAfterGC > 0
+      , counterexample "the original add still succeeds" $ result === AddedPerasCertToDB
+      , counterexample "the delayed writer does not rewrite it" $ writesAfterOriginal === writesAfterGC
+      , counterexample "a stored round cannot be replaced after GC" $ duplicate === PerasCertAlreadyInDB
+      , counterexample "the certificate survives reopening" $
+          recovered === Map.singleton (PerasRoundNo 1) (Just cert)
+      ]
+
+-- A certificate remains readable while its initial disk write is paused at GC.
+prop_gcDuringWrite :: IO Property
+prop_gcDuringWrite = do
+  rawFS <- simHasFS' MockFS.empty
+  writing <- Concurrent.newEmptyMVar
+  resume <- Concurrent.newEmptyMVar
+  writerDone <- Concurrent.newEmptyMVar
+  gcDone <- Concurrent.newEmptyMVar
+  firstWrite <- newIORef True
+  let fs =
+        rawFS
+          { hPutSome = \h bytes -> do
+              first <- atomicModifyIORef' firstWrite (\b -> (False, b))
+              when first $ Concurrent.putMVar writing () >> Concurrent.takeMVar resume
+              hPutSome rawFS h bytes
+          }
+      args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS fs)
+      cert = boundedTestCert 1
+  db <- PerasCertDB.createDB args
+  writeAction <- atomically $ PerasCertDB.addCert db cert
+  _ <- Concurrent.forkFinally writeAction (Concurrent.putMVar writerDone)
+  Concurrent.takeMVar writing
+  gcAction <- atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  actions <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 0) 1
+  during <- traverse id actions
+  _ <- Concurrent.forkFinally gcAction (Concurrent.putMVar gcDone)
+  Concurrent.putMVar resume ()
+  writerResult <- Concurrent.takeMVar writerDone
+  gcResult <- Concurrent.takeMVar gcDone
+  reopened <- PerasCertDB.createDB args
+  reopenedActions <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) 1
+  recovered <- traverse id reopenedActions
+  pure $
+    conjoin
+      [ counterexample "pending certificate stays available during the write" $
+          during === Map.singleton (PerasRoundNo 1) (Just cert)
+      , counterexample "initial write succeeds" $ either (const False) (== AddedPerasCertToDB) writerResult
+      , counterexample "GC retry completes" $ either (const False) (const True) gcResult
+      , counterexample "certificate survives reopening" $
+          recovered === Map.singleton (PerasRoundNo 1) (Just cert)
+      ]
 
 -- Make certificates historical by evicting them from the volatile cache.
 withHistoricalDb :: (HasFS IO MockFS.HandleMock -> PerasCertDB IO TestBlock -> IO a) -> IO a

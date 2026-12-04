@@ -76,9 +76,9 @@ data PerasCertDB m blk = PerasCertDB
       STM m (m ())
   -- ^ Garbage-collect certificates whose target slot is strictly smaller
   -- than the given slot number.
-  -- The STM transaction clears the relevant state from the in-memory index, and
-  -- the resulting 'm' action performs tracing and might perform side-effects in
-  -- implementations with on-disk storage.
+  -- The STM transaction clears the relevant chain-selection state. Certificates
+  -- not yet written to disk remain available in memory; the resulting 'm'
+  -- action retries their writes, and later garbage collections retry failures.
   --
   -- NOTE: Use the `join . atomically` pattern to consume its output.
   }
