@@ -35,7 +35,7 @@ import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
 import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
-import Control.Monad (forM, unless)
+import Control.Monad (forM)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
@@ -76,16 +76,19 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
 
-  validateEndorserBlock cfg readTables lookupTxCache recordTxCache whetherContinue serialised st =
+  validateEndorserBlock cfg readTables lookupTxCache onTxValidated serialised st =
     case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure $ Left NotSupportedValidateEndorserBlock
+      Nothing ->
+        pure $
+          MkValidationResult
+            (Just NotSupportedValidateEndorserBlock)
+            (MkValidationSummary minBound IntMap.empty 0)
       Just LeiosEraDict ->
         validateEraEndorserBlock
           cfg
           readTables
           lookupTxCache
-          recordTxCache
-          whetherContinue
+          onTxValidated
           serialised
           st
 
@@ -168,25 +171,24 @@ validateEraEndorserBlock ::
   LedgerConfig (ShelleyBlock proto era) ->
   ReadLedgerTables m (ShelleyBlock proto era) ->
   LookupTxCache m ->
-  RecordTxCache m ->
-  m WhetherContinue ->
+  OnTxValidated m ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either ValidateEndorserBlockError ValidationSummary)
-validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache whetherContinue serialised st =
+  m ValidationResult
+validateEraEndorserBlock cfg readTables lookupTxCache onTxValidated serialised st =
   case decodeEndorserBlock serialised of
-    Left err -> pure . Left $ InvalidEndorserBlock err
+    Left err -> pure $ invalid initial err
     Right eb -> do
       -- The ledger state with the inputs of all the transactions.
       values <- readTables $ endorserBlockKeys eb
       let nes = shelleyLedgerState $ stowLedgerTables (st `withLedgerTables` values)
       case mkInitEbReBuilderState nes (eb ^. referencesEndorserBlockL) of
-        Left err -> pure . Left $ InvalidEndorserBlock err
+        Left err -> pure $ invalid initial err
         Right reBuilder -> do
           -- Determine which txs we can just reapply
           let txHashes = map (extractHash . fst) (referencesOf eb)
           validatedBefore <- lookupTxCache protocolVersion txHashes
-          go 0 reBuilder (MkValidationSummary 0 0) IntMap.empty $
+          go 0 reBuilder initial $
             zip3 txHashes (transactionsOf eb) validatedBefore
  where
   globals = shelleyLedgerGlobals cfg
@@ -198,40 +200,30 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache whetherConti
     toVersionWord16 . SL.pvMajor $
       getPParams (shelleyLedgerState st) ^. Core.ppProtocolVersionL
 
-  -- With the offset of the next transaction, and the transactions validated in
-  -- full so far.
-  go off reBuilder summary validated = \case
-    [] -> finish validated $ case finalizeEbReBuilder reBuilder of
-      Left err -> invalid err
-      Right _ -> Right summary
-    (txHash, tx, cached) : rest ->
-      whetherContinue >>= \case
-        StopValidating -> finish validated $ Left ValidationStopped
-        ContinueValidating ->
-          case snocTxEbReBuilder globals reBuilder (supply reBuilder tx cached) of
-            EbReBuilderSuccess reBuilder' _vtx
-              | cached ->
-                  go
-                    (off + 1)
-                    reBuilder'
-                    summary{summaryReapplied = summaryReapplied summary + 1}
-                    validated
-                    rest
-              | otherwise ->
-                  go
-                    (off + 1)
-                    reBuilder'
-                    summary{summaryValidated = summaryValidated summary + 1}
-                    (IntMap.insert off txHash validated)
-                    rest
-            EbReBuilderError err _vtx -> finish validated $ invalid err
-            EbReBuilderTxError ix err -> finish validated . invalid $ EndorsedTxInvalid ix err
+  initial = MkValidationSummary protocolVersion IntMap.empty 0
 
-  -- However validating ended, so that validating the block again only
-  -- reapplies these.
-  finish validated result = do
-    unless (IntMap.null validated) $ recordTxCache protocolVersion validated
-    pure result
+  -- With the offset of the next transaction.
+  go off reBuilder summary = \case
+    [] -> pure $ case finalizeEbReBuilder reBuilder of
+      Left err -> invalid summary err
+      Right _ -> MkValidationResult Nothing summary
+    (txHash, tx, cached) : rest ->
+      case snocTxEbReBuilder globals reBuilder (supply reBuilder tx cached) of
+        EbReBuilderSuccess reBuilder' _vtx
+          | cached ->
+              next (Reapplied txHash) reBuilder' summary{summaryReapplied = summaryReapplied summary + 1}
+          | otherwise ->
+              next
+                (Applied txHash)
+                reBuilder'
+                summary{summaryApplied = IntMap.insert off txHash (summaryApplied summary)}
+        EbReBuilderError err _vtx -> pure $ invalid summary err
+        EbReBuilderTxError ix err -> pure . invalid summary $ EndorsedTxInvalid ix err
+     where
+      next info reBuilder' summary' =
+        onTxValidated info >>= \case
+          StopValidating -> pure $ MkValidationResult (Just ValidationStopped) summary'
+          ContinueValidating -> go (off + 1) reBuilder' summary' rest
 
   -- The tx cache records only that a tx validated, not its 'SL.ValidatedTx'.
   --
@@ -243,8 +235,8 @@ validateEraEndorserBlock cfg readTables lookupTxCache recordTxCache whetherConti
          in Left $ SL.unsafeMakeValidatedTx globals (SL.mkMempoolEnv nes slot) (SL.mkMempoolState nes) tx
     | otherwise = Right tx
 
-  invalid :: (Eq e, Show e, Typeable e) => e -> Either ValidateEndorserBlockError a
-  invalid = Left . InvalidEndorserBlock
+  invalid :: (Eq e, Show e, Typeable e) => ValidationSummary -> e -> ValidationResult
+  invalid summary err = MkValidationResult (Just (InvalidEndorserBlock err)) summary
 
 referencesOf :: EraEndorserBlock era => EndorserBlock era -> [(SafeHash EraIndependentTx, Word32)]
 referencesOf eb = IsList.toList (eb ^. referencesEndorserBlockL . txRefsEbReferencesG)
