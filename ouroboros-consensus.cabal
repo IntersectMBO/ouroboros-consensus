@@ -215,6 +215,7 @@ library
     Ouroboros.Consensus.Leios.TxCache.Reference
     Ouroboros.Consensus.Leios.Types
     Ouroboros.Consensus.Leios.VoteState
+    Ouroboros.Consensus.Leios.Voting
     Ouroboros.Consensus.Mempool
     Ouroboros.Consensus.Mempool.API
     Ouroboros.Consensus.Mempool.Capacity
@@ -497,6 +498,7 @@ library tracing
     Ouroboros.Consensus.Tracing.KESInfo
     Ouroboros.Consensus.Tracing.LeiosDB
     Ouroboros.Consensus.Tracing.LeiosFetch
+    Ouroboros.Consensus.Tracing.LeiosVoting
     Ouroboros.Consensus.Tracing.Peras
 
   build-depends:
@@ -506,6 +508,7 @@ library tracing
     bech32,
     bytestring,
     cardano-crypto-class,
+    cardano-crypto-leios,
     cardano-crypto-wrapper,
     cardano-data,
     cardano-ledger-allegra,
@@ -1327,6 +1330,7 @@ library protocol
     base,
     cardano-binary,
     cardano-crypto-class:cardano-crypto-class,
+    cardano-crypto-leios,
     cardano-ledger-binary,
     cardano-ledger-core,
     cardano-ledger-dijkstra ^>=0.6,
@@ -1626,6 +1630,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.TxCache.Reference
     Test.Consensus.Leios.ValidClaims
     Test.Consensus.Leios.VoteState
+    Test.Consensus.Leios.Voting
     Test.Consensus.Network.AnchoredFragment.Extras
     Test.Consensus.Node.Recovery
     Test.Consensus.NodeKernel
@@ -1768,6 +1773,7 @@ library cardano
     Ouroboros.Consensus.Shelley.Ledger.Query
     Ouroboros.Consensus.Shelley.Ledger.Query.LegacyShelleyGenesis
     Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol
+    Ouroboros.Consensus.Shelley.Leios
     Ouroboros.Consensus.Shelley.Node
     Ouroboros.Consensus.Shelley.Node.Common
     Ouroboros.Consensus.Shelley.Node.DiffusionPipelining
@@ -1962,6 +1968,7 @@ library unstable-shelley-testlib
     base,
     bytestring,
     cardano-crypto-class,
+    cardano-crypto-leios,
     cardano-data,
     cardano-ledger-allegra:cardano-ledger-allegra,
     cardano-ledger-alonzo,

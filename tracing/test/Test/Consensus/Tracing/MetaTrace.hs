@@ -34,6 +34,7 @@ import Ouroboros.Consensus.Block.SupportsSanityCheck (SanityCheckIssue)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Util (TraceBlockchainTimeEvent)
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
+import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server (TraceBlockFetchServerEvent)
 import Ouroboros.Consensus.MiniProtocol.ChainSync.Client (TraceChainSyncClientEvent)
@@ -136,6 +137,7 @@ tests =
         [ metaTrace @(TraceLeiosFetchClientEvent Peer) "TraceLeiosFetchClientEvent"
         , metaTrace @TraceLeiosFetchServerEvent "TraceLeiosFetchServerEvent"
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
+        , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
         ]
     ]
 
