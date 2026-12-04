@@ -195,8 +195,8 @@ data NotVotedReason
     Superseded !SlotNo
   deriving (Eq, Show)
 
--- | Vote with these keys for each endorser block whose transactions the node
--- acquires from now on.
+-- | Vote with the keys the node holds for each endorser block whose
+-- transactions it acquires from now on, once it holds some.
 --
 -- The keeper of the vote rounds and the voter run in two linked threads. The
 -- keeper makes current the round of the block the tip announces, which the tip
@@ -216,9 +216,12 @@ runLeiosVoting ::
   , ConvertRawHash blk
   ) =>
   VotingEnv m blk ->
-  [LeiosSigningKey] ->
+  -- | The BLS keys the node holds
+  STM m [LeiosSigningKey] ->
   m Void
 runLeiosVoting env keys = do
+  -- Many nodes never hold any.
+  atomically $ keys >>= check . not . null
   acquired <- votingSubscribeAcquiredEbTxs env
   currentVar <- LazySTM.newTVarIO Nothing
   withRegistry $ \registry -> do
@@ -236,7 +239,8 @@ keepVoteRounds ::
   , HasHardForkHistory blk
   ) =>
   VotingEnv m blk ->
-  [LeiosSigningKey] ->
+  -- | The BLS keys the node holds
+  STM m [LeiosSigningKey] ->
   -- | The next acquired endorser block
   STM m LeiosPoint ->
   LazySTM.TVar m (Maybe (CurrentRound m blk)) ->
@@ -268,15 +272,19 @@ keepVoteRounds env keys acquired currentVar =
           go (Map.delete point rounds) slotFloor
         EbTxsAcquired point
           | Map.member point rounds -> go rounds slotFloor
-          | otherwise -> do
-              immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
-              let lcfg = configLedger votingConfig
-              newVoteRound votingSystemTime lcfg keys (pointSlotNo point) (ledgerState immLedger)
-                >>= \case
-                  Left reason -> do
-                    traceNotVoted env point reason
-                    go rounds slotFloor
-                  Right voteRound -> go (Map.insert point voteRound rounds) slotFloor
+          | otherwise ->
+              atomically keys >>= \case
+                -- Nothing to vote with.
+                [] -> go rounds slotFloor
+                keys' -> do
+                  immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
+                  let lcfg = configLedger votingConfig
+                  newVoteRound votingSystemTime lcfg keys' (pointSlotNo point) (ledgerState immLedger)
+                    >>= \case
+                      Left reason -> do
+                        traceNotVoted env point reason
+                        go rounds slotFloor
+                      Right voteRound -> go (Map.insert point voteRound rounds) slotFloor
         CurrentRoundChanged wanted ->
           go rounds (maybe slotFloor (max slotFloor . pointSlotNo) wanted)
 

@@ -63,7 +63,7 @@ import Data.Maybe.Strict (StrictMaybe)
 import Data.Set (Set)
 import qualified Data.Text as Text
 import Data.Time.Clock (NominalDiffTime)
-import Data.Void (Void, absurd)
+import Data.Void (Void)
 import Data.Word (Word64)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import Ouroboros.Consensus.BlockchainTime
@@ -624,12 +624,19 @@ initNodeKernel
           for_ mbValid $ \valid -> atomically $ do
             void $ onValidAnnouncement leiosAnnounceState valid
             writeTQueue forgedEbs (announcingHeader valid, forged)
+    -- Each forging thread adds the keys of its credentials, once it holds
+    -- them.
+    votingKeys <- newTVarIO []
+    void $
+      forkLinkedThread registry "NodeKernel.leiosVoting" $
+        runLeiosVoting votingEnv (concat <$> readTVar votingKeys)
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController
           st
           onForgedEb
-          votingEnv
+          leiosVoteState
+          votingKeys
           (LazySTM.takeTMVar blockForgingVar)
 
     void $
@@ -676,35 +683,19 @@ initNodeKernel
     blockForgingController ::
       InternalState m remotePeer localPeer blk ->
       (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
-      VotingEnv m blk ->
+      VoteState m blk ->
+      StrictTVar m [[LeiosSigningKey]] ->
       STM m [MkBlockForging m blk] ->
       m Void
-    blockForgingController st onForgedEb votingEnv getBlockForging = do
-      votingKeys <- newTVarIO []
-      let go :: [Thread m Void] -> Maybe (Thread m ()) -> m Void
-          go !forgingThreads voting = do
-            blockForging <- atomically getBlockForging
-            traverse_ cancelThread forgingThreads
-            traverse_ cancelThread voting
-            atomically $ writeTVar votingKeys []
-            blockForging' <-
-              traverse
-                (forkBlockForging st onForgedEb (votingVoteState votingEnv) votingKeys)
-                blockForging
-            voting' <-
-              forkLinkedThread registry "NodeKernel.leiosVoting" $ do
-                -- Each forging thread adds the keys of its credentials, once
-                -- it holds them.
-                keysPerCredentials <- atomically $ do
-                  keys <- readTVar votingKeys
-                  check (length keys == length blockForging)
-                  pure keys
-                case concat keysPerCredentials of
-                  -- Nothing to vote with.
-                  [] -> pure ()
-                  keys -> absurd <$> runLeiosVoting votingEnv keys
-            go blockForging' (Just voting')
-      go [] Nothing
+    blockForgingController st onForgedEb voteState votingKeys getBlockForging = go []
+     where
+      go :: [Thread m Void] -> m Void
+      go !forgingThreads = do
+        blockForging <- atomically getBlockForging
+        traverse_ cancelThread forgingThreads
+        atomically $ writeTVar votingKeys []
+        blockForging' <- traverse (forkBlockForging st onForgedEb voteState votingKeys) blockForging
+        go blockForging'
 
 castTraceFetchDecision ::
   forall remotePeer blk.
