@@ -78,6 +78,10 @@ import Ouroboros.Consensus.Leios.Acquisitions
   ( LeiosAcquisition (..)
   , LeiosAcquisitions (..)
   )
+import Ouroboros.Consensus.Leios.AdaptiveEndorsements
+  ( LeiosAdaptiveEbConfig
+  , runAdaptiveEndorsements
+  )
 import Ouroboros.Consensus.Leios.AnnounceState
   ( AnnounceState
   , newAnnounceState
@@ -337,6 +341,10 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , mempoolCapacityOverride :: MempoolCapacityBytesOverride
   , mempoolTimeoutConfig :: Maybe MempoolTimeoutConfig
   , preparedForgingLeadSlots :: Word
+  , leiosAdaptiveEb :: Maybe LeiosAdaptiveEbConfig
+  -- ^ Scale the endorser blocks this node forges down after announcements
+  -- miss their quorum; 'Nothing' forges them at the capacity the protocol
+  -- allows.
   -- ^ How many slots before a slot the node leads it starts preparing the block.
   , miniProtocolParameters :: MiniProtocolParameters
   , blockFetchConfiguration :: BlockFetchConfiguration
@@ -385,6 +393,7 @@ initNodeKernel
     , miniProtocolParameters
     , systemTime
     , preparedForgingLeadSlots
+    , leiosAdaptiveEb
     } = do
     -- using a lazy 'TVar', 'BlockForging' does not have a 'NoThunks' instance.
     blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <- LazySTM.newTMVarIO []
@@ -633,6 +642,21 @@ initNodeKernel
     void $
       forkLinkedThread registry "NodeKernel.leiosVoting" $
         runLeiosVoting votingEnv (concat <$> readTVar votingKeys)
+    readEbCapacityScale <- case leiosAdaptiveEb of
+      Nothing -> pure (pure 1)
+      Just aebCfg -> do
+        scaleVar <- newTVarIO 1
+        void $
+          forkLinkedThread registry "NodeKernel.leiosAdaptiveEndorsements" $
+            runAdaptiveEndorsements
+              (leiosAdaptiveEbTracer tracers)
+              aebCfg
+              cfg
+              chainDB
+              leiosVoteState
+              ((== GSM.CaughtUp) <$> readTVar varGsmState)
+              scaleVar
+        pure (readTVar scaleVar)
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController
@@ -640,6 +664,7 @@ initNodeKernel
           onForgedEb
           leiosVoteState
           votingKeys
+          readEbCapacityScale
           (LazySTM.takeTMVar blockForgingVar)
 
     void $
@@ -688,9 +713,10 @@ initNodeKernel
       (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
       VoteState m blk ->
       StrictTVar m [[LeiosSigningKey]] ->
+      STM m Rational ->
       STM m [MkBlockForging m blk] ->
       m Void
-    blockForgingController st onForgedEb voteState votingKeys getBlockForging = go []
+    blockForgingController st onForgedEb voteState votingKeys readEbCapacityScale getBlockForging = go []
      where
       go :: [Thread m Void] -> m Void
       go !forgingThreads = do
@@ -699,7 +725,14 @@ initNodeKernel
         atomically $ writeTVar votingKeys []
         blockForging' <-
           traverse
-            (forkBlockForging st preparedForgingLeadSlots onForgedEb voteState votingKeys)
+            ( forkBlockForging
+                st
+                preparedForgingLeadSlots
+                readEbCapacityScale
+                onForgedEb
+                voteState
+                votingKeys
+            )
             blockForging
         go blockForging'
 
@@ -847,6 +880,8 @@ forkBlockForging ::
   InternalState m addrNTN addrNTC blk ->
   -- | How many slots before a slot the node leads it starts preparing the block.
   Word ->
+  -- | The share of the protocol's endorser-block capacity to forge with.
+  STM m Rational ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
@@ -856,7 +891,7 @@ forkBlockForging ::
   StrictTVar m [[LeiosSigningKey]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
-forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) = do
+forkBlockForging IS{..} preparedForgingLeadSlots readEbCapacityScale onForgedEb voteState votingKeys (MkBlockForging blockForgingM) = do
   varLookedAhead <- uncheckedNewTVarM Map.empty
   forkLinkedWatcherAllocate
     registry
@@ -895,6 +930,7 @@ forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys
               bf
               (getLeiosCert bf)
               preparedForgingLeadSlots
+              readEbCapacityScale
               currentSlot
     )
  where

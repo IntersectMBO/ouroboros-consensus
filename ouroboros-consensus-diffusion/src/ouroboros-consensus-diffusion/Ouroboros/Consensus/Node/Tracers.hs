@@ -30,6 +30,7 @@ import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
 import Ouroboros.Consensus.Ledger.Extended (ExtValidationError)
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
+import Ouroboros.Consensus.Leios.AdaptiveEndorsements (TraceLeiosAdaptiveEb)
 import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
 import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
@@ -95,6 +96,7 @@ data Tracers' remotePeer localPeer blk f = Tracers
   , leiosDbTracer :: f TraceLeiosDb
   , leiosVoteStateTracer :: f TraceLeiosVoteState
   , leiosVotingTracer :: f TraceLeiosVoting
+  , leiosAdaptiveEbTracer :: f TraceLeiosAdaptiveEb
   , txInboundTracer ::
       f (TraceLabelPeer remotePeer (TraceTxSubmissionInbound (GenTxId blk) (GenTx blk)))
   , txOutboundTracer ::
@@ -146,6 +148,7 @@ instance
       , leiosDbTracer = f leiosDbTracer
       , leiosVoteStateTracer = f leiosVoteStateTracer
       , leiosVotingTracer = f leiosVotingTracer
+      , leiosAdaptiveEbTracer = f leiosAdaptiveEbTracer
       , txInboundTracer = f txInboundTracer
       , txOutboundTracer = f txOutboundTracer
       , localTxSubmissionServerTracer = f localTxSubmissionServerTracer
@@ -197,6 +200,7 @@ nullTracers =
     , leiosDbTracer = nullTracer
     , leiosVoteStateTracer = nullTracer
     , leiosVotingTracer = nullTracer
+    , leiosAdaptiveEbTracer = nullTracer
     , txInboundTracer = nullTracer
     , txOutboundTracer = nullTracer
     , localTxSubmissionServerTracer = nullTracer
@@ -258,6 +262,7 @@ showTracers tr =
     , leiosDbTracer = show >$< tr
     , leiosVoteStateTracer = show >$< tr
     , leiosVotingTracer = show >$< tr
+    , leiosAdaptiveEbTracer = show >$< tr
     , txInboundTracer = show >$< tr
     , txOutboundTracer = show >$< tr
     , localTxSubmissionServerTracer = show >$< tr
