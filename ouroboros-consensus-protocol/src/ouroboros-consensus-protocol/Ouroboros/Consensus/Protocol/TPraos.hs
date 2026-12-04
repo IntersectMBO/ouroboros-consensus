@@ -83,6 +83,7 @@ import Ouroboros.Consensus.Leios.Protocol
   , defaultGetCertifiableLeiosAnnouncement
   , defaultGetContainsLeiosCert
   , defaultGetLeiosAnnouncement
+  , defaultGetLeiosKeys
   , defaultGetLeiosLedgerView
   , defaultLeiosAnnouncementToCertify
   , defaultValidateLeiosAnnouncement
@@ -340,6 +341,7 @@ instance SL.PraosCrypto c => LeiosProtocol (TPraos c) where
   getCertifiableLeiosAnnouncement = defaultGetCertifiableLeiosAnnouncement
   validateLeiosAnnouncement = defaultValidateLeiosAnnouncement
   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
+  getLeiosKeys = defaultGetLeiosKeys
   getLeiosLedgerView = defaultGetLeiosLedgerView
 
 instance SL.PraosCrypto c => PerasProtocol (TPraos c) where
