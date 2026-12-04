@@ -33,7 +33,9 @@ import qualified Test.Consensus.Peras.Voting.V1 (tests)
 import qualified Test.Consensus.Peras.WeightSnapshot (tests)
 import qualified Test.Consensus.Util.Bitmap (tests)
 import qualified Test.Consensus.Util.MonadSTM.NormalForm (tests)
+import qualified Test.Consensus.Util.NonEmptyBitmap (tests)
 import qualified Test.Consensus.Util.Pred (tests)
+import qualified Test.Consensus.Util.SparseBitmap (tests)
 import qualified Test.Consensus.Util.TimeBoundedLoop (tests)
 import qualified Test.Consensus.Util.Versioned (tests)
 import Test.Tasty
@@ -87,6 +89,8 @@ tests =
     , Test.Consensus.Util.MonadSTM.NormalForm.tests
     , Test.Consensus.Util.Versioned.tests
     , Test.Consensus.Util.Pred.tests
+    , Test.Consensus.Util.NonEmptyBitmap.tests
+    , Test.Consensus.Util.SparseBitmap.tests
     , testGroup
         "HardFork"
         [ testGroup
