@@ -24,8 +24,8 @@ packages: .
 source-repository-package
   type: git
   location: https://github.com/intersectmbo/ouroboros-network.git
-  tag: bcfb5f8ec851a8b16c1d453d7df4ac0b8166065d
-  --sha256: sha256-2QJjSQKz4dGAYRrQLTTNSEQXNGOhCVNKKYZ0gcoWQDo=
+  tag: 40adff2e79d303d6b6e0bfc3da5b9713469fa931
+  --sha256: sha256-jMa92GEB6RgeB80Lg9wRzT5rPcgdyXXh2vilDMa3YmY=
   subdir:
     ouroboros-network
     cardano-diffusion
