@@ -198,10 +198,10 @@ data NotVotedReason
 -- | Vote with these keys for each endorser block whose transactions the node
 -- acquires from now on.
 --
--- The keeper of the vote rounds and the voter run in two linked threads, which
--- share only the current vote round: the round of the block the tip announces.
--- The tip moving or another endorser block arriving can change it, and the
--- voter reports back when it concluded a round. The current round's slot never
+-- The keeper of the vote rounds and the voter run in two linked threads. The
+-- keeper makes current the round of the block the tip announces, which the tip
+-- moving or another endorser block arriving can change, and the voter hands
+-- back each round it concluded. The current round's slot never
 -- decreases, and the node votes at most once in an election, so it never votes
 -- for competing blocks.
 --
@@ -239,7 +239,7 @@ keepVoteRounds ::
   [LeiosSigningKey] ->
   -- | The next acquired endorser block
   STM m LeiosPoint ->
-  LazySTM.TVar m (Maybe (CurrentRound blk)) ->
+  LazySTM.TVar m (Maybe (CurrentRound m blk)) ->
   m Void
 keepVoteRounds env keys acquired currentVar =
   go Map.empty 0
@@ -261,11 +261,8 @@ keepVoteRounds env keys acquired currentVar =
           <|> currentRoundChanged rounds slotFloor
       )
       >>= \case
-        RoundConcluded point votes ->
-          go
-            (Map.adjust (\voteRound -> voteRound{voteRoundConcluded = True}) point rounds)
-            -- No other vote in this election.
-            (if null votes then slotFloor else max slotFloor (pointSlotNo point + 1))
+        -- No other vote in this election.
+        RoundConcluded point -> go rounds (max slotFloor (pointSlotNo point + 1))
         WindowEnded point unconcluded -> do
           for_ unconcluded $ traceNotVoted env point
           go (Map.delete point rounds) slotFloor
@@ -274,23 +271,24 @@ keepVoteRounds env keys acquired currentVar =
           | otherwise -> do
               immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
               let lcfg = configLedger votingConfig
-              case seatedElection lcfg keys (pointSlotNo point) (ledgerState immLedger) of
-                Left reason -> do
-                  traceNotVoted env point reason
-                  go rounds slotFloor
-                Right election -> do
-                  closing <- waitUntil votingSystemTime (electionEnds election)
-                  go (Map.insert point (MkVoteRound election closing False) rounds) slotFloor
+              newVoteRound votingSystemTime lcfg keys (pointSlotNo point) (ledgerState immLedger)
+                >>= \case
+                  Left reason -> do
+                    traceNotVoted env point reason
+                    go rounds slotFloor
+                  Right voteRound -> go (Map.insert point voteRound rounds) slotFloor
         CurrentRoundChanged wanted ->
           go rounds (maybe slotFloor (max slotFloor . pointSlotNo) wanted)
 
-  -- The voter concluded the current round, which is current no longer.
+  -- The voter decided to vote in the current round, which is current no longer.
   roundConcluded =
     LazySTM.readTVar currentVar >>= \case
-      Just MkCurrentRound{currentPoint, currentVotes = Just votes} -> do
+      Just MkCurrentRound{currentPoint, currentRound} -> do
+        votes <- LazySTM.readTMVar (voteRoundVotes currentRound)
+        guard (not (null votes))
         LazySTM.writeTVar currentVar Nothing
-        pure (RoundConcluded currentPoint votes)
-      _ -> empty
+        pure (RoundConcluded currentPoint)
+      Nothing -> empty
 
   -- A round's window closed, and why the node did not vote in it, unless the
   -- voter concluded it.
@@ -298,9 +296,10 @@ keepVoteRounds env keys acquired currentVar =
     asum
       [ do
           voteRoundClosing
+          unconcluded <- LazySTM.isEmptyTMVar voteRoundVotes
           WindowEnded point
-            <$> if voteRoundConcluded then pure Nothing else Just <$> endedReason slotFloor point
-      | (point, MkVoteRound{voteRoundClosing, voteRoundConcluded}) <- Map.toList rounds
+            <$> if unconcluded then Just <$> endedReason slotFloor point else pure Nothing
+      | (point, MkVoteRound{voteRoundClosing, voteRoundVotes}) <- Map.toList rounds
       ]
 
   endedReason slotFloor point
@@ -314,12 +313,14 @@ keepVoteRounds env keys acquired currentVar =
 
   -- Either the tip or the vote rounds change which round is current.
   currentRoundChanged rounds slotFloor = do
-    announced <- tipAnnouncement votingConfig votingChainDB
-    let wanted = do
-          (point, announcing) <- announced
-          MkVoteRound{voteRoundElection, voteRoundConcluded} <- Map.lookup point rounds
-          guard (pointSlotNo point >= slotFloor && not voteRoundConcluded)
-          pure (MkCurrentRound point announcing voteRoundElection Nothing)
+    wanted <-
+      tipAnnouncement votingConfig votingChainDB >>= \case
+        Just (point, announcing)
+          | pointSlotNo point >= slotFloor
+          , Just voteRound <- Map.lookup point rounds -> do
+              unconcluded <- LazySTM.isEmptyTMVar (voteRoundVotes voteRound)
+              pure $ MkCurrentRound point announcing voteRound <$ guard unconcluded
+        _ -> pure Nothing
     current <- LazySTM.readTVar currentVar
     if fmap currentKey wanted == fmap currentKey current
       then empty
@@ -339,7 +340,7 @@ voteInCurrentRounds ::
   , ConvertRawHash blk
   ) =>
   VotingEnv m blk ->
-  LazySTM.TVar m (Maybe (CurrentRound blk)) ->
+  LazySTM.TVar m (Maybe (CurrentRound m blk)) ->
   m Void
 voteInCurrentRounds env currentVar =
   withReader votingLeiosDb $ \reader ->
@@ -357,11 +358,15 @@ voteInCurrentRounds env currentVar =
     , votingTracer
     } = env
 
+  -- The current round, unless the voter concluded it before the keeper made
+  -- another current.
   awaitCurrent =
     atomically $
       LazySTM.readTVar currentVar >>= \case
-        Just current@MkCurrentRound{currentVotes = Nothing} -> pure current
-        _ -> retry
+        Just current -> do
+          LazySTM.isEmptyTMVar (voteRoundVotes current.currentRound) >>= check
+          pure current
+        Nothing -> retry
 
   isCurrent current =
     (Just (currentKey current) ==) . fmap currentKey <$> LazySTM.readTVar currentVar
@@ -373,25 +378,26 @@ voteInCurrentRounds env currentVar =
       Left NoLongerCurrent -> pure ()
       Left (Decline reason) -> do
         traceNotVoted env current.currentPoint reason
-        conclude current []
-      Right votes -> conclude current votes
+        atomically $ LazySTM.putTMVar (voteRoundVotes current.currentRound) []
+      Right votes -> for_ votes $ castVote current
 
-  -- Written whatever the variable holds by now: the keeper takes the
-  -- conclusion first, then makes current again whatever round it should.
-  conclude current votes =
-    atomically $
-      LazySTM.writeTVar currentVar $
-        Just current{currentVotes = Just votes}
+  castVote MkCurrentRound{currentPoint, currentRound} vote = do
+    traceWith votingTracer (TraceLeiosVoted vote)
+    added <-
+      addVote votingVoteState votingSystemTime $
+        acceptVote currentPoint currentRound vote
+    unless (added == Added) $
+      traceNotVoted env currentPoint (VoteNotAdded added)
 
   -- Vote in the round with every key that holds a seat in its election, one
   -- step after the other, stopping at the first that rules the vote out.
-  attemptToVote :: LeiosDbReader m -> CurrentRound blk -> ExceptT NotVoted m [LeiosVote]
+  attemptToVote :: LeiosDbReader m -> CurrentRound m blk -> ExceptT NotVoted m [LeiosVote]
   attemptToVote
     reader
     current@MkCurrentRound
       { currentPoint
       , currentAnnouncing
-      , currentElection
+      , currentRound
       } = do
       -- If not already, wait for the announcement already arriving, indicated
       -- by having an age for it.
@@ -402,7 +408,7 @@ voteInCurrentRounds env currentVar =
         ExceptT . atomically $
           (Left NoLongerCurrent <$ currentNoLonger current)
             <|> (Right <$> waitForAnnouncementAge)
-      when (age > currentElection.electionLHdr) $
+      when (age > currentRound.voteRoundLHdr) $
         throwError (Decline (AnnouncedLate age))
 
       -- Check whether already equivocated
@@ -443,7 +449,7 @@ voteInCurrentRounds env currentVar =
             TraceLeiosEbValidated currentPoint validationSummary (end `diffTime` start)
 
       -- Wait for the voting window to open
-      windowOpens <- lift $ waitUntil votingSystemTime currentElection.electionWindow.voteFrom
+      windowOpens <- lift $ waitUntil votingSystemTime currentRound.voteRoundWindow.voteFrom
       ExceptT . atomically $
         (Left NoLongerCurrent <$ currentNoLonger current)
           <|> (Right <$> windowOpens)
@@ -452,16 +458,13 @@ voteInCurrentRounds env currentVar =
       whenM (lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing) $
         throwError (Decline Equivocated)
 
+      -- Decide on the votes while the round is still current, so the keeper
+      -- raises the floor before it makes another round current.
       let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
-      lift $ for currentElection.electionSeats $ \(key, seat) -> do
-        let vote = signVote key seat rbHash
-        traceWith votingTracer (TraceLeiosVoted vote)
-        added <-
-          addVote votingVoteState votingSystemTime $
-            acceptVote currentPoint currentElection vote
-        unless (added == Added) $
-          traceNotVoted env currentPoint (VoteNotAdded added)
-        pure vote
+          votes = [signVote key seat rbHash | (key, seat) <- currentRound.voteRoundSeats]
+      ExceptT . atomically $
+        (Left NoLongerCurrent <$ currentNoLonger current)
+          <|> (Right votes <$ LazySTM.putTMVar (voteRoundVotes currentRound) votes)
 
   -- Go on validating the round's endorser block while the round is current.
   onTxValidated current@MkCurrentRound{currentPoint} info = do
@@ -531,37 +534,40 @@ forecastElectionView lcfg slot st = do
       HardFork.runQuery (HardFork.slotToWallclock slot) (hardForkSummary lcfg st)
   pure (leiosView, onset)
 
--- | The election of a slot, if one of these keys holds a seat in it.
-seatedElection ::
-  (LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
+-- | The vote round of an election slot, if one of these keys holds a seat in
+-- it.
+newVoteRound ::
+  (IOLike m, SI.MonadTimer m, LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
+  SystemTime m ->
   LedgerConfig blk ->
   [LeiosSigningKey] ->
   SlotNo ->
   LedgerState blk mk ->
-  Either NotVotedReason Election
-seatedElection lcfg keys slot st = do
-  (view, onset) <- maybe (Left NoLeiosLedgerView) Right (forecastElectionView lcfg slot st)
-  let election = mkElection keys view onset
-  when (null (electionSeats election)) $ Left NotOnCommittee
-  pure election
-
--- | What the voter needs of an election, with the seats these keys hold.
-mkElection :: [LeiosSigningKey] -> LeiosLedgerView -> RelativeTime -> Election
-mkElection keys view onset =
-  MkElection
-    { electionView = view
-    , electionWindow = window
-    , electionSeats =
+  m (Either NotVotedReason (VoteRound m))
+newVoteRound systemTime lcfg keys slot st = runExceptT $ do
+  (view, onset) <-
+    maybe (throwError NoLeiosLedgerView) pure (forecastElectionView lcfg slot st)
+  let MkLeiosLedgerView{llvCommittee, llvAnnouncementPeriod, llvVotePeriod} = view
+      window = leiosVoteWindow view onset
+      seats =
         [ (key, seat)
         | key <- keys
         , Just seat <- [getLeiosSeatId (deriveVerKeyDSIGN key) llvCommittee]
         ]
-    , electionLHdr = milliseconds32ToNominalDiffTime llvAnnouncementPeriod
-    , electionEnds = addRelTime (milliseconds32ToNominalDiffTime llvVotePeriod) (voteFrom window)
-    }
- where
-  MkLeiosLedgerView{llvCommittee, llvAnnouncementPeriod, llvVotePeriod} = view
-  window = leiosVoteWindow view onset
+  when (null seats) $ throwError NotOnCommittee
+  closing <-
+    lift . waitUntil systemTime $
+      addRelTime (milliseconds32ToNominalDiffTime llvVotePeriod) (voteFrom window)
+  votes <- lift LazySTM.newEmptyTMVarIO
+  pure
+    MkVoteRound
+      { voteRoundView = view
+      , voteRoundWindow = window
+      , voteRoundSeats = seats
+      , voteRoundLHdr = milliseconds32ToNominalDiffTime llvAnnouncementPeriod
+      , voteRoundClosing = closing
+      , voteRoundVotes = votes
+      }
 
 -- | The block the tip of the selection announces, if any.
 tipAnnouncement ::
@@ -588,46 +594,37 @@ waitUntil systemTime at = do
   passed <- SI.registerDelay (nominalDelay (diffRelTime at now))
   pure (LazySTM.readTVar passed >>= check)
 
--- | What the voter needs of an election, worked out once its endorser block arrives.
-data Election = MkElection
-  { electionView :: !LeiosLedgerView
-  , electionWindow :: !VoteWindow
-  , electionSeats :: ![(LeiosSigningKey, LeiosSeatId)]
-  -- ^ The seats the node's keys hold.
-  , electionLHdr :: !NominalDiffTime
-  , electionEnds :: !RelativeTime
-  -- ^ The end of the window to vote.
-  }
-
--- | A vote round for an endorser block the node acquired, as the keeper
--- keeps it.
+-- | A vote round for an endorser block the node acquired, worked out once its
+-- transactions arrived.
 data VoteRound m = MkVoteRound
-  { voteRoundElection :: !Election
+  { voteRoundView :: !LeiosLedgerView
+  , voteRoundWindow :: !VoteWindow
+  , voteRoundSeats :: ![(LeiosSigningKey, LeiosSeatId)]
+  -- ^ The seats the node's keys hold.
+  , voteRoundLHdr :: !NominalDiffTime
   , voteRoundClosing :: !(STM m ())
-  -- ^ Blocks until 'electionEnds'.
-  , voteRoundConcluded :: !Bool
-  -- ^ Whether the voter voted in the round, or decided not to.
+  -- ^ Blocks until the window to vote ends.
+  , voteRoundVotes :: !(LazySTM.TMVar m [LeiosVote])
+  -- ^ The votes the voter cast, once it concluded the round.
   }
 
 -- | The vote round of the block the tip announces, which the keeper and the
 -- voter share.
-data CurrentRound blk = MkCurrentRound
+data CurrentRound m blk = MkCurrentRound
   { currentPoint :: !LeiosPoint
   , currentAnnouncing :: !(RealPoint blk)
   -- ^ The block that announced it.
-  , currentElection :: !Election
-  , currentVotes :: !(Maybe [LeiosVote])
-  -- ^ The votes the voter cast, once it concluded the round.
+  , currentRound :: !(VoteRound m)
   }
 
 -- | What tells one current round from another.
-currentKey :: CurrentRound blk -> (LeiosPoint, RealPoint blk)
+currentKey :: CurrentRound m blk -> (LeiosPoint, RealPoint blk)
 currentKey MkCurrentRound{currentPoint, currentAnnouncing} = (currentPoint, currentAnnouncing)
 
 -- | What happened, for the keeper of the vote rounds to react to.
 data Event
-  = -- | The voter concluded the vote round, with the votes it cast.
-    RoundConcluded !LeiosPoint ![LeiosVote]
+  = -- | The voter voted in the vote round.
+    RoundConcluded !LeiosPoint
   | -- | The window of the vote round closed, and why the node did not vote in
     -- it, unless the voter concluded the round.
     WindowEnded !LeiosPoint !(Maybe NotVotedReason)
@@ -654,14 +651,14 @@ signVote key seat rbHash =
 
 -- | A vote of the node in the election of an endorser block, as the vote state
 -- keeps it.
-acceptVote :: LeiosPoint -> Election -> LeiosVote -> AcceptedVote
-acceptVote MkLeiosPoint{pointSlotNo} MkElection{electionView, electionWindow} vote =
+acceptVote :: LeiosPoint -> VoteRound m -> LeiosVote -> AcceptedVote
+acceptVote MkLeiosPoint{pointSlotNo} MkVoteRound{voteRoundView, voteRoundWindow} vote =
   MkAcceptedVote
     { acceptedVote = vote
     , voteElectionSlot = pointSlotNo
-    , voteCommittee = llvCommittee electionView
-    , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
-    , voteWindow = electionWindow
+    , voteCommittee = llvCommittee voteRoundView
+    , acceptedQuorum = unboundRational (llvQuorumStakeThreshold voteRoundView)
+    , voteWindow = voteRoundWindow
     }
 
 -- | The value of the action, or stop with the reason.
