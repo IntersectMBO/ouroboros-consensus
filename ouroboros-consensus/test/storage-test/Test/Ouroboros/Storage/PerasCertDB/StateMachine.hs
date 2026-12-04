@@ -21,6 +21,7 @@ import Control.Monad.State
 import Control.Tracer (nullTracer)
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
@@ -46,7 +47,7 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Consensus.Util.STM
-import System.FS.API (SomeHasFS (..))
+import System.FS.API (HasFS (..), SomeHasFS (..), mkFsPath)
 import qualified System.FS.Sim.MockFS as MockFS
 import System.FS.Sim.STM (simHasFS')
 import Test.Ouroboros.Storage.Orphans ()
@@ -65,6 +66,7 @@ tests =
     "PerasCertDB"
     [ adjustQuickCheckTests (* 100) $ testProperty "q-d" $ prop_qd
     , testProperty "bounded certificate queries" $ once $ ioProperty prop_boundedQueries
+    , testProperty "cached certificates do not cause disk reads" $ once $ ioProperty prop_cachedCertAvoidsDiskReads
     , testProperty "diffusion continues past unreadable certificates" $
         once $
           ioProperty prop_boundedUnreadable
@@ -103,6 +105,35 @@ prop_boundedQueries = do
       , counterexample "first two rounds" $ two === map PerasRoundNo [1, 2]
       , counterexample "strictly after the requested round" $ afterTwo === map PerasRoundNo [3, 4]
       , counterexample "large Word64 bound" $ huge === map PerasRoundNo [1, 2, 3, 4]
+      ]
+
+prop_cachedCertAvoidsDiskReads :: IO Property
+prop_cachedCertAvoidsDiskReads = do
+  rawFS <- simHasFS' MockFS.empty
+  opened <- newIORef []
+  let countedFS =
+        rawFS
+          { hOpen = \path mode -> do
+              modifyIORef' opened (path :)
+              hOpen rawFS path mode
+          }
+  db <- PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS countedFS))
+  mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2]
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [3, 4]
+  writeIORef opened []
+  actions <- atomically $ PerasCertDB.getCertsAfter db (PerasRoundNo 0) 3
+  beforeReads <- readIORef opened
+  values <- traverse id actions
+  afterReads <- readIORef opened
+  pure $
+    conjoin
+      [ counterexample "building the query must not open files" $ beforeReads === []
+      , counterexample "only the selected historical certificates are read" $
+          Set.fromList afterReads === Set.fromList (map (mkFsPath . (: [])) ["1.cert", "2.cert"])
+      , counterexample "each selected historical file is opened once" $ length afterReads === 2
+      , counterexample "the bounded results include the cached certificate" $
+          values === Map.fromList [(PerasRoundNo r, Just (boundedTestCert r)) | r <- [1, 2, 3]]
       ]
 
 prop_boundedUnreadable :: IO Property
