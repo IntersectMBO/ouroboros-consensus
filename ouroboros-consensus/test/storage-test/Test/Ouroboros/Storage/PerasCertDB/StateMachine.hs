@@ -22,6 +22,7 @@ import Control.Tracer (nullTracer)
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
@@ -30,6 +31,10 @@ import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
   , WithArrivalTime (..)
+  )
+import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.API (ObjectPoolReader (..))
+import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasCert
+  ( makeTestPerasCertPoolReaderFromCertDB
   )
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot)
@@ -59,10 +64,59 @@ tests =
   testGroup
     "PerasCertDB"
     [ adjustQuickCheckTests (* 100) $ testProperty "q-d" $ prop_qd
+    , testProperty "bounded certificate queries" $ once $ ioProperty prop_boundedQueries
+    , testProperty "diffusion continues past unreadable certificates" $
+        once $
+          ioProperty prop_boundedUnreadable
     ]
 
 perasTestParams :: PerasParams TestBlock
 perasTestParams = defaultPerasParams
+
+boundedTestCert :: Word64 -> WithArrivalTime (ValidatedPerasCert TestBlock)
+boundedTestCert r =
+  WithArrivalTime (RelativeTime 0) $
+    ValidatedPerasCert
+      { vpcCert = MockPerasCert (PerasRoundNo r) GenesisPoint (NESet.singleton (PerasSeatIndex 1))
+      , vpcCertBoost = perasWeight perasTestParams
+      }
+
+boundedTestDB :: IO (PerasCertDB IO TestBlock)
+boundedTestDB = do
+  hasFS <- simHasFS' MockFS.empty
+  db <-
+    PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
+  mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3, 4]
+  pure db
+
+prop_boundedQueries :: IO Property
+prop_boundedQueries = do
+  db <- boundedTestDB
+  let query roundNo limit = Map.keys <$> atomically (PerasCertDB.getCertsAfter db (PerasRoundNo roundNo) limit)
+  zero <- query 0 0
+  two <- query 0 2
+  afterTwo <- query 2 2
+  huge <- query 0 maxBound
+  pure $
+    conjoin
+      [ counterexample "zero bound" $ zero === []
+      , counterexample "first two rounds" $ two === map PerasRoundNo [1, 2]
+      , counterexample "strictly after the requested round" $ afterTwo === map PerasRoundNo [3, 4]
+      , counterexample "large Word64 bound" $ huge === map PerasRoundNo [1, 2, 3, 4]
+      ]
+
+prop_boundedUnreadable :: IO Property
+prop_boundedUnreadable = do
+  db <- boundedTestDB
+  let failingDb =
+        db
+          { PerasCertDB.getCertsAfter = \roundNo limit ->
+              Map.adjust (const (pure Nothing)) (PerasRoundNo 1)
+                <$> PerasCertDB.getCertsAfter db roundNo limit
+          }
+      reader = makeTestPerasCertPoolReaderFromCertDB failingDb
+  result <- atomically (oprObjectsAfter reader (PerasRoundNo 0) 2) >>= maybe (pure Map.empty) id
+  pure $ Map.keys result === map PerasRoundNo [2, 3]
 
 prop_qd :: Actions Model -> Property
 prop_qd actions = QC.monadic f $ property () <$ runActions actions
