@@ -31,11 +31,12 @@ module Ouroboros.Consensus.Leios.Voting
 import Cardano.Crypto.DSIGN (deriveVerKeyDSIGN, signDSIGN)
 import Cardano.Crypto.Leios (LeiosSeatId, LeiosSigningKey, getLeiosSeatId, leiosSignContext)
 import Cardano.Ledger.BaseTypes (unboundRational)
+import Cardano.Prelude (whenM)
 import Control.Applicative (empty, (<|>))
 import qualified Control.Concurrent.Class.MonadSTM as LazySTM
-import Control.Monad (forever, guard, unless, void, when)
+import Control.Monad (forever, guard, void, when)
 import qualified Control.Monad.Class.MonadTimer.SI as SI
-import Control.Monad.Except (ExceptT, runExcept, runExceptT, throwError)
+import Control.Monad.Except (ExceptT (..), runExcept, runExceptT, throwError)
 import Control.Monad.Trans.Class (lift)
 import Control.ResourceRegistry (forkLinkedThread, withRegistry)
 import Control.Tracer (Tracer, traceWith)
@@ -277,7 +278,7 @@ keepVoteRounds env keys acquired currentVar =
                   traceNotVoted env point reason
                   go rounds slotFloor
                 Right election -> do
-                  closing <- delayUntil votingSystemTime (electionEnds election)
+                  closing <- waitUntil votingSystemTime (electionEnds election)
                   go (Map.insert point (MkVoteRound election closing False) rounds) slotFloor
         CurrentRoundChanged wanted ->
           go rounds (maybe slotFloor (max slotFloor . pointSlotNo) wanted)
@@ -295,7 +296,7 @@ keepVoteRounds env keys acquired currentVar =
   windowEnded rounds slotFloor =
     asum
       [ do
-          LazySTM.readTVar voteRoundClosing >>= check
+          voteRoundClosing
           WindowEnded point
             <$> if voteRoundConcluded then pure Nothing else Just <$> endedReason slotFloor point
       | (point, MkVoteRound{voteRoundClosing, voteRoundConcluded}) <- Map.toList rounds
@@ -340,8 +341,9 @@ voteInCurrentRounds ::
   LazySTM.TVar m (Maybe (CurrentRound blk)) ->
   m Void
 voteInCurrentRounds env currentVar =
-  forever $
-    awaitCurrent >>= voteIn
+  withReader votingLeiosDb $ \reader ->
+    forever $
+      awaitCurrent >>= voteIn reader
  where
   MkVotingEnv
     { votingConfig
@@ -365,41 +367,13 @@ voteInCurrentRounds env currentVar =
 
   currentNoLonger current = isCurrent current >>= check . not
 
-  voteIn current@MkCurrentRound{currentPoint, currentAnnouncing, currentElection} = do
-    accepted <-
-      atomically $
-        (Nothing <$ currentNoLonger current)
-          <|> ( Just
-                  <$> ( acceptedAnnouncementAge votingAnnounceState currentAnnouncing
-                          >>= maybe retry pure
-                      )
-              )
-    for_ accepted $ \age ->
-      -- The announcement must have arrived within L_hdr, with no other
-      -- announcement of the election.
-      if age > electionLHdr currentElection
-        then notVoted current (AnnouncedLate age)
-        else do
-          equivocated <- atomically $ isEquivocated votingAnnounceState currentAnnouncing
-          if equivocated
-            then notVoted current Equivocated
-            else
-              validate current >>= \case
-                NoLongerCurrent -> pure ()
-                NotValid reason -> notVoted current reason
-                Valid summary duration -> do
-                  traceWith votingTracer (TraceLeiosEbValidated currentPoint summary duration)
-                  opens <- delayUntil votingSystemTime (voteFrom (electionWindow currentElection))
-                  windowOpened <-
-                    atomically $
-                      (False <$ currentNoLonger current)
-                        <|> (True <$ (LazySTM.readTVar opens >>= check))
-                  when windowOpened $
-                    castVotes current >>= \case
-                      Left reason -> notVoted current reason
-                      Right votes -> do
-                        for_ votes $ traceWith votingTracer . TraceLeiosVoted
-                        conclude current True
+  voteIn reader current =
+    runExceptT (attemptToVote reader current) >>= \case
+      Left NoLongerCurrent -> pure ()
+      Left (Decline reason) -> notVoted current reason
+      Right votes -> do
+        for_ votes $ traceWith votingTracer . TraceLeiosVoted
+        conclude current True
 
   notVoted current@MkCurrentRound{currentPoint} reason = do
     traceNotVoted env currentPoint reason
@@ -412,35 +386,92 @@ voteInCurrentRounds env currentVar =
       LazySTM.writeTVar currentVar $
         Just current{currentVoted = Just voted}
 
-  -- Validate the round's endorser block on the ledger state of the block that
-  -- announced it, one transaction at a time, until the round is current no
-  -- longer: when the tip moves on, or the keeper closes the round at the end of
-  -- its window.
-  validate :: CurrentRound blk -> m ValidationOutcome
-  validate current@MkCurrentRound{currentPoint, currentAnnouncing} = do
-    traceWith votingTracer (TraceLeiosEbValidating currentPoint)
-    fmap (either NotValid id) . withReader votingLeiosDb $ \reader -> runExceptT $ do
-      body <- lookupEbBody reader currentPoint ?>= BodyUnavailable
-      txs <- lookupEbClosure reader currentPoint ?>= TxsUnavailable
+  -- Vote in the round with every key that holds a seat in its election, one
+  -- step after the other, stopping at the first that rules the vote out.
+  attemptToVote :: LeiosDbReader m -> CurrentRound blk -> ExceptT Stop m [LeiosVote]
+  attemptToVote
+    reader
+    current@MkCurrentRound
+      { currentPoint
+      , currentAnnouncing
+      , currentElection =
+        MkElection{electionView, electionWindow, electionSeats, electionLHdr}
+      } = do
+      -- If not already, wait for the announcement already arriving, indicated
+      -- by having an age for it.
+      let waitForAnnouncementAge =
+            acceptedAnnouncementAge votingAnnounceState currentAnnouncing
+              >>= maybe retry pure
+      age <-
+        ExceptT . atomically $
+          (Left NoLongerCurrent <$ currentNoLonger current)
+            <|> (Right <$> waitForAnnouncementAge)
+      when (age > electionLHdr) $
+        throwError (Decline (AnnouncedLate age))
+
+      -- Check whether already equivocated
+      whenM (lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing) $
+        throwError (Decline Equivocated)
+
+      -- Validate the endorser block on the ledger state of the block that
+      -- announced it, one transaction at a time, until the round is current no
+      -- longer: when the tip moves on, or the keeper closes the round at the
+      -- end of its window.
+      lift $ traceWith votingTracer (TraceLeiosEbValidating currentPoint)
+      body <- lookupEbBody reader currentPoint `stopMaybe` Decline BodyUnavailable
+      txs <- lookupEbClosure reader currentPoint `stopMaybe` Decline TxsUnavailable
       -- Without a forker the selection moved off the announcing block
       -- meanwhile, so the tip moved on too.
-      lift . fmap (fromMaybe NoLongerCurrent) . withForkerAt currentAnnouncing $ \forker -> do
-        extLedger <- atomically $ roforkerGetLedgerState forker
-        start <- getMonotonicTime
-        validated <-
-          validateEndorserBlock
-            (configLedger votingConfig)
-            (roforkerReadTables forker)
-            lookupTxCache
-            (recordTxCache currentPoint)
-            (whetherContinue current)
-            (MkSerialisedEndorserBlock body txs)
-            (ledgerState extLedger)
-        end <- getMonotonicTime
-        pure $ case validated of
-          Left ValidationStopped -> NoLongerCurrent
-          Left err -> NotValid (EbInvalid err)
-          Right summary -> Valid summary (end `diffTime` start)
+      (summary, duration) <-
+        ExceptT . fmap (fromMaybe (Left NoLongerCurrent)) . withForkerAt currentAnnouncing $ \forker -> runExceptT $ do
+          extLedger <- lift . atomically $ roforkerGetLedgerState forker
+          start <- lift getMonotonicTime
+          validated <-
+            lift $
+              validateEndorserBlock
+                (configLedger votingConfig)
+                (roforkerReadTables forker)
+                lookupTxCache
+                (recordTxCache currentPoint)
+                (whetherContinue current)
+                (MkSerialisedEndorserBlock body txs)
+                (ledgerState extLedger)
+          end <- lift getMonotonicTime
+          case validated of
+            Left ValidationStopped -> throwError NoLongerCurrent
+            Left err -> throwError (Decline (EbInvalid err))
+            Right summary -> pure (summary, end `diffTime` start)
+      lift $ traceWith votingTracer (TraceLeiosEbValidated currentPoint summary duration)
+
+      -- Wait for the voting window to open
+      windowOpens <- lift $ waitUntil votingSystemTime (voteFrom electionWindow)
+      ExceptT . atomically $
+        (Left NoLongerCurrent <$ currentNoLonger current)
+          <|> (Right <$> windowOpens)
+
+      -- Any equivocation, if there is one, must have arrived by now
+      whenM (lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing) $
+        throwError (Decline Equivocated)
+
+      results <- lift $ for electionSeats $ \(key, seat) -> do
+        let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
+            vote = signVote key seat rbHash
+        (,) vote
+          <$> addVote
+            votingVoteState
+            votingSystemTime
+            MkAcceptedVote
+              { acceptedVote = vote
+              , voteElectionSlot = pointSlotNo currentPoint
+              , voteCommittee = llvCommittee electionView
+              , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
+              , voteWindow = electionWindow
+              }
+      -- The vote state keeps one vote per seat and election slot, besides the
+      -- keeper's floor.
+      case partition ((== Added) . snd) results of
+        ([], (_, result) : _) -> throwError (Decline (VoteNotAdded result))
+        (added, _) -> pure (map fst added)
 
   -- Go on validating the round's endorser block while the round is current.
   whetherContinue current@MkCurrentRound{currentPoint} = do
@@ -468,40 +499,6 @@ voteInCurrentRounds env currentVar =
   lookupTxCache protocolVersion txHashes =
     withLookupTx votingTxCache $ \lookupTx ->
       for txHashes $ fmap (== SJust (TxValidated protocolVersion)) . lookupTx
-
-  -- Vote in the round with every key that holds a seat in its election.
-  castVotes :: CurrentRound blk -> m (Either NotVotedReason [LeiosVote])
-  castVotes
-    MkCurrentRound
-      { currentPoint
-      , currentAnnouncing
-      , currentElection = MkElection{electionView, electionWindow, electionSeats}
-      } = runExceptT $ do
-      stillAnnounces <-
-        lift . atomically $ (Just currentAnnouncing ==) <$> announcedBy env currentPoint
-      unless stillAnnounces $ throwError TipDoesNotAnnounce
-      equivocated <- lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing
-      when equivocated $ throwError Equivocated
-
-      results <- lift $ for electionSeats $ \(key, seat) -> do
-        let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
-            vote = signVote key seat rbHash
-        (,) vote
-          <$> addVote
-            votingVoteState
-            votingSystemTime
-            MkAcceptedVote
-              { acceptedVote = vote
-              , voteElectionSlot = pointSlotNo currentPoint
-              , voteCommittee = llvCommittee electionView
-              , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
-              , voteWindow = electionWindow
-              }
-      -- The vote state keeps one vote per seat and election slot, besides the
-      -- keeper's floor.
-      case partition ((== Added) . snd) results of
-        ([], (_, result) : _) -> throwError (VoteNotAdded result)
-        (added, _) -> pure (map fst added)
 
 -- | Why the node did not vote for an endorser block.
 traceNotVoted :: Monad m => VotingEnv m blk -> LeiosPoint -> NotVotedReason -> m ()
@@ -585,13 +582,14 @@ tipAnnouncement cfg chainDB = do
           Just (MkLeiosPoint (blockSlot tip) (announcementEbHash ann), headerRealPoint tip)
     _ -> Nothing
 
--- | A variable that turns true at a moment, at once if it passed.
-delayUntil ::
+-- | A transaction that blocks until a moment, and not at all once it passed.
+waitUntil ::
   (IOLike m, SI.MonadTimer m) =>
-  SystemTime m -> RelativeTime -> m (LazySTM.TVar m Bool)
-delayUntil systemTime at = do
+  SystemTime m -> RelativeTime -> m (STM m ())
+waitUntil systemTime at = do
   now <- systemTimeCurrent systemTime
-  SI.registerDelay (nominalDelay (diffRelTime at now))
+  passed <- SI.registerDelay (nominalDelay (diffRelTime at now))
+  pure (LazySTM.readTVar passed >>= check)
 
 -- | What the voter needs of an election, worked out once its endorser block arrives.
 data Election = MkElection
@@ -608,8 +606,8 @@ data Election = MkElection
 -- keeps it.
 data VoteRound m = MkVoteRound
   { voteRoundElection :: !Election
-  , voteRoundClosing :: !(LazySTM.TVar m Bool)
-  -- ^ Turns true at 'electionEnds'.
+  , voteRoundClosing :: !(STM m ())
+  -- ^ Blocks until 'electionEnds'.
   , voteRoundConcluded :: !Bool
   -- ^ Whether the voter voted in the round, or decided not to.
   }
@@ -641,12 +639,11 @@ data Event
   | -- | The current round is now that of this block, or none.
     CurrentRoundChanged !(Maybe LeiosPoint)
 
--- | How validating the current round's endorser block ended.
-data ValidationOutcome
-  = -- | And how long validating took.
-    Valid !ValidationSummary !DiffTime
-  | NotValid !NotVotedReason
-  | -- | The tip no longer announces the block, so the round is current no longer.
+-- | Why the voter stopped working on the current round before it voted.
+data Stop
+  = -- | The node does not vote in the round, for this reason.
+    Decline !NotVotedReason
+  | -- | The round is current no longer: the tip moved on, or the window closed.
     NoLongerCurrent
 
 -- | Sign a vote for an announcement in a seat.
@@ -659,5 +656,5 @@ signVote key seat rbHash =
     }
 
 -- | The value of the action, or stop with the reason.
-(?>=) :: Monad m => m (Maybe a) -> e -> ExceptT e m a
-action ?>= reason = lift action >>= maybe (throwError reason) pure
+stopMaybe :: Monad m => m (Maybe a) -> e -> ExceptT e m a
+stopMaybe action reason = lift action >>= maybe (throwError reason) pure
