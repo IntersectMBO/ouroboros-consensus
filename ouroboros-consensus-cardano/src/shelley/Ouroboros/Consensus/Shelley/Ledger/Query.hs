@@ -511,8 +511,8 @@ instance
     GetStakeDistribution2{} -> const True
     GetMaxMajorProtocolVersion -> const True
     GetDRepDelegations{} -> const True
-    GetStakePoolState{} -> (> ShelleyNodeToClientVersion16)
-    GetLeiosCommittee{} -> (> ShelleyNodeToClientVersion16)
+    GetStakePoolState{} -> (>= ShelleyNodeToClientVersion16)
+    GetLeiosCommittee{} -> (>= ShelleyNodeToClientVersion16)
 
 instance SameDepIndex2 (BlockQuery (ShelleyBlock proto era)) where
   sameDepIndex2 GetLedgerTip GetLedgerTip =

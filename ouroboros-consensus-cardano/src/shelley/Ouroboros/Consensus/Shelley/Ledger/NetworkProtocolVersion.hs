@@ -37,8 +37,7 @@ instance SupportedNetworkProtocolVersion (ShelleyBlock proto era) where
   supportedNodeToClientVersions _ =
     Map.fromList
       [ (NodeToClientV_23, ShelleyNodeToClientVersion15)
-      -- There is no V24 in Network yet, but once there is we will have to add this line
-      -- , (NodeToClientV_24, ShelleyNodeToClientVersion16)
+      , (NodeToClientV_24, ShelleyNodeToClientVersion16)
       ]
 
   latestReleasedNodeVersion = latestReleasedNodeVersionDefault
