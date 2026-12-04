@@ -1,15 +1,33 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE UndecidableInstances #-}
 
+-- | Implementation of the PerasCertDB.
+--
+-- = Best-effort on-disk storage
+--
+-- Certificates are stored on disk so that they can be served to syncing
+-- nodes, which is done on a best-effort basis. Neither the operation of a
+-- caught-up node nor the correctness of the consensus protocol depend on this
+-- storage.
+--
+-- Hence, errors concerning certificate files (e.g. a file that is corrupt or
+-- cannot be read, written, removed or renamed) are never fatal. Instead, they
+-- are traced, and the affected certificate is just not loaded from (or stored
+-- on) disk.
 module Ouroboros.Consensus.Storage.PerasCertDB.Impl
   ( -- * Opening
     PerasCertDbArgs (..)
@@ -19,24 +37,49 @@ module Ouroboros.Consensus.Storage.PerasCertDB.Impl
 
     -- * Trace types
   , TraceEvent (..)
-  ) where
+  , CertFileError (..)
+  , ReadFailureAction (..)
+  , DiscardCertFileEvent (..)
+  , StoreCertFileEvent (..)
+  )
+where
 
+import Cardano.Binary
+  ( Decoder
+  , DecoderError (..)
+  , FromCBOR (..)
+  , ToCBOR (..)
+  , decodeFullDecoder
+  , decodeListLenOf
+  , encodeListLen
+  , serialize
+  )
+import qualified Codec.CBOR.Read as CBOR
+import Control.Monad (foldM, guard, unless, void, when)
 import Control.Tracer (Tracer, nullTracer, traceWith)
+import Data.Bifunctor
+import qualified Data.ByteString.Lazy as BSL
+import Data.Char (isDigit)
 import Data.Kind (Type)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe.Strict (StrictMaybe (..), strictMaybeToMaybe)
+import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
 import Data.Set (Set)
-import GHC.Generics (Generic)
+import qualified Data.Set as Set
+import Data.Word (Word32)
+import GHC.Generics (Generic, Generically (..))
 import NoThunks.Class
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (WithArrivalTime (..))
 import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot, mkPerasWeightSnapshot)
 import Ouroboros.Consensus.Storage.PerasCertDB.API
-import Ouroboros.Consensus.Storage.Serialisation
+import Ouroboros.Consensus.Storage.Serialisation (DecodeDisk (..), EncodeDisk (..))
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.STM
+import System.FS.API.Lazy
+import System.FS.CRC (CRC (..), computeCRC)
+import Text.Read (readMaybe)
 
 {-------------------------------------------------------------------------------
   Database state
@@ -46,6 +89,8 @@ data PerasCertDbEnv m blk = PerasCertDbEnv
   { pcdbTracer :: !(Tracer m (TraceEvent blk))
   , pcdbState :: !(StrictTVar m (WithFingerprint (PerasCertDbState blk)))
   -- ^ The volatile state of the certificate database.
+  , pcdbHasFS :: !(SomeHasFS m)
+  , pcdbCodecConfig :: !(CodecConfig blk)
   }
   deriving NoThunks via OnlyCheckWhnfNamed "PerasCertDbEnv" (PerasCertDbEnv m blk)
 
@@ -56,26 +101,19 @@ data PerasCertDbState blk = PerasCertDbState
   , pcdsLatestCertSeen ::
       !(StrictMaybe (WithArrivalTime (ValidatedPerasCert blk)))
   -- ^ The certificate with the highest round number that has been added to the
-  -- db since it has been opened.
+  -- db since it has been opened, or restored from disk when opening it.
   }
 
 deriving instance
   Show (PerasCert blk) =>
   Show (PerasCertDbState blk)
+
 deriving instance
   NoThunks (PerasCert blk) =>
   NoThunks (PerasCertDbState blk)
+
 deriving instance
   Generic (PerasCertDbState blk)
-
-initialPerasCertDbState :: WithFingerprint (PerasCertDbState blk)
-initialPerasCertDbState =
-  WithFingerprint
-    PerasCertDbState
-      { pcdsCerts = Map.empty
-      , pcdsLatestCertSeen = SNothing
-      }
-    (Fingerprint 0)
 
 {-------------------------------------------------------------------------------
   Trace types
@@ -88,13 +126,22 @@ data TraceEvent blk
       AddPerasCertResult
   | GarbageCollected
       SlotNo
+  | -- | A certificate file could not be loaded, see 'handleCertFileError'.
+    DiscardCertFile
+      DiscardCertFileEvent
+  | -- | A certificate was (or failed to be) written to its file, see
+    -- 'writeCertFile'.
+    StoreCertFile
+      StoreCertFileEvent
 
 deriving instance
   Show (PerasCert blk) =>
   Show (TraceEvent blk)
+
 deriving instance
   Eq (PerasCert blk) =>
   Eq (TraceEvent blk)
+
 deriving instance
   Generic (TraceEvent blk)
 
@@ -105,29 +152,37 @@ deriving instance
 type PerasCertDbArgs :: (Type -> Type) -> (Type -> Type) -> Type -> Type
 data PerasCertDbArgs f m blk = PerasCertDbArgs
   { pcdbaTracer :: Tracer m (TraceEvent blk)
+  , pcdbaCodecConfig :: HKD f (CodecConfig blk)
+  , pcdbaHasFS :: HKD f (SomeHasFS m)
+  -- ^ Where certificates are persisted, so that they survive restarts.
   }
 
 defaultArgs :: Monad m => Incomplete PerasCertDbArgs m blk
 defaultArgs =
   PerasCertDbArgs
     { pcdbaTracer = nullTracer
+    , pcdbaCodecConfig = noDefault
+    , pcdbaHasFS = noDefault
     }
 
 createDB ::
   forall m blk.
   ( IOLike m
   , BlockSupportsPeras blk
+  , EncodeDisk blk (PerasCert blk)
+  , DecodeDisk blk (PerasCert blk)
   ) =>
   Complete PerasCertDbArgs m blk ->
   m (PerasCertDB m blk)
 createDB args = do
-  pcdbState <-
-    newTVarIO
-      initialPerasCertDbState
+  pcds <- loadPerasCertDbState pcdbTracer pcdbCodecConfig pcdbHasFS
+  pcdbState <- newTVarIO (WithFingerprint pcds (Fingerprint 0))
   let env =
         PerasCertDbEnv
           { pcdbTracer
           , pcdbState
+          , pcdbHasFS
+          , pcdbCodecConfig
           }
   pure
     PerasCertDB
@@ -141,6 +196,8 @@ createDB args = do
  where
   PerasCertDbArgs
     { pcdbaTracer = pcdbTracer
+    , pcdbaCodecConfig = pcdbCodecConfig
+    , pcdbaHasFS = pcdbHasFS
     } = args
 
 type PerasCertDbSerialiseConstraints blk =
@@ -157,11 +214,12 @@ type PerasCertDbSerialiseConstraints blk =
 implAddCert ::
   ( IOLike m
   , IsPerasCert (PerasCert blk) blk
+  , EncodeDisk blk (PerasCert blk)
   ) =>
   PerasCertDbEnv m blk ->
   WithArrivalTime (ValidatedPerasCert blk) ->
   STM m (m AddPerasCertResult)
-implAddCert PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
+implAddCert env@PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
   let roundNo = getPerasCertRound cert
   addPerasCertRes <- do
     WithFingerprint pcds fp <- readTVar pcdbState
@@ -189,6 +247,8 @@ implAddCert PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
         pure AddedPerasCertToDB
   pure $ do
     traceWith pcdbTracer (AddCert roundNo cert addPerasCertRes)
+    when (addPerasCertRes == AddedPerasCertToDB) $
+      writeCertFile env roundNo cert
     pure addPerasCertRes
 
 implGetWeightSnapshot ::
@@ -236,6 +296,10 @@ implGetLatestCertSeen PerasCertDbEnv{pcdbState} = do
     forgetFingerprint <$> readTVar pcdbState
   pure $ strictMaybeToMaybe pcdsLatestCertSeen
 
+-- | TODO: This function must update the to-be-implemented historical certificate
+-- index, in the case it is made disjoint from the volatile state 'pcdsCert',
+-- within the same transaction. This is possible because such operation has no
+-- on-disk (IO) counterpart.
 implGarbageCollect ::
   forall m blk.
   ( IOLike m
@@ -264,3 +328,381 @@ implGarbageCollect PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
             { pcdsCerts = pcdsCerts'
             , pcdsLatestCertSeen = pcdsLatestCertSeen
             }
+
+{-------------------------------------------------------------------------------
+  On-disk storage: loading
+-------------------------------------------------------------------------------}
+
+-- | Initialise the 'PerasCertDbState' with the most recent
+-- 'maxVolatileCertCount' certificates stored on disk.
+--
+-- Certificate files that cannot be loaded (e.g. corrupt after an interrupted
+-- write) are skipped, and kept, removed or renamed depending on the
+-- 'CertFileError' (see 'handleCertFileError'). As the most recent files are
+-- selected before being deserialised, fewer than 'maxVolatileCertCount'
+-- certificates may be loaded even if older ones are available.
+-- Nevertheless this is fine because trying to load 'maxVolatileCertCount'
+-- covers the maximum slot span of the volatile suffix, so older certificates
+-- cannot be relevant to chain selection.
+loadPerasCertDbState ::
+  ( IOLike m
+  , IsPerasCert (PerasCert blk) blk
+  , DecodeDisk blk (PerasCert blk)
+  ) =>
+  Tracer m (TraceEvent blk) ->
+  CodecConfig blk ->
+  SomeHasFS m ->
+  m (PerasCertDbState blk)
+loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
+  createDirectoryIfMissing hasFS True rootDir
+  -- Each file is read and integrity checked exactly once. The strict
+  -- accumulator ensures that at most 'maxVolatileCertCount' payloads are
+  -- retained at any time.
+  -- TODO: '_checkedRoundNos' will back the historical certificate index. Its
+  -- readers must handle files that are missing, misnamed or undecodable when
+  -- read (via 'handleCertFileError'); see 'cfCheckedRoundNos'.
+  CertFiles
+    { cfCheckedRoundNos = _checkedRoundNos
+    , cfRecentPayloads = RecentPayloads payloads
+    } <-
+    foldM (\ !acc name -> (acc <>) <$> certFile name) mempty
+      =<< listDirectory hasFS rootDir
+  -- Only the most recent certificates are deserialised. Failures are traced,
+  -- and the corresponding certificates ignored.
+  pcdsCerts <- Map.traverseMaybeWithKey deserialise payloads
+  pure
+    PerasCertDbState
+      { pcdsCerts
+      , pcdsLatestCertSeen = maybeToStrictMaybe (snd <$> Map.lookupMax pcdsCerts)
+      }
+ where
+  -- Certificates are discarded (i.e. not loaded into the state) from this pass
+  -- as part of error handling. Note that in some cases discarded certificate
+  -- files remain available for later reads from disk. See 'handleCertFileError'.
+  handleErr = handleCertFileError tracer someHasFS
+  deserialise roundNo payload = case deserialiseCertPayload ccfg roundNo payload of
+    Left err -> Nothing <$ handleErr err
+    Right cert
+      | -- The CRC does not cover the file name, so check that
+        -- the certificate is keyed by its own round.
+        getPerasCertRound cert /= roundNo ->
+          Nothing <$ handleErr (CertFileRoundMismatch (getPerasCertRound cert) roundNo)
+      | otherwise -> pure (Just cert)
+
+  -- The contribution of a single directory entry.
+  certFile name = case certRoundFromFileName name of
+    Nothing -> pure mempty
+    Just roundNo ->
+      readCertFilePayload hasFS roundNo >>= \case
+        Left err -> mempty <$ handleErr err
+        Right payload ->
+          pure
+            CertFiles
+              { cfCheckedRoundNos = Set.singleton roundNo
+              , -- Copy, so that the retained payload does not pin the (larger)
+                -- read buffer it was sliced from.
+                cfRecentPayloads = RecentPayloads $ Map.singleton roundNo (BSL.copy payload)
+              }
+
+-- | Certificate files gathered when opening the database.
+data CertFiles = CertFiles
+  { cfCheckedRoundNos :: !(Set PerasRoundNo)
+  -- ^ The rounds of all the certificate files passing the CRC check. This is
+  -- /not/ a set of rounds with valid certificates, as these files might still
+  -- fail to deserialise or have a round mismatch (and thus be removed or
+  -- renamed), which is only checked for the most recent ones.
+  , cfRecentPayloads :: !RecentPayloads
+  -- ^ The payloads of the most recent ones.
+  }
+  deriving stock Generic
+  deriving (Semigroup, Monoid) via Generically CertFiles
+
+-- | The serialised payloads of the (at most) 'maxVolatileCertCount' most
+-- recent rounds.
+newtype RecentPayloads = RecentPayloads (Map PerasRoundNo BSL.ByteString)
+  deriving newtype Monoid
+
+instance Semigroup RecentPayloads where
+  RecentPayloads a <> RecentPayloads b =
+    RecentPayloads $ Map.drop (Map.size u - maxVolatileCertCount) u
+   where
+    u = a <> b
+
+-- | The maximum number of certificates (one per round) within a common prefix
+-- window of @3k/f@ slots, e.g. for a Peras round length of 90 slots, and default
+-- parameters @k = 2160@ and @f = 1/20@, this equals 1440 certificates.
+-- Used as a bound on the certificates loaded in memory when opening.
+maxVolatileCertCount :: Int
+maxVolatileCertCount = ceiling $ cqWindow / (toRational . unPerasRoundLength $ dijkstraPerasRoundLength)
+ where
+  k = 2160
+  f = 1 / 20
+  cqWindow = 3 * k / f
+
+{-------------------------------------------------------------------------------
+  On-disk storage: unreadable files
+-------------------------------------------------------------------------------}
+
+-- | Reason why a certificate file on disk could not be loaded into a
+-- @WithArrivalTime (ValidatedPerasCert blk)@.
+--
+-- These are never thrown. Instead, they are traced, and the file is kept,
+-- removed or renamed depending on the error (see 'handleCertFileError' and the
+-- module documentation). Each constructor carries the round in the name of
+-- the affected file.
+data CertFileError
+  = -- | The file could not be opened or read (e.g. it is missing). Any
+    -- 'FsError' is reported this way, see 'readCertFilePayload'.
+    CertFileReadError PerasRoundNo FsError
+  | -- | The leading CRC could not be deserialised, i.e. the file is corrupt
+    -- (e.g. truncated or overwritten with garbage).
+    CertFileMalformed PerasRoundNo DecoderError
+  | -- | The payload passed the CRC check, but could not be deserialised into a
+    -- certificate. As the file is intact, this is most likely due to a change
+    -- in the serialisation format (e.g. after a node upgrade or downgrade).
+    CertFileUndecodable PerasRoundNo DecoderError
+  | -- | The payload's CRC does not match the one stored in the file,
+    -- i.e. the file is corrupt (bit rot, a partial write, etc).
+    CertFileChecksumMismatch PerasRoundNo
+  | -- | The round of the certificate does not match the one in the file name,
+    -- e.g. because the file was renamed. Carries the certificate's round and
+    -- the file name's round, in that order.
+    CertFileRoundMismatch PerasRoundNo PerasRoundNo
+  deriving stock Show
+
+-- | 'FsError' has no 'Eq' instance, so compare it with 'sameFsError'.
+instance Eq CertFileError where
+  CertFileReadError r e == CertFileReadError r' e' = r == r' && sameFsError e e'
+  CertFileMalformed r e == CertFileMalformed r' e' = r == r' && e == e'
+  CertFileUndecodable r e == CertFileUndecodable r' e' = r == r' && e == e'
+  CertFileChecksumMismatch r == CertFileChecksumMismatch r' = r == r'
+  CertFileRoundMismatch c f == CertFileRoundMismatch c' f' = c == c' && f == f'
+  _ == _ = False
+
+-- | What is done with the file of a certificate that could not be loaded. The
+-- affected rounds are those of the accompanying 'CertFileError'.
+-- While all stored certificates are must be _preserved_ for syncing nodes,
+-- these actions make the on-disk storage of certificates not "immutable" nor
+-- append-only, in constrast to the 'ImmutableDB'. Its design aims to prevent
+-- ever serving corrupted certificates while doing best-effort to serve
+-- any valid one at hand.
+data ReadFailureAction
+  = KeepCertFile
+  | -- | Only 'CertFileErrors' that result from a certificate being un-recoverable
+    -- from its file should trigger its removal from disk.
+    RemoveCertFile
+  | -- | Rename the file after the round of the certificate it contains (only
+    -- for 'CertFileRoundMismatch').
+    RenameCertFile
+  deriving stock (Show, Eq)
+
+-- | Events concerning a certificate file that could not be loaded.
+data DiscardCertFileEvent
+  = -- | The certificate file could not be loaded, and the given action is
+    -- about to be performed on it. Traced before acting on the file.
+    DiscardCert CertFileError ReadFailureAction
+  | -- | The action of the preceding 'DiscardCert' failed (or could not be
+    -- decided on, in which case that action is 'KeepCertFile').
+    FailedReadFailureAction FsError
+  deriving stock Show
+
+-- | 'FsError' has no 'Eq' instance, so compare it with 'sameFsError'.
+instance Eq DiscardCertFileEvent where
+  DiscardCert e a == DiscardCert e' a' = e == e' && a == a'
+  FailedReadFailureAction e == FailedReadFailureAction e' = sameFsError e e'
+  _ == _ = False
+
+-- | Decide what to do with the file of a certificate that could not be loaded,
+-- trace it together with the 'CertFileError', and then do it.
+--
+-- The event is traced before acting on the file, so that the reason for the
+-- action is recorded even if the action fails. Failures are traced too, but
+-- are not fatal, as storing certificates on disk is best-effort (see the module
+-- documentation).
+handleCertFileError ::
+  IOLike m => Tracer m (TraceEvent blk) -> SomeHasFS m -> CertFileError -> m ()
+handleCertFileError tracer (SomeHasFS hasFS) e = case e of
+  CertFileReadError _ _ -> traceAction KeepCertFile
+  -- Keep the file, as it might be readable by the node version that wrote it.
+  CertFileUndecodable _ _ -> traceAction KeepCertFile
+  CertFileMalformed roundNo _ -> remove roundNo
+  CertFileChecksumMismatch roundNo -> remove roundNo
+  CertFileRoundMismatch certRoundNo fileRoundNo -> do
+    -- The certificate is intact, so it is kept under its proper name (unless
+    -- that would replace an existing one), making it available to later reads
+    -- from disk, e.g. when reopening the database.
+    -- TODO: Also make it available to 'getCertsAfter' once it reads from disk.
+    try (doesFileExist hasFS (certFilePath certRoundNo)) >>= \case
+      Left err -> traceAction KeepCertFile >> traceFailure err
+      Right True -> remove fileRoundNo
+      Right False -> do
+        traceAction RenameCertFile
+        nonFatally $ renameFile hasFS (certFilePath fileRoundNo) (certFilePath certRoundNo)
+ where
+  traceAction = traceWith tracer . DiscardCertFile . DiscardCert e
+  traceFailure = traceWith tracer . DiscardCertFile . FailedReadFailureAction
+
+  remove roundNo = do
+    traceAction RemoveCertFile
+    nonFatally $ removeFile hasFS (certFilePath roundNo)
+
+  -- Only 'FsError's (i.e. environmental file system failures) are tolerated:
+  -- asynchronous exceptions must propagate, and any other exception is a bug.
+  nonFatally io = try io >>= either traceFailure pure
+
+{-------------------------------------------------------------------------------
+  On-disk storage: file I/O
+-------------------------------------------------------------------------------}
+
+-- | Events concerning writing a certificate to its file.
+data StoreCertFileEvent
+  = -- | The certificate was written to its file.
+    StoredCertFile PerasRoundNo
+  | -- | The certificate could not be written to its file.
+    FailedToStoreCertFile PerasRoundNo FsError
+  deriving stock Show
+
+-- | 'FsError' has no 'Eq' instance, so compare it with 'sameFsError'.
+instance Eq StoreCertFileEvent where
+  StoredCertFile r == StoredCertFile r' = r == r'
+  FailedToStoreCertFile r e == FailedToStoreCertFile r' e' = r == r' && sameFsError e e'
+  _ == _ = False
+
+-- | Write a certificate with its arrival time to an independent file on disk.
+-- The file is ovewritten if it already exists.
+--
+-- The outcome is traced. Failures are not fatal, as storing certificates on
+-- disk is best-effort (see the module documentation).
+--
+-- TODO: This function might need to update the historical certificate index
+-- if we allow for redundancy with the volatile state 'pcdsCerts'.
+-- If not, an alternative is making the historical index disjoint from 'pcdsCerts';
+-- in such scenario, the historical certificate index should be updaded by 'implGarbageCollect'.
+writeCertFile ::
+  (IOLike m, EncodeDisk blk (PerasCert blk)) =>
+  PerasCertDbEnv m blk ->
+  PerasRoundNo ->
+  WithArrivalTime (ValidatedPerasCert blk) ->
+  m ()
+writeCertFile PerasCertDbEnv{pcdbTracer, pcdbHasFS = SomeHasFS hasFS, pcdbCodecConfig} roundNo cert =
+  try write
+    >>= traceWith pcdbTracer . StoreCertFile . \case
+      Right () -> StoredCertFile roundNo
+      Left (err :: FsError) -> FailedToStoreCertFile roundNo err
+ where
+  write = withFile hasFS (certFilePath roundNo) (AppendMode AllowExisting) $ \h -> do
+    hTruncate hasFS h 0
+    void $ hPutAll hasFS h $ serialiseCertFile pcdbCodecConfig cert
+
+-- | Read the certificate file corresponding to the given `PerasRoundNo` and
+-- check its integrity, returning the (still serialised) certificate payload.
+-- NOTE: The certificate is not deserialised here, as this operation runs on all
+-- certificate files to create the historical certificate index, so this
+-- operation must remain cheap to compute.
+--
+-- NOTE: Every 'FsError' is caught and reported as a 'CertFileReadError', so
+-- that a file that cannot be read never prevents the database from opening.
+-- This deliberately includes errors that are not specific to the file (e.g.
+-- 'FsTooManyOpenFiles' or 'FsDeviceFull'), unlike the ImmutableDB and
+-- VolatileDB, which treat any 'FsError' as fatal. In that case, the affected
+-- certificates are skipped (and the errors traced) rather than the node failing.
+readCertFilePayload ::
+  IOLike m =>
+  HasFS m h ->
+  PerasRoundNo ->
+  m (Either CertFileError BSL.ByteString)
+readCertFilePayload hasFS roundNo = do
+  readResult <- try $ withFile hasFS (certFilePath roundNo) ReadMode (hGetAll hasFS)
+  pure $ case readResult of
+    Left (err :: FsError) -> Left (CertFileReadError roundNo err)
+    Right fileBytes -> certFileBytesIntegrityCheck roundNo fileBytes
+
+{-------------------------------------------------------------------------------
+  On-disk storage: file format
+-------------------------------------------------------------------------------}
+
+-- | Serialise a certificate along with the CRC of its payload.
+--
+-- The payload is the CBOR list @[arrivalTime, boost, cert]@.
+--
+-- Postcondition: The head of the byte string corresponds to the CRC.
+serialiseCertFile ::
+  EncodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  WithArrivalTime (ValidatedPerasCert blk) ->
+  BSL.ByteString
+serialiseCertFile ccfg (WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)) =
+  -- The @payload@ is /last/ so that we get it as the inconsumed suffix
+  -- when deserialising the leading CRC.
+  crc <> payload
+ where
+  payload =
+    serialize $
+      encodeListLen 3
+        <> toCBOR arrivalTime
+        <> toCBOR boost
+        <> encodeDisk ccfg cert
+  crc = serialize $ toCBOR (getCRC (computeCRC payload))
+
+-- | Deserialise the (integrity checked) payload of a certificate file.
+deserialiseCertPayload ::
+  DecodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  PerasRoundNo ->
+  BSL.ByteString ->
+  Either CertFileError (WithArrivalTime (ValidatedPerasCert blk))
+deserialiseCertPayload ccfg roundNo payload = do
+  first (CertFileUndecodable roundNo) $
+    decodeFullDecoder "PerasCertDB certificate file" fileDecoder payload
+ where
+  fileDecoder = do
+    decodeListLenOf 3
+    arrivalTime <- fromCBOR
+    boost <- fromCBOR
+    cert <- decodeDisk ccfg
+    pure $ WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)
+
+-- | Check the integrity of the contents of a certificate file, i.e. that its
+-- leading CRC matches the payload, and return the (still serialised) payload.
+--
+-- The round identifies the file the bytes were read from, and is only used for
+-- error reporting.
+certFileBytesIntegrityCheck :: PerasRoundNo -> BSL.ByteString -> Either CertFileError BSL.ByteString
+certFileBytesIntegrityCheck roundNo fileBytes = do
+  -- Deserialising only the leading CRC leaves the inline payload as the unconsumed
+  -- suffix, which is exactly the byte range the CRC was computed over on write.
+  (payload, expectedCRC) <-
+    first (CertFileMalformed roundNo . asDeserialiseFailure) $
+      CBOR.deserialiseFromBytes decodeCRC fileBytes
+  unless (getCRC (computeCRC payload) == expectedCRC) $
+    Left $
+      CertFileChecksumMismatch roundNo
+  Right payload
+ where
+  decodeCRC :: Decoder s Word32
+  decodeCRC = fromCBOR
+  asDeserialiseFailure =
+    DecoderErrorDeserialiseFailure "PerasCertDB certificate file"
+
+{-------------------------------------------------------------------------------
+  On-disk storage: file layout
+-------------------------------------------------------------------------------}
+
+rootDir :: FsPath
+rootDir = mkFsPath []
+
+-- | Named after the round, so that the latest certificates can be selected
+-- without deserialising every file.
+certFileName :: PerasRoundNo -> String
+certFileName roundNo = show (unPerasRoundNo roundNo) <> ".cert"
+
+certFilePath :: PerasRoundNo -> FsPath
+certFilePath roundNo = mkFsPath [certFileName roundNo]
+
+-- | Inverse of 'certFileName'. Non-canonical names (e.g. @042.cert@) are
+-- rejected, as 'certFilePath' would not point to them.
+certRoundFromFileName :: String -> Maybe PerasRoundNo
+certRoundFromFileName name = do
+  roundNo <- PerasRoundNo <$> readMaybe (takeWhile isDigit name)
+  guard (certFileName roundNo == name)
+  pure roundNo
