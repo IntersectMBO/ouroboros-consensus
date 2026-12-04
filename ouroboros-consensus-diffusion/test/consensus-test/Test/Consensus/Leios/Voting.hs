@@ -27,6 +27,7 @@ import Control.Tracer (mkTracer)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.Foldable (for_)
+import qualified Data.IntMap.Strict as IntMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SJust))
@@ -272,7 +273,7 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
         nullTracers
           { leiosVotingTracer = mkTracer $ \ev -> do
               case ev of
-                TraceLeiosEbTxApplying MkLeiosPoint{pointSlotNo} ->
+                TraceLeiosEbTxValidated MkLeiosPoint{pointSlotNo} _info ->
                   threadDelay (validating pointSlotNo)
                 _ -> pure ()
               atomically $ modifyTVar traced (ev :)
@@ -301,7 +302,7 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
           , certified
           , validated =
               reverse
-                [ (summaryReapplied summary, summaryValidated summary)
+                [ (summaryReapplied summary, IntMap.size (summaryApplied summary))
                 | TraceLeiosEbValidated _ summary _ <- evs
                 ]
           , validatedAfter

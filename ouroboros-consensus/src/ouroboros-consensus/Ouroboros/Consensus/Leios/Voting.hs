@@ -34,7 +34,7 @@ import Cardano.Ledger.BaseTypes (unboundRational)
 import Cardano.Prelude (whenM)
 import Control.Applicative (empty, (<|>))
 import qualified Control.Concurrent.Class.MonadSTM as LazySTM
-import Control.Monad (forever, guard, void, when)
+import Control.Monad (forever, guard, unless, void, when)
 import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.Monad.Except (ExceptT (..), runExcept, runExceptT, throwError)
 import Control.Monad.Trans.Class (lift)
@@ -43,10 +43,8 @@ import Control.Tracer (Tracer, traceWith)
 import Data.Foldable (asum, for_)
 import Data.Functor ((<&>))
 import qualified Data.IntMap.Strict as IntMap
-import Data.List (partition)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
 import Data.Maybe.Strict (StrictMaybe (SJust))
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime)
@@ -60,6 +58,8 @@ import Ouroboros.Consensus.Block
   , RealPoint
   , SlotNo
   , ValidateEndorserBlockError (..)
+  , ValidationInfo (..)
+  , ValidationResult (..)
   , ValidationSummary (..)
   , WhetherContinue (..)
   , blockSlot
@@ -154,9 +154,9 @@ data TraceLeiosVoting
   | -- | The node applied the transactions of an endorser block, and may vote
     -- for it.
     TraceLeiosEbValidated !LeiosPoint ValidationSummary DiffTime
-  | -- | The node is about to apply the next transaction of the endorser block
-    -- it validates.
-    TraceLeiosEbTxApplying !LeiosPoint
+  | -- | A transaction of the endorser block the node validates validated, in
+    -- full or reapplied.
+    TraceLeiosEbTxValidated !LeiosPoint !ValidationInfo
   | -- | The node voted for the endorser block of an announcement.
     TraceLeiosVoted LeiosVote
   | TraceLeiosNotVoted !LeiosPoint NotVotedReason
@@ -371,9 +371,7 @@ voteInCurrentRounds env currentVar =
     runExceptT (attemptToVote reader current) >>= \case
       Left NoLongerCurrent -> pure ()
       Left (Decline reason) -> notVoted current reason
-      Right votes -> do
-        for_ votes $ traceWith votingTracer . TraceLeiosVoted
-        conclude current True
+      Right () -> conclude current True
 
   notVoted current@MkCurrentRound{currentPoint} reason = do
     traceNotVoted env currentPoint reason
@@ -388,7 +386,7 @@ voteInCurrentRounds env currentVar =
 
   -- Vote in the round with every key that holds a seat in its election, one
   -- step after the other, stopping at the first that rules the vote out.
-  attemptToVote :: LeiosDbReader m -> CurrentRound blk -> ExceptT Stop m [LeiosVote]
+  attemptToVote :: LeiosDbReader m -> CurrentRound blk -> ExceptT Stop m ()
   attemptToVote
     reader
     current@MkCurrentRound
@@ -418,30 +416,33 @@ voteInCurrentRounds env currentVar =
       -- longer: when the tip moves on, or the keeper closes the round at the
       -- end of its window.
       lift $ traceWith votingTracer (TraceLeiosEbValidating currentPoint)
-      body <- lookupEbBody reader currentPoint `stopMaybe` Decline BodyUnavailable
-      txs <- lookupEbClosure reader currentPoint `stopMaybe` Decline TxsUnavailable
-      -- Without a forker the selection moved off the announcing block
-      -- meanwhile, so the tip moved on too.
-      (summary, duration) <-
-        ExceptT . fmap (fromMaybe (Left NoLongerCurrent)) . withForkerAt currentAnnouncing $ \forker -> runExceptT $ do
-          extLedger <- lift . atomically $ roforkerGetLedgerState forker
-          start <- lift getMonotonicTime
-          validated <-
-            lift $
-              validateEndorserBlock
-                (configLedger votingConfig)
-                (roforkerReadTables forker)
-                lookupTxCache
-                (recordTxCache currentPoint)
-                (whetherContinue current)
-                (MkSerialisedEndorserBlock body txs)
-                (ledgerState extLedger)
-          end <- lift getMonotonicTime
-          case validated of
-            Left ValidationStopped -> throwError NoLongerCurrent
-            Left err -> throwError (Decline (EbInvalid err))
-            Right summary -> pure (summary, end `diffTime` start)
-      lift $ traceWith votingTracer (TraceLeiosEbValidated currentPoint summary duration)
+      -- Load EB from disk
+      serialisedEb <- do
+        body <- lookupEbBody reader currentPoint `stopMaybe` Decline BodyUnavailable
+        txs <- lookupEbClosure reader currentPoint `stopMaybe` Decline TxsUnavailable
+        pure $ MkSerialisedEndorserBlock body txs
+      -- Acquire ledger state, load UTxOs and (re-)validate all transactions
+      start <- lift getMonotonicTime
+      MkValidationResult{validationError, validationSummary} <-
+        withForkerOnCurrent current $ \forker -> do
+          extLedger <- atomically $ roforkerGetLedgerState forker
+          validateEndorserBlock
+            (configLedger votingConfig)
+            (roforkerReadTables forker)
+            lookupTxCache
+            (onTxValidated current)
+            serialisedEb
+            (ledgerState extLedger)
+      end <- lift getMonotonicTime
+      -- No matter how validation ended, record validated txs so they can be
+      -- reapplied next time.
+      lift $ recordTxCache currentPoint validationSummary
+      case validationError of
+        Just ValidationStopped -> throwError NoLongerCurrent
+        Just err -> throwError $ Decline (EbInvalid err)
+        Nothing ->
+          lift . traceWith votingTracer $
+            TraceLeiosEbValidated currentPoint validationSummary (end `diffTime` start)
 
       -- Wait for the voting window to open
       windowOpens <- lift $ waitUntil votingSystemTime (voteFrom electionWindow)
@@ -453,11 +454,14 @@ voteInCurrentRounds env currentVar =
       whenM (lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing) $
         throwError (Decline Equivocated)
 
-      results <- lift $ for electionSeats $ \(key, seat) -> do
-        let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
-            vote = signVote key seat rbHash
-        (,) vote
-          <$> addVote
+      let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
+      lift $ for_ electionSeats $ \(key, seat) -> do
+        let vote = signVote key seat rbHash
+        traceWith votingTracer (TraceLeiosVoted vote)
+        -- The vote state keeps one vote per seat and election slot, besides the
+        -- keeper's floor.
+        added <-
+          addVote
             votingVoteState
             votingSystemTime
             MkAcceptedVote
@@ -467,34 +471,38 @@ voteInCurrentRounds env currentVar =
               , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
               , voteWindow = electionWindow
               }
-      -- The vote state keeps one vote per seat and election slot, besides the
-      -- keeper's floor.
-      case partition ((== Added) . snd) results of
-        ([], (_, result) : _) -> throwError (Decline (VoteNotAdded result))
-        (added, _) -> pure (map fst added)
+        unless (added == Added) $
+          traceNotVoted env currentPoint (VoteNotAdded added)
 
   -- Go on validating the round's endorser block while the round is current.
-  whetherContinue current@MkCurrentRound{currentPoint} = do
+  onTxValidated current@MkCurrentRound{currentPoint} info = do
+    traceWith votingTracer (TraceLeiosEbTxValidated currentPoint info)
     stillCurrent <- atomically (isCurrent current)
-    if stillCurrent
-      then ContinueValidating <$ traceWith votingTracer (TraceLeiosEbTxApplying currentPoint)
-      else pure StopValidating
+    pure $ if stillCurrent then ContinueValidating else StopValidating
 
   -- The size counts only arrival bytes, which the voter ignores.
-  recordTxCache point protocolVersion validated =
-    void $
+  recordTxCache point MkValidationSummary{summaryProtocolVersion, summaryApplied} =
+    unless (IntMap.null summaryApplied) . void $
       insertLandedTxs
         votingTxCache
         point
-        [ MkLandedTx off txHash 0 (TxValidated protocolVersion)
-        | (off, txHash) <- IntMap.toList validated
+        [ MkLandedTx off txHash 0 (TxValidated summaryProtocolVersion)
+        | (off, txHash) <- IntMap.toList summaryApplied
         ]
 
-  -- Nothing if the point is no longer in the LedgerDB.
-  withForkerAt announcing k =
-    withEarlyExit $
-      ChainDB.withReadOnlyForkerAtPoint votingChainDB (SpecificPoint (realPointToPoint announcing)) $
-        either (const exitEarly) (lift . k)
+  -- With a forker on the ledger state of the block that announced the round's
+  -- endorser block. Without one the selection moved off that block, so the tip
+  -- moved on too.
+  withForkerOnCurrent MkCurrentRound{currentAnnouncing} k =
+    ExceptT
+      . fmap (maybe (Left NoLongerCurrent) Right)
+      . withEarlyExit
+      . ChainDB.withReadOnlyForkerAtPoint
+        votingChainDB
+        (SpecificPoint (realPointToPoint currentAnnouncing))
+      $ \case
+        Left _ -> exitEarly
+        Right x -> lift $ k x
 
   lookupTxCache protocolVersion txHashes =
     withLookupTx votingTxCache $ \lookupTx ->
