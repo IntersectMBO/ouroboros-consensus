@@ -28,6 +28,7 @@ module Ouroboros.Consensus.Mempool.Impl.Common
 
     -- * Validation
   , RevalidateTxsResult (..)
+  , partitionTxSeq
   , revalidateTxsFor
   , revalidateTxsFor'
   , validateNewTransaction
@@ -88,25 +89,6 @@ import Ouroboros.Network.Protocol.LocalStateQuery.Type
 {-------------------------------------------------------------------------------
   Internal State
 -------------------------------------------------------------------------------}
-
--- | We cache the differences produced by validating each transaction, as the
--- current differences in UTxO-HD do not depend on which block the transaction
--- was validated. This means that these differences cannot be "stale", as long
--- as the transaction is considered, the differences will be the same. If we
--- extend UTxO-HD to consider more differences, this might be violated and we
--- will have to reconsider what we can cache and what we can't.
-data ValidatedTxWithDiffs blk = ValidatedTxWithDiffs
-  { validatedTx :: !(Validated (GenTx blk))
-  , validatedTxDiffs :: !(LedgerTables blk DiffMK)
-  }
-  deriving Generic
-
-deriving instance
-  ( NoThunks (Validated (GenTx blk))
-  , NoThunks (TxIn blk)
-  , NoThunks (TxOut blk)
-  ) =>
-  NoThunks (ValidatedTxWithDiffs blk)
 
 -- | Internal state in the mempool
 data InternalState blk = IS
@@ -632,14 +614,7 @@ snapshotFromTxSeq txs txIds tipPoint slot =
   implSnapshotPartitionWithInitialPayload mInitialPayloadMeasure blockLimit ebLimit =
     (txSeqToList inBlock, TxSeq.toSize inBlock, txSeqToList inEb, TxSeq.toSize inEb)
    where
-    initialPayloadMeasure = fromMaybe Measure.zero mInitialPayloadMeasure
-    (inBlock, afterBlock) =
-      TxSeq.splitAfterTxSizeWithInitSizeOn
-        mmTxMeasure
-        initialPayloadMeasure
-        txs
-        blockLimit
-    (inEb, _) = TxSeq.splitAfterTxSizeOn mmTxEbMeasure afterBlock ebLimit
+    (inBlock, inEb, _) = partitionTxSeq mInitialPayloadMeasure blockLimit ebLimit txs
     txSeqToList = map (validatedTx . TxSeq.txTicketTx) . TxSeq.toList
 
   implSnapshotGetTx ::
@@ -659,6 +634,27 @@ snapshotFromTxSeq txs txIds tipPoint slot =
       { msNumTxs = fromIntegral $ length $ txs
       , msNumBytes = txMeasureByteSize $ mmTxMeasure $ TxSeq.toSize $ txs
       }
+
+-- | Partition a sequence of transactions for one forging opportunity: the
+-- longest prefix that fits a block after its initial payload, the longest
+-- prefix of the rest that fits an endorser block, and what is left.
+partitionTxSeq ::
+  TxLimits blk =>
+  Maybe (MempoolMeasure blk) ->
+  TxMeasure blk ->
+  TxEbMeasure blk ->
+  TxSeq (MempoolMeasure blk) tx ->
+  (TxSeq (MempoolMeasure blk) tx, TxSeq (MempoolMeasure blk) tx, TxSeq (MempoolMeasure blk) tx)
+partitionTxSeq mInitialPayloadMeasure blockLimit ebLimit txs =
+  (inBlock, inEb, rest)
+ where
+  (inBlock, afterBlock) =
+    TxSeq.splitAfterTxSizeWithInitSizeOn
+      mmTxMeasure
+      (fromMaybe Measure.zero mInitialPayloadMeasure)
+      txs
+      blockLimit
+  (inEb, rest) = TxSeq.splitAfterTxSizeOn mmTxEbMeasure afterBlock ebLimit
 
 {-------------------------------------------------------------------------------
   Tracing support for the mempool operations
