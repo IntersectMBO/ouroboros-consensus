@@ -1,18 +1,36 @@
+{-# LANGUAGE ExistentialQuantification #-}
+
 -- | See 'BlockSupportsLeios'.
 module Ouroboros.Consensus.Block.SupportsLeios
   ( ApplyEndorserBlockError (..)
   , BlockSupportsLeios (..)
+  , LookupTxCache
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
+  , defaultValidateEndorserBlock
+  , ValidateEndorserBlockError (..)
+  , ValidationSummary (..)
+  , ValidationResult (..)
+  , OnTxValidated
+  , ValidationInfo (..)
+  , WhetherContinue (..)
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Ledger.Binary (DecoderError)
+import Data.IntMap.Strict (IntMap)
+import qualified Data.IntMap.Strict as IntMap
+import Data.Typeable (Typeable, cast)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
+import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
 import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
-import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
+import Ouroboros.Consensus.Leios.Types
+  ( LeiosPoint
+  , SerialisedEndorserBlock
+  , TxHash
+  )
 
 -- | What a block and its ledger say about Leios.
 class BlockSupportsLeios blk where
@@ -38,6 +56,59 @@ class BlockSupportsLeios blk where
     LedgerState blk EmptyMK ->
     m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 
+  -- | Validate the endorser block the tip of the ledger state
+  -- announced, to vote for it: check the block against what one may hold,
+  -- then apply its transactions one after the other, as a certificate for it
+  -- would, reapplying those validated before. Tells of each transaction once
+  -- it validated, and goes on only if told so. Yields what it validated however
+  -- it ends.
+  validateEndorserBlock ::
+    Monad m =>
+    LedgerConfig blk ->
+    ReadLedgerTables m blk ->
+    LookupTxCache m ->
+    OnTxValidated m ->
+    SerialisedEndorserBlock ->
+    LedgerState blk EmptyMK ->
+    m ValidationResult
+
+-- | How validating an endorser block ended, and what it validated until then.
+data ValidationResult = MkValidationResult
+  { validationError :: !(Maybe ValidateEndorserBlockError)
+  -- ^ Why the endorser block is invalid.
+  , validationSummary :: !ValidationSummary
+  -- ^ Data about validated transactions. When validation failed with an error,
+  -- this will still contain the partial summary up to that point.
+  }
+  deriving (Eq, Show)
+
+-- | What validating an endorser block took.
+data ValidationSummary = MkValidationSummary
+  { summaryProtocolVersion :: !VersionWord16
+  -- ^ The major protocol version the transactions were validated under.
+  , summaryApplied :: !(IntMap TxHash)
+  -- ^ The transactions validated in full, by offset.
+  , summaryReapplied :: !Int
+  -- ^ How many transactions were validated before, so only reapplied.
+  }
+  deriving (Eq, Show)
+
+-- | Called with each transaction of an endorser block once it validated, to
+-- tell whether to go on validating.
+type OnTxValidated m = ValidationInfo -> m WhetherContinue
+
+-- | How a transaction of an endorser block validated.
+data ValidationInfo
+  = -- | In full, as not validated before.
+    Applied !TxHash
+  | -- | Only reapplied, as validated before.
+    Reapplied !TxHash
+  deriving (Eq, Show)
+
+-- | Whether to go on validating an endorser block.
+data WhetherContinue = StopValidating | ContinueValidating
+  deriving (Eq, Show)
+
 -- | Why an endorser block cannot be applied.
 data ApplyEndorserBlockError
   = -- | The endorser block does not decode.
@@ -45,6 +116,32 @@ data ApplyEndorserBlockError
   | -- | The block type, or the era of the ledger state, has no endorser blocks.
     NotSupportedApplyEndorserBlock
   deriving (Eq, Show)
+
+-- | Why an endorser block is not one to vote for, as the block type tells.
+data ValidateEndorserBlockError
+  = forall e. (Eq e, Show e, Typeable e) => InvalidEndorserBlock e
+  | -- | The block type, or the era of the ledger state, has no endorser blocks.
+    NotSupportedValidateEndorserBlock
+  | -- | The caller stopped validating before the end.
+    ValidationStopped
+
+instance Eq ValidateEndorserBlockError where
+  InvalidEndorserBlock e == InvalidEndorserBlock e' = Just e == cast e'
+  NotSupportedValidateEndorserBlock == NotSupportedValidateEndorserBlock = True
+  ValidationStopped == ValidationStopped = True
+  _ == _ = False
+
+instance Show ValidateEndorserBlockError where
+  showsPrec d (InvalidEndorserBlock e) =
+    showParen (d > 10) $ showString "InvalidEndorserBlock " . showsPrec 11 e
+  showsPrec _ NotSupportedValidateEndorserBlock = showString "NotSupportedValidateEndorserBlock"
+  showsPrec _ ValidationStopped = showString "ValidationStopped"
+
+-- | Which of the given transactions the node's tx cache holds as validated
+-- under the given major protocol version.
+--
+-- A transaction the cache does not hold is validated in full.
+type LookupTxCache m = VersionWord16 -> [TxHash] -> m [Bool]
 
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
@@ -64,3 +161,19 @@ defaultApplyEndorserBlock ::
   m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 defaultApplyEndorserBlock _cfg _readTables _serialised _st =
   pure $ Left NotSupportedApplyEndorserBlock
+
+-- | 'validateEndorserBlock' for a block type without endorser blocks.
+defaultValidateEndorserBlock ::
+  Monad m =>
+  LedgerConfig blk ->
+  ReadLedgerTables m blk ->
+  LookupTxCache m ->
+  OnTxValidated m ->
+  SerialisedEndorserBlock ->
+  LedgerState blk EmptyMK ->
+  m ValidationResult
+defaultValidateEndorserBlock _cfg _readTables _lookup _onTxValidated _eb _st =
+  pure $
+    MkValidationResult
+      (Just NotSupportedValidateEndorserBlock)
+      (MkValidationSummary minBound IntMap.empty 0)
