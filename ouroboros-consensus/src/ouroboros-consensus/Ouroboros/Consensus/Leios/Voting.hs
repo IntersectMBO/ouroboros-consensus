@@ -238,6 +238,7 @@ runLeiosVotingWorker env keys nextAcquisition pending varReadyLeiosPoints =
     , votingConfig
     , votingChainDB
     , votingTxCache
+    , votingVoteState
     , votingSystemTime
     , votingTracer
     } = env
@@ -262,22 +263,45 @@ runLeiosVotingWorker env keys nextAcquisition pending varReadyLeiosPoints =
         )
         $ \worker ->
           innerLoopUntil $
-            (Just <$> waitSTM worker)
-              <|> ( do
-                      LazySTM.readTVar alarm >>= check
-                      pure (Just (Left TooLate))
-                  )
+            ( do
+                LazySTM.readTVar alarm >>= check
+                pure (Just (Left TooLate))
+            )
               <|> ( do
                       isEquivocated votingAnnounceState announcing >>= check
                       pure (Just (Left Equivocated))
                   )
               <|> (Nothing <$ blockUntilSelectionChanged target)
+              -- Note that worker completion (both 'Left' or 'Right') is the
+              -- /last/ stopping condition checked here.
+              <|> (Just <$> waitSTM worker)
     -- Flushing and clearing the buffer is safe: the previous worker cannot
     -- still be running, and the next worker has not been spawned yet.
     flushTxCache point
     outerLoop =<< case outcome of
       Nothing -> pure voterFloor
-      Just result -> do
+      Just prepared -> do
+        result <- case prepared of
+          Left reason -> pure (Left reason)
+          Right acceptedVotes -> do
+            -- Because of the left-bias of @<|>@, note that cancellation checks
+            -- take priority over prepared votes. Changes after those checks can
+            -- still race with this insertion here; we accept that very brief
+            -- race.
+            results <- for acceptedVotes $ \accepted ->
+              (,) (acceptedVote accepted)
+                <$> addVote votingVoteState votingSystemTime accepted
+            -- Note that reloading the node's credentials always resets the
+            -- @voterFloor@, even if (some of) the credentials are the
+            -- same. 'VoteState' survives the reload and rejects another vote
+            -- from the same seat and election slot, even if @voterFloor@ failed
+            -- to suppress a redundant vote. In other words: @voterFloor@ is an
+            -- optimization to avoid doing validation work that might yield an
+            -- equivocating vote, and the 'VoteState' is robust backstop for
+            -- when the optimization fails to fire.
+            pure $ case partition ((== Added) . snd) (NE.toList results) of
+              ([], (_, result) : _) -> Left (VoteNotAdded result)
+              (added, _) -> Right (map fst added)
         either (traceNotVoted point) (mapM_ (traceWith votingTracer . TraceLeiosVoted)) result
         -- A successful vote rules out this slot and all older slots.
         let nextFloor = either (const voterFloor) (const (pointSlotNo point + 1)) result
@@ -349,9 +373,9 @@ runLeiosVotingWorker env keys nextAcquisition pending varReadyLeiosPoints =
  How to attempt one vote
 -------------------------------------------------------------------------------}
 
--- | Attempt to vote for the block with every key that holds a seat in its election.
+-- | Prepare votes for the block with every key that holds a seat in its election.
 --
--- Every way of not voting leaves via 'throwError', and the cheap checks come
+-- Preparation failures leave via 'throwError', and the cheap checks come
 -- first, so a block the node would not vote for is never validated. The
 -- loop cancels this once the window ends or the node's selection moves on.
 attemptToVote ::
@@ -366,7 +390,7 @@ attemptToVote ::
   LeiosPoint ->
   RealPoint blk ->
   ElectionView ->
-  m (Either NotVotedReason [LeiosVote])
+  m (Either NotVotedReason (NonEmpty AcceptedVote))
 attemptToVote
   env
   recordTxCache
@@ -389,13 +413,7 @@ attemptToVote
       -- Don't vote before the voting window opens.
       now <- systemTimeCurrent votingSystemTime
       threadDelay (nominalDelay (diffRelTime (voteFrom electionWindow) now))
-    -- If the window closed, the selection changed, or an equivocation proof
-    -- arrived, the outer loop will have cancelled this thread.
-    --
-    -- The race condition of that cancellation arriving versus this vote being
-    -- issued is very brief, comparable to network delays, so it's accepted as
-    -- harmless.
-    results <- lift $ for electionSeats $ \(key, seat) -> do
+    for electionSeats $ \(key, seat) -> do
       let
         rbHash = toRankingBlockHash (Proxy @blk) (realPointHash announcing)
         vote =
@@ -404,28 +422,14 @@ attemptToVote
             , voteSeatId = seat
             , voteSignature = signDSIGN leiosSignContext rbHash key
             }
-      (,) vote
-        <$> addVote
-          votingVoteState
-          votingSystemTime
-          MkAcceptedVote
-            { acceptedVote = vote
-            , voteElectionSlot = slot
-            , voteCommittee = llvCommittee electionView
-            , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
-            , voteWindow = electionWindow
-            }
-    -- An async exception might arrive immediately after that 'addVote' call. So
-    -- our voting logic might fail to be informed that we issued a vote in that
-    -- slot.
-    --
-    -- As a result, it's possible we could vote twice in the same slot. We don't
-    -- want to involve the complexity of masking async exceptions to eliminate
-    -- this possibility, so we instead just rely on the fact that 'addVote' will
-    -- reject our second vote, and report that via 'VoteNodeAdded'.
-    case partition ((== Added) . snd) (NE.toList results) of
-      ([], (_, result) : _) -> throwError (VoteNotAdded result)
-      (added, _) -> pure (map fst added)
+      pure $!
+        MkAcceptedVote
+          { acceptedVote = vote
+          , voteElectionSlot = slot
+          , voteCommittee = llvCommittee electionView
+          , acceptedQuorum = unboundRational (llvQuorumStakeThreshold electionView)
+          , voteWindow = electionWindow
+          }
    where
     MkVotingEnv
       { votingConfig
@@ -433,7 +437,6 @@ attemptToVote
       , votingLeiosDb
       , votingTxCache
       , votingAnnounceState
-      , votingVoteState
       , votingSystemTime
       , votingTracer
       } = env
