@@ -11,8 +11,9 @@ import Cardano.Crypto.Leios (LeiosSeatId (..))
 import Cardano.Logging
 import Data.Aeson (Value (String), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Text as Text
-import Ouroboros.Consensus.Block (SlotNo (..), ValidationSummary (..))
+import Ouroboros.Consensus.Block (SlotNo (..), ValidationInfo (..), ValidationSummary (..))
 import Ouroboros.Consensus.Leios.Types
   ( LeiosPoint (..)
   , LeiosVote (..)
@@ -30,11 +31,17 @@ instance LogFormatting TraceLeiosVoting where
         [ "kind" .= String "EbValidated"
         , pointFields point
         , "reapplied" .= summaryReapplied summary
-        , "validated" .= summaryValidated summary
+        , "validated" .= IntMap.size (summaryApplied summary)
         , "duration" .= duration
         ]
-    TraceLeiosEbTxApplying point ->
-      mconcat ["kind" .= String "EbTxApplying", pointFields point]
+    TraceLeiosEbTxValidated point info ->
+      mconcat
+        [ "kind" .= String "EbTxValidated"
+        , pointFields point
+        , case info of
+            Applied txHash -> "applied" .= String (Text.pack (hashToStringAsHex txHash))
+            Reapplied txHash -> "reapplied" .= String (Text.pack (hashToStringAsHex txHash))
+        ]
     TraceLeiosVoted MkLeiosVote{voteAnnouncingRbHash = MkRankingBlockHash rbHash, voteSeatId} ->
       mconcat
         [ "kind" .= String "Voted"
@@ -52,12 +59,17 @@ instance LogFormatting TraceLeiosVoting where
         <> ": reapplied "
         <> showT (summaryReapplied summary)
         <> " transactions, validated "
-        <> showT (summaryValidated summary)
+        <> showT (IntMap.size (summaryApplied summary))
         <> " in full, in "
         <> showT (realToFrac duration * 1000 :: Double)
         <> " ms"
-    TraceLeiosEbTxApplying point ->
-      "Applying a transaction of endorser block " <> pretty point
+    TraceLeiosEbTxValidated point info ->
+      ( case info of
+          Applied txHash -> "Applied transaction " <> Text.pack (hashToStringAsHex txHash)
+          Reapplied txHash -> "Reapplied transaction " <> Text.pack (hashToStringAsHex txHash)
+      )
+        <> " of endorser block "
+        <> pretty point
     TraceLeiosVoted vote ->
       "Voted in seat " <> showT (leiosSeatIndex (voteSeatId vote))
     TraceLeiosNotVoted point reason ->
@@ -69,14 +81,14 @@ instance MetaTrace TraceLeiosVoting where
   namespaceFor = \case
     TraceLeiosEbValidating{} -> Namespace [] ["EbValidating"]
     TraceLeiosEbValidated{} -> Namespace [] ["EbValidated"]
-    TraceLeiosEbTxApplying{} -> Namespace [] ["EbTxApplying"]
+    TraceLeiosEbTxValidated{} -> Namespace [] ["EbTxValidated"]
     TraceLeiosVoted{} -> Namespace [] ["Voted"]
     TraceLeiosNotVoted{} -> Namespace [] ["NotVoted"]
 
   severityFor (Namespace _ ["EbValidating"]) _ = Just Info
   severityFor (Namespace _ ["EbValidated"]) _ = Just Info
   -- One per transaction of each endorser block the node validates.
-  severityFor (Namespace _ ["EbTxApplying"]) _ = Just Debug
+  severityFor (Namespace _ ["EbTxValidated"]) _ = Just Debug
   severityFor (Namespace _ ["Voted"]) _ = Just Info
   severityFor (Namespace _ ["NotVoted"]) _ = Just Info
   severityFor _ _ = Nothing
@@ -86,9 +98,9 @@ instance MetaTrace TraceLeiosVoting where
   documentFor (Namespace _ ["EbValidated"]) =
     Just
       "The node applied all transactions of an endorser block its tip announces, and may vote for it: how many it reapplied, as validated before, how many it validated in full, and how long that took in seconds."
-  documentFor (Namespace _ ["EbTxApplying"]) =
+  documentFor (Namespace _ ["EbTxValidated"]) =
     Just
-      "The node is about to apply the next transaction of the endorser block it validates."
+      "A transaction of the endorser block the node validates validated, in full or reapplied."
   documentFor (Namespace _ ["Voted"]) =
     Just "The node voted in a seat for the endorser block of an announcement."
   documentFor (Namespace _ ["NotVoted"]) =
@@ -98,7 +110,7 @@ instance MetaTrace TraceLeiosVoting where
   allNamespaces =
     [ Namespace [] ["EbValidating"]
     , Namespace [] ["EbValidated"]
-    , Namespace [] ["EbTxApplying"]
+    , Namespace [] ["EbTxValidated"]
     , Namespace [] ["Voted"]
     , Namespace [] ["NotVoted"]
     ]

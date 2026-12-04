@@ -371,17 +371,15 @@ instance
     LedgerConfig (HardForkBlock xs) ->
     ReadLedgerTables m (HardForkBlock xs) ->
     LookupTxCache m ->
-    RecordTxCache m ->
-    m WhetherContinue ->
+    OnTxValidated m ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m (Either ValidateEndorserBlockError ValidationSummary)
+    m ValidationResult
   validateEndorserBlock
     cfg
     readTables
     lookupTxCache
-    recordTxCache
-    whetherContinue
+    onTxValidated
     serialised
     (HardForkLedgerState st) =
       hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
@@ -393,15 +391,14 @@ instance
         Index xs x ->
         WrapLedgerConfig x ->
         Flip LedgerState EmptyMK x ->
-        K (m (Either ValidateEndorserBlockError ValidationSummary)) x
+        K (m ValidationResult) x
       validateIn idx (WrapLedgerConfig cfg') (Flip st') =
         K $
           validateEndorserBlock
             cfg'
             (readTablesOfEra idx readTables)
             lookupTxCache
-            recordTxCache
-            whetherContinue
+            onTxValidated
             serialised
             st'
 

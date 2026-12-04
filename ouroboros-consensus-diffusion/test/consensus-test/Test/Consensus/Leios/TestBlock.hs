@@ -95,7 +95,7 @@ import qualified Codec.CBOR.Decoding as CBOR.Dec
 import Codec.CBOR.Encoding (Encoding)
 import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise (Serialise (..), serialise)
-import Control.Monad (guard, replicateM, replicateM_, unless, when)
+import Control.Monad (guard, replicateM, replicateM_, when)
 import Control.Monad.Except (Except, throwError)
 import qualified Data.Binary.Get as Get
 import qualified Data.Binary.Put as Put
@@ -988,12 +988,12 @@ instance BlockSupportsLeios LeiosTestBlock where
 
   -- A transaction applies, bar 'inapplicableEbTx', and changes nothing. An
   -- endorser block holds up to 1000 bytes of them.
-  validateEndorserBlock _cfg _readTables lookupTxCache recordTxCache whetherContinue eb _st =
+  validateEndorserBlock _cfg _readTables lookupTxCache onTxValidated eb _st =
     case decoded of
-      Left reason -> pure . Left $ InvalidEndorserBlock reason
+      Left reason -> pure $ invalid initial reason
       Right (txHashes, txs) -> do
         before <- lookupTxCache minBound txHashes
-        go 0 (MkValidationSummary 0 0) IntMap.empty (zip4 [0 ..] txHashes before txs)
+        go 0 initial (zip4 [0 ..] txHashes before txs)
    where
     MkSerialisedEndorserBlock{serialisedEndorsement, serialisedTransactions} = eb
 
@@ -1006,30 +1006,26 @@ instance BlockSupportsLeios LeiosTestBlock where
         if bytes == invalidEbTx then Left (LeiosTestEbUndecodable invalidEbTxError) else Right bytes
       pure (map fst references, txs)
 
-    invalid = Left . InvalidEndorserBlock
+    initial = MkValidationSummary minBound IntMap.empty 0
 
-    finish validated result = do
-      unless (IntMap.null validated) $ recordTxCache minBound validated
-      pure result
+    invalid summary reason = MkValidationResult (Just (InvalidEndorserBlock reason)) summary
 
-    go _ summary validated [] = finish validated (Right summary)
-    go taken summary validated ((off, txHash, validatedBefore, tx) : rest) =
-      whetherContinue >>= \case
-        StopValidating -> finish validated (Left ValidationStopped)
-        ContinueValidating
-          | taken' > 1000 -> finish validated (invalid LeiosTestEbOverCapacity)
-          | tx == inapplicableEbTx ->
-              finish validated (invalid $ LeiosTestEbTxRejected LeiosTestTxRejected)
-          | validatedBefore ->
-              go taken' summary{summaryReapplied = summaryReapplied summary + 1} validated rest
-          | otherwise ->
-              go
-                taken'
-                summary{summaryValidated = summaryValidated summary + 1}
-                (IntMap.insert off txHash validated)
-                rest
+    go _ summary [] = pure (MkValidationResult Nothing summary)
+    go taken summary ((off, txHash, validatedBefore, tx) : rest)
+      | taken' > 1000 = pure (invalid summary LeiosTestEbOverCapacity)
+      | tx == inapplicableEbTx =
+          pure (invalid summary $ LeiosTestEbTxRejected LeiosTestTxRejected)
+      | validatedBefore =
+          next (Reapplied txHash) summary{summaryReapplied = summaryReapplied summary + 1}
+      | otherwise =
+          next (Applied txHash) summary{summaryApplied = IntMap.insert off txHash (summaryApplied summary)}
      where
       taken' = taken + BS.length tx
+
+      next info summary' =
+        onTxValidated info >>= \case
+          StopValidating -> pure (MkValidationResult (Just ValidationStopped) summary')
+          ContinueValidating -> go taken' summary' rest
 
 -- | Why an endorser block of 'LeiosTestBlock' is not one to vote for.
 data LeiosTestInvalidEb

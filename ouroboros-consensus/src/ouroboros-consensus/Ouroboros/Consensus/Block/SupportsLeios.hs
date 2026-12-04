@@ -5,19 +5,22 @@ module Ouroboros.Consensus.Block.SupportsLeios
   ( ApplyEndorserBlockError (..)
   , BlockSupportsLeios (..)
   , LookupTxCache
-  , RecordTxCache
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
   , defaultLedgerAnnouncedLeiosPoint
   , defaultValidateEndorserBlock
   , ValidateEndorserBlockError (..)
   , ValidationSummary (..)
+  , ValidationResult (..)
+  , OnTxValidated
+  , ValidationInfo (..)
   , WhetherContinue (..)
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Ledger.Binary (DecoderError)
 import Data.IntMap.Strict (IntMap)
+import qualified Data.IntMap.Strict as IntMap
 import Data.Typeable (Typeable, cast)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
@@ -56,26 +59,50 @@ class BlockSupportsLeios blk where
   -- | Validate the endorser block the tip of the ledger state
   -- announced, to vote for it: check the block against what one may hold,
   -- then apply its transactions one after the other, as a certificate for it
-  -- would, reapplying those validated before. Asks before each transaction
-  -- whether to continue, and records what it validated in full once it ends.
+  -- would, reapplying those validated before. Tells of each transaction once
+  -- it validated, and goes on only if told so. Yields what it validated however
+  -- it ends.
   validateEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->
     ReadLedgerTables m blk ->
     LookupTxCache m ->
-    RecordTxCache m ->
-    m WhetherContinue ->
+    OnTxValidated m ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either ValidateEndorserBlockError ValidationSummary)
+    m ValidationResult
 
--- | What validating a valid endorser block took.
-data ValidationSummary = MkValidationSummary
-  { summaryReapplied :: !Int
-  -- ^ How many transactions were validated before, so only reapplied.
-  , summaryValidated :: !Int
-  -- ^ How many transactions were validated in full.
+-- | How validating an endorser block ended, and what it validated until then.
+data ValidationResult = MkValidationResult
+  { validationError :: !(Maybe ValidateEndorserBlockError)
+  -- ^ Why the endorser block is invalid.
+  , validationSummary :: !ValidationSummary
+  -- ^ Data about validated transactions. When validation failed with an error,
+  -- this will still contain the partial summary up to that point.
   }
+  deriving (Eq, Show)
+
+-- | What validating an endorser block took.
+data ValidationSummary = MkValidationSummary
+  { summaryProtocolVersion :: !VersionWord16
+  -- ^ The major protocol version the transactions were validated under.
+  , summaryApplied :: !(IntMap TxHash)
+  -- ^ The transactions validated in full, by offset.
+  , summaryReapplied :: !Int
+  -- ^ How many transactions were validated before, so only reapplied.
+  }
+  deriving (Eq, Show)
+
+-- | Called with each transaction of an endorser block once it validated, to
+-- tell whether to go on validating.
+type OnTxValidated m = ValidationInfo -> m WhetherContinue
+
+-- | How a transaction of an endorser block validated.
+data ValidationInfo
+  = -- | In full, as not validated before.
+    Applied !TxHash
+  | -- | Only reapplied, as validated before.
+    Reapplied !TxHash
   deriving (Eq, Show)
 
 -- | Whether to go on validating an endorser block.
@@ -116,10 +143,6 @@ instance Show ValidateEndorserBlockError where
 -- A transaction the cache does not hold is validated in full.
 type LookupTxCache m = VersionWord16 -> [TxHash] -> m [Bool]
 
--- | Record in the node's tx cache the transactions of the endorser block, by
--- offset, that were validated in full under a major protocol version.
-type RecordTxCache m = VersionWord16 -> IntMap TxHash -> m ()
-
 -- | 'blockLeiosCert' for a block type that never contains a Leios certificate.
 defaultBlockLeiosCert :: blk -> Maybe LeiosCert
 defaultBlockLeiosCert _blk = Nothing
@@ -145,10 +168,12 @@ defaultValidateEndorserBlock ::
   LedgerConfig blk ->
   ReadLedgerTables m blk ->
   LookupTxCache m ->
-  RecordTxCache m ->
-  m WhetherContinue ->
+  OnTxValidated m ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either ValidateEndorserBlockError ValidationSummary)
-defaultValidateEndorserBlock _cfg _readTables _lookup _record _whetherContinue _eb _st =
-  pure $ Left NotSupportedValidateEndorserBlock
+  m ValidationResult
+defaultValidateEndorserBlock _cfg _readTables _lookup _onTxValidated _eb _st =
+  pure $
+    MkValidationResult
+      (Just NotSupportedValidateEndorserBlock)
+      (MkValidationSummary minBound IntMap.empty 0)
