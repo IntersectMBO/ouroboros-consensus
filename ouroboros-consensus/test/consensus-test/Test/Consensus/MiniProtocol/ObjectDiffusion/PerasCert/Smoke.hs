@@ -98,7 +98,7 @@ prop_smoke =
                   getAllPoolContent pool = do
                     certsMap <-
                       atomically $
-                        PerasCertDB.getCertsAfter pool zeroPerasRoundNo
+                        PerasCertDB.getCertsAfter pool zeroPerasRoundNo maxBound
                     certs' <- sequence (Map.elems certsMap)
                     pure $ vpcCert . forgetArrivalTime <$> catMaybes certs'
 
