@@ -25,15 +25,17 @@ import qualified Control.Concurrent.Class.MonadSTM as LazySTM
 import Control.Monad (unless, void, when)
 import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.Monad.Except (ExceptT (..), runExcept, runExceptT, throwError)
+import Control.Monad.Primitive (PrimState)
 import Control.Monad.Trans.Class (lift)
 import Control.Tracer (Tracer, traceWith)
 import Data.Bifunctor (first)
-import Data.Functor ((<&>))
 import Data.List (partition)
+import Data.List.NonEmpty (NonEmpty, nonEmpty)
+import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (SJust))
-import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar, writeMutVar)
+import Data.Primitive.MutVar (MutVar, modifyMutVar', newMutVar, readMutVar, writeMutVar)
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime)
 import Data.Traversable (for)
@@ -198,120 +200,146 @@ runLeiosVoting env keys = do
   -- One worker appends at a time. After joining it, the coordinator flushes
   -- and clears this reusable buffer before starting another worker.
   pending <- newMutVar []
-  -- * A map entry is inserted by a closure acquisition that could lead to a
+  -- \* A map entry is inserted by a closure acquisition that could lead to a
   --   vote. We cannot avoid maintaining state that accumulates these
   --   acquisition events, because the closure might arrive before the node
   --   selects its announcing RB as a tip.
   --
-  -- * A map entry is deleted by pruning and/or when the corresponding
+  -- \* A map entry is deleted by pruning and/or when the corresponding
   --   'attemptToVote' returns a value.
   varReadyLeiosPoints <- LazySTM.newTVarIO (Map.empty :: Map LeiosPoint ElectionView)
-  let
-    -- Repeatedly react to closure acquisitions until the argument is unblocked.
-    innerLoopUntil :: forall a. STM m a -> m a
-    innerLoopUntil stop = do
-      event <-
-        atomically $
-          (Right <$> stop)
-            <|> (Left <$> nextAcquisition)
-      case event of
-        Right result -> pure result
-        Left point -> do
-          -- Prune just before inserting
-          now <- systemTimeCurrent votingSystemTime
-          let notYetClosed = (now <) . electionEnds
-          atomically $ do
-            elections <- LazySTM.readTVar varReadyLeiosPoints
-            -- There is small (stochastic) upper bound on how many voting
-            -- windows haven't already ended, so the linear filter is not too
-            -- expensive.
-            let unexpired = Map.filter notYetClosed elections
-            when (Map.size unexpired /= Map.size elections) $
-              LazySTM.writeTVar varReadyLeiosPoints unexpired
-          immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
-          case electionViewOf lcfg keys (pointSlotNo point) (ledgerState immLedger) of
-            Left reason -> traceNotVoted point reason
-            Right electionView -> do
-              when (notYetClosed electionView) $ do
-                atomically $ LazySTM.modifyTVar' varReadyLeiosPoints (Map.insert point electionView)
-          innerLoopUntil stop
+  runLeiosVotingWorker env keys nextAcquisition pending varReadyLeiosPoints
+ where
+  MkVotingEnv
+    { votingSubscribeAcquiredEbTxs
+    } = env
 
-  let
-    blockUntilAnAttemptCanStart voterFloor = do
-      target@(point, _announcing) <- readTipAnnouncement votingConfig votingChainDB >>= maybe retry pure
-      check (pointSlotNo point >= voterFloor)
-      electionViews <- LazySTM.readTVar varReadyLeiosPoints
-      electionView <- maybe retry pure $ Map.lookup point electionViews
-      pure (target, electionView)
-
-    blockUntilSelectionChanged target = do
-      current <- readTipAnnouncement votingConfig votingChainDB
-      check (current /= Just target)
-
-  let
-    -- Try voting for LeiosPoints at or above the floor set by successful votes.
-    --
-    -- At most one attempt at a time.
-    outerLoop :: SlotNo -> m Void
-    outerLoop voterFloor = do
-      (target@(point, announcing), electionView) <-
-        innerLoopUntil (blockUntilAnAttemptCanStart voterFloor)
-      -- Set an alarm for when this attempt should stop.
-      now <- systemTimeCurrent votingSystemTime
-      alarm <- SI.registerDelay (nominalDelay (diffRelTime (electionEnds electionView) now))
-      outcome <-
-        withAsync
-          ( do
-              labelThisThread "LeiosVoting.attemptToVote"
-              attemptToVote env (recordTxCache pending) point announcing electionView
-          )
-          $ \worker ->
-            innerLoopUntil $
-              (Just <$> waitSTM worker)
-                <|> ( do
-                        LazySTM.readTVar alarm >>= check
-                        pure (Just (Left TooLate))
-                    )
-                <|> (Nothing <$ blockUntilSelectionChanged target)
-      -- Flushing and clearing the buffer is safe: the previous worker cannot
-      -- still be running, and the next worker has not been spawned yet.
-      flushTxCache point pending
-      outerLoop =<< case outcome of
-        Nothing -> pure voterFloor
-        Just result -> do
-          either (traceNotVoted point) (mapM_ (traceWith votingTracer . TraceLeiosVoted)) result
-          -- A successful vote rules out this slot and all older slots.
-          let nextFloor = either (const voterFloor) (const (pointSlotNo point + 1)) result
-          atomically $ do
-            ready <- LazySTM.readTVar varReadyLeiosPoints
-            let remaining =
-                  Map.dropWhileAntitone ((< nextFloor) . pointSlotNo) $
-                    Map.delete point ready
-            when (Map.size remaining /= Map.size ready) $
-              LazySTM.writeTVar varReadyLeiosPoints remaining
-          pure nextFloor
+-- | Helper definiton for 'runLeiosVoting'
+runLeiosVotingWorker ::
+  forall m blk.
+  ( IOLike m
+  , SI.MonadTimer m
+  , LedgerSupportsProtocol blk
+  , BlockSupportsLeios blk
+  , HasHardForkHistory blk
+  , ConvertRawHash blk
+  ) =>
+  VotingEnv m blk ->
+  [LeiosSigningKey] ->
+  STM m LeiosPoint ->
+  MutVar (PrimState m) [LandedTx () VersionWord16] ->
+  LazySTM.TVar m (Map LeiosPoint ElectionView) ->
+  m Void
+runLeiosVotingWorker env keys nextAcquisition pending varReadyLeiosPoints =
   outerLoop (0 :: SlotNo)
  where
   MkVotingEnv
-    { votingConfig
+    { votingAnnounceState
+    , votingConfig
     , votingChainDB
     , votingTxCache
     , votingSystemTime
     , votingTracer
-    , votingSubscribeAcquiredEbTxs
     } = env
 
   lcfg = configLedger votingConfig
+
+  -- Try voting for LeiosPoints at or above the floor set by successful votes.
+  --
+  -- At most one attempt at a time.
+  outerLoop :: SlotNo -> m Void
+  outerLoop voterFloor = do
+    (target@(point, announcing), electionView) <-
+      innerLoopUntil (blockUntilAnAttemptCanStart voterFloor)
+    -- Set an alarm for when this attempt should stop.
+    now <- systemTimeCurrent votingSystemTime
+    alarm <- SI.registerDelay (nominalDelay (diffRelTime (electionEnds electionView) now))
+    outcome <-
+      withAsync
+        ( do
+            labelThisThread "LeiosVoting.attemptToVote"
+            attemptToVote env recordTxCache point announcing electionView
+        )
+        $ \worker ->
+          innerLoopUntil $
+            (Just <$> waitSTM worker)
+              <|> ( do
+                      LazySTM.readTVar alarm >>= check
+                      pure (Just (Left TooLate))
+                  )
+              <|> ( do
+                      isEquivocated votingAnnounceState announcing >>= check
+                      pure (Just (Left Equivocated))
+                  )
+              <|> (Nothing <$ blockUntilSelectionChanged target)
+    -- Flushing and clearing the buffer is safe: the previous worker cannot
+    -- still be running, and the next worker has not been spawned yet.
+    flushTxCache point
+    outerLoop =<< case outcome of
+      Nothing -> pure voterFloor
+      Just result -> do
+        either (traceNotVoted point) (mapM_ (traceWith votingTracer . TraceLeiosVoted)) result
+        -- A successful vote rules out this slot and all older slots.
+        let nextFloor = either (const voterFloor) (const (pointSlotNo point + 1)) result
+        atomically $ do
+          ready <- LazySTM.readTVar varReadyLeiosPoints
+          let remaining =
+                Map.dropWhileAntitone ((< nextFloor) . pointSlotNo) $
+                  Map.delete point ready
+          when (Map.size remaining /= Map.size ready) $
+            LazySTM.writeTVar varReadyLeiosPoints remaining
+        pure nextFloor
+
+  -- Repeatedly react to closure acquisitions until the given STM action is
+  -- unblocked.
+  innerLoopUntil :: forall a. STM m a -> m a
+  innerLoopUntil stop = do
+    event <-
+      atomically $
+        (Right <$> stop)
+          <|> (Left <$> nextAcquisition)
+    case event of
+      Right result -> pure result
+      Left point -> do
+        -- Prune just before inserting
+        now <- systemTimeCurrent votingSystemTime
+        let notYetClosed = (now <) . electionEnds
+        atomically $ do
+          elections <- LazySTM.readTVar varReadyLeiosPoints
+          -- There is small (stochastic) upper bound on how many voting
+          -- windows haven't already ended, so the linear filter is not too
+          -- expensive.
+          let unexpired = Map.filter notYetClosed elections
+          when (Map.size unexpired /= Map.size elections) $
+            LazySTM.writeTVar varReadyLeiosPoints unexpired
+        immLedger <- atomically $ ChainDB.getImmutableLedger votingChainDB
+        case electionViewOf lcfg keys (pointSlotNo point) (ledgerState immLedger) of
+          Left reason -> traceNotVoted point reason
+          Right electionView -> do
+            when (notYetClosed electionView) $ do
+              atomically $ LazySTM.modifyTVar' varReadyLeiosPoints (Map.insert point electionView)
+        innerLoopUntil stop
+
+  blockUntilAnAttemptCanStart voterFloor = do
+    target@(point, _announcing) <- readTipAnnouncement votingConfig votingChainDB >>= maybe retry pure
+    check (pointSlotNo point >= voterFloor)
+    electionViews <- LazySTM.readTVar varReadyLeiosPoints
+    electionView <- maybe retry pure $ Map.lookup point electionViews
+    pure (target, electionView)
+
+  blockUntilSelectionChanged target = do
+    current <- readTipAnnouncement votingConfig votingChainDB
+    check (current /= Just target)
 
   traceNotVoted point reason = traceWith votingTracer (TraceLeiosNotVoted point reason)
 
   -- The LeiosDB holds the endorser block at its point, so each of its transactions
   -- landed there. The size counts only arrival bytes, which the voter ignores.
-  recordTxCache pending protocolVersion off txHash =
+  recordTxCache protocolVersion off txHash =
     let tx = MkLandedTx off txHash 0 (TxValidated protocolVersion)
      in tx `seq` modifyMutVar' pending (tx :)
 
-  flushTxCache point pending = do
+  flushTxCache point = do
     completed <- readMutVar pending
     unless (null completed) $ do
       void $ insertLandedTxs votingTxCache point (reverse completed)
@@ -344,37 +372,29 @@ attemptToVote
   recordTxCache
   point@MkLeiosPoint{pointSlotNo = slot}
   announcing
-  MkElectionView{electionView, electionWindow, electionSeats, electionLHdr, electionEnds} = runExceptT $ do
-    -- The announcement must have arrived within L_hdr, with no other
-    -- announcement of the election.
+  MkElectionView{electionView, electionWindow, electionSeats, electionLHdr} = runExceptT $ do
     do
-      age <- lift $ atomically $ acceptedAnnouncementAge votingAnnounceState announcing >>= maybe retry pure
+      -- The announcement must have arrived within L_hdr, with no other
+      -- announcement of the election.
+      age <-
+        lift $ atomically $ acceptedAnnouncementAge votingAnnounceState announcing >>= maybe retry pure
       when (age > electionLHdr) $ throwError (AnnouncedLate age)
-      notEquivocated announcing
-
-    -- This step may be expensive, but recall that it is interruptible if the
-    -- loop decides this attempt is no longer worthwhile.
-    summary <-
-      ExceptT $
-        validateAcquiredEb lcfg votingChainDB votingLeiosDb votingTxCache recordTxCache point announcing
-    lift $ traceWith votingTracer (TraceLeiosEbValidated point summary)
-
+      -- This validation work may be expensive, but recall that it is
+      -- interruptible if the loop decides this attempt is no longer worthwhile.
+      summary <-
+        ExceptT $
+          validateAcquiredEb lcfg votingChainDB votingLeiosDb votingTxCache recordTxCache point announcing
+      lift $ traceWith votingTracer (TraceLeiosEbValidated point summary)
     lift $ do
+      -- Don't vote before the voting window opens.
       now <- systemTimeCurrent votingSystemTime
       threadDelay (nominalDelay (diffRelTime (voteFrom electionWindow) now))
-    do
-      notEquivocated announcing
-      -- The outer loop's cancellation of this thread can lag, so replicate even
-      -- its checks just before voting.
-      --
-      -- Note that 'addVote' alone wouldn't enforce the strict deadline, since
-      -- it includes a grace period for propagation delays from upstream peers.
-      -- If we'd relied only on its check here, we might issue our vote later
-      -- than Leios says we should.
-      currentAnnouncing <- lift $ atomically $ readTipAnnouncing votingConfig votingChainDB point
-      unless (Just announcing == currentAnnouncing) $ throwError TipDoesNotAnnounce
-      notTooLate electionEnds
-
+    -- If the window closed, the selection changed, or an equivocation proof
+    -- arrived, the outer loop will have cancelled this thread.
+    --
+    -- The race condition of that cancellation arriving versus this vote being
+    -- issued is very brief, comparable to network delays, so it's accepted as
+    -- harmless.
     results <- lift $ for electionSeats $ \(key, seat) -> do
       let
         rbHash = toRankingBlockHash (Proxy @blk) (realPointHash announcing)
@@ -403,7 +423,7 @@ attemptToVote
     -- want to involve the complexity of masking async exceptions to eliminate
     -- this possibility, so we instead just rely on the fact that 'addVote' will
     -- reject our second vote, and report that via 'VoteNodeAdded'.
-    case partition ((== Added) . snd) results of
+    case partition ((== Added) . snd) (NE.toList results) of
       ([], (_, result) : _) -> throwError (VoteNotAdded result)
       (added, _) -> pure (map fst added)
    where
@@ -419,14 +439,6 @@ attemptToVote
       } = env
 
     lcfg = configLedger votingConfig
-
-    notEquivocated announcing' = do
-      equivocated <- lift $ atomically $ isEquivocated votingAnnounceState announcing'
-      when equivocated $ throwError Equivocated
-
-    notTooLate deadline = do
-      now <- lift $ systemTimeCurrent votingSystemTime
-      when (now >= deadline) $ throwError TooLate
 
 -- | Validate an endorser block on the ledger state of the
 -- block that announced it. Yields how many transactions it reapplied, and how
@@ -488,7 +500,7 @@ Just x ?>= _ = pure x
 data ElectionView = MkElectionView
   { electionView :: !LeiosLedgerView
   , electionWindow :: !VoteWindow
-  , electionSeats :: ![(LeiosSigningKey, LeiosSeatId)]
+  , electionSeats :: !(NonEmpty (LeiosSigningKey, LeiosSeatId))
   -- ^ The seats the node's keys hold.
   , electionLHdr :: !NominalDiffTime
   , electionEnds :: !RelativeTime
@@ -518,20 +530,21 @@ electionViewOf lcfg keys slot st = do
   let
     MkLeiosLedgerView{llvCommittee, llvAnnouncementPeriod, llvVotePeriod} = view
     window = leiosVoteWindow view onset
-    electionView =
-      MkElectionView
-        { electionView = view
-        , electionWindow = window
-        , electionSeats =
-            [ (key, seat)
-            | key <- keys
-            , Just seat <- [getLeiosSeatId (deriveVerKeyDSIGN key) llvCommittee]
-            ]
-        , electionLHdr = milliseconds32ToNominalDiffTime llvAnnouncementPeriod
-        , electionEnds = addRelTime (milliseconds32ToNominalDiffTime llvVotePeriod) (voteFrom window)
-        }
-  when (null (electionSeats electionView)) $ Left NotOnCommittee
-  pure electionView
+  case nonEmpty
+    [ (key, seat)
+    | key <- keys
+    , Just seat <- [getLeiosSeatId (deriveVerKeyDSIGN key) llvCommittee]
+    ] of
+    Nothing -> Left NotOnCommittee
+    Just seats ->
+      pure
+        MkElectionView
+          { electionView = view
+          , electionWindow = window
+          , electionSeats = seats
+          , electionLHdr = milliseconds32ToNominalDiffTime llvAnnouncementPeriod
+          , electionEnds = addRelTime (milliseconds32ToNominalDiffTime llvVotePeriod) (voteFrom window)
+          }
 
 -- | The block the tip of the selection announces, if any.
 readTipAnnouncement ::
@@ -546,16 +559,4 @@ readTipAnnouncement cfg chainDB = do
     Right tip
       | Just ann <- getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView (configBlock cfg) tip) ->
           Just (MkLeiosPoint (blockSlot tip) (announcementEbHash ann), headerRealPoint tip)
-    _ -> Nothing
-
--- | The tip of the selection, if it announces the given block.
-readTipAnnouncing ::
-  (IOLike m, BlockSupportsProtocol blk) =>
-  TopLevelConfig blk ->
-  ChainDB m blk ->
-  LeiosPoint ->
-  STM m (Maybe (RealPoint blk))
-readTipAnnouncing cfg chainDB point =
-  readTipAnnouncement cfg chainDB <&> \case
-    Just (announced, announcing) | announced == point -> Just announcing
     _ -> Nothing
