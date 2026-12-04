@@ -60,6 +60,7 @@ import Control.Tracer (Tracer, nullTracer, traceWith)
 import Data.Bifunctor
 import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isDigit)
+import Data.Foldable (traverse_)
 import Data.Kind (Type)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -91,6 +92,7 @@ data PerasCertDbEnv m blk = PerasCertDbEnv
   -- ^ The volatile state of the certificate database.
   , pcdbHasFS :: !(SomeHasFS m)
   , pcdbCodecConfig :: !(CodecConfig blk)
+  , pcdbWriteLock :: !(StrictMVar m ())
   }
   deriving NoThunks via OnlyCheckWhnfNamed "PerasCertDbEnv" (PerasCertDbEnv m blk)
 
@@ -98,6 +100,8 @@ data PerasCertDbEnv m blk = PerasCertDbEnv
 data PerasCertDbState blk = PerasCertDbState
   { pcdsCerts :: !(Map PerasRoundNo (WithArrivalTime (ValidatedPerasCert blk)))
   -- ^ The certificates by 'PerasRoundNo'.
+  , pcdsPendingCerts :: !(Map PerasRoundNo (WithArrivalTime (ValidatedPerasCert blk)))
+  -- ^ Evicted certificates whose writes have not yet succeeded.
   , pcdsHistoricalRounds :: !(Set PerasRoundNo)
   -- ^ Rounds with certificate files, including certificates evicted from memory.
   , pcdsLatestCertSeen ::
@@ -179,12 +183,14 @@ createDB ::
 createDB args = do
   pcds <- loadPerasCertDbState pcdbTracer pcdbCodecConfig pcdbHasFS
   pcdbState <- newTVarIO (WithFingerprint pcds (Fingerprint 0))
+  pcdbWriteLock <- newMVar ()
   let env =
         PerasCertDbEnv
           { pcdbTracer
           , pcdbState
           , pcdbHasFS
           , pcdbCodecConfig
+          , pcdbWriteLock
           }
   pure
     PerasCertDB
@@ -226,6 +232,8 @@ implAddCert env@PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
   addPerasCertRes <- do
     WithFingerprint pcds fp <- readTVar pcdbState
     if Map.member roundNo (pcdsCerts pcds)
+      || Map.member roundNo (pcdsPendingCerts pcds)
+      || Set.member roundNo (pcdsHistoricalRounds pcds)
       then pure PerasCertAlreadyInDB
       else do
         let pcdsCerts' = Map.insert roundNo cert (pcdsCerts pcds)
@@ -243,7 +251,8 @@ implAddCert env@PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
           WithFingerprint
             PerasCertDbState
               { pcdsCerts = pcdsCerts'
-              , pcdsHistoricalRounds = Set.insert roundNo (pcdsHistoricalRounds pcds)
+              , pcdsPendingCerts = pcdsPendingCerts pcds
+              , pcdsHistoricalRounds = pcdsHistoricalRounds pcds
               , pcdsLatestCertSeen = pcdsLatestCertSeen'
               }
             (succ fp)
@@ -275,9 +284,10 @@ implGetCertIds ::
   PerasCertDbEnv m blk ->
   STM m (Set PerasRoundNo)
 implGetCertIds PerasCertDbEnv{pcdbState} = do
-  PerasCertDbState{pcdsCerts, pcdsHistoricalRounds} <-
+  PerasCertDbState{pcdsCerts, pcdsPendingCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
-  pure $ Map.keysSet pcdsCerts `Set.union` pcdsHistoricalRounds
+  pure $
+    Map.keysSet pcdsCerts `Set.union` Map.keysSet pcdsPendingCerts `Set.union` pcdsHistoricalRounds
 
 implGetCertsAfter ::
   (IOLike m, IsPerasCert (PerasCert blk) blk, DecodeDisk blk (PerasCert blk)) =>
@@ -286,10 +296,15 @@ implGetCertsAfter ::
   Word64 ->
   STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
 implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS hasFS), pcdbCodecConfig, pcdbTracer} roundNo limit = do
-  PerasCertDbState{pcdsCerts, pcdsHistoricalRounds} <-
+  PerasCertDbState{pcdsCerts, pcdsPendingCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
   let bound = fromIntegral (min limit (fromIntegral (maxBound :: Int)))
-      cached = fmap (pure . Just) $ Map.take bound (snd $ Map.split roundNo pcdsCerts)
+      cached =
+        fmap (pure . Just) $
+          Map.take bound $
+            Map.union
+              (Map.take bound (snd $ Map.split roundNo pcdsCerts))
+              (Map.take bound (snd $ Map.split roundNo pcdsPendingCerts))
       historicalRounds = Set.take bound (snd $ Set.split roundNo pcdsHistoricalRounds)
       historical = Map.fromSet loadCert (historicalRounds `Set.difference` Map.keysSet cached)
       loadCert r = do
@@ -312,37 +327,41 @@ implGetLatestCertSeen PerasCertDbEnv{pcdbState} = do
     forgetFingerprint <$> readTVar pcdbState
   pure $ strictMaybeToMaybe pcdsLatestCertSeen
 
--- | TODO: This function must update the to-be-implemented historical certificate
--- index, in the case it is made disjoint from the volatile state 'pcdsCert',
--- within the same transaction. This is possible because such operation has no
--- on-disk (IO) counterpart.
+-- | Retain evicted certificates until their file has been written successfully.
 implGarbageCollect ::
   forall m blk.
   ( IOLike m
   , IsPerasCert (PerasCert blk) blk
+  , EncodeDisk blk (PerasCert blk)
   ) =>
   PerasCertDbEnv m blk ->
   SlotNo ->
   STM m (m ())
-implGarbageCollect PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
+implGarbageCollect env@PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
   -- No need to update the 'Fingerprint' as we only remove certificates that do
   -- not matter for comparing interesting chains.
   modifyTVar pcdbState (fmap gc)
-  pure $ traceWith pcdbTracer (GarbageCollected slotNo)
+  pending <- pcdsPendingCerts . forgetFingerprint <$> readTVar pcdbState
+  pure $ do
+    traceWith pcdbTracer (GarbageCollected slotNo)
+    traverse_ (uncurry (writeCertFile env)) (Map.toAscList pending)
  where
   gc :: PerasCertDbState blk -> PerasCertDbState blk
   gc
     PerasCertDbState
       { pcdsCerts
+      , pcdsPendingCerts
       , pcdsHistoricalRounds
       , pcdsLatestCertSeen
       } =
-      let pcdsCerts' =
-            Map.filter
+      let (pcdsCerts', evicted) =
+            Map.partition
               (\cert -> pointSlot (getPerasCertPoint cert) >= NotOrigin slotNo)
               pcdsCerts
+          notStored = Map.withoutKeys evicted pcdsHistoricalRounds
        in PerasCertDbState
             { pcdsCerts = pcdsCerts'
+            , pcdsPendingCerts = Map.union pcdsPendingCerts notStored
             , pcdsHistoricalRounds
             , pcdsLatestCertSeen = pcdsLatestCertSeen
             }
@@ -388,6 +407,7 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
   pure
     PerasCertDbState
       { pcdsCerts
+      , pcdsPendingCerts = Map.empty
       , pcdsHistoricalRounds = checkedRoundNos
       , pcdsLatestCertSeen = maybeToStrictMaybe (snd <$> Map.lookupMax pcdsCerts)
       }
@@ -585,26 +605,30 @@ instance Eq StoreCertFileEvent where
   _ == _ = False
 
 -- | Write a certificate with its arrival time to an independent file on disk.
--- The file is ovewritten if it already exists.
 --
 -- The outcome is traced. Failures are not fatal, as storing certificates on
 -- disk is best-effort (see the module documentation).
---
--- TODO: This function might need to update the historical certificate index
--- if we allow for redundancy with the volatile state 'pcdsCerts'.
--- If not, an alternative is making the historical index disjoint from 'pcdsCerts';
--- in such scenario, the historical certificate index should be updaded by 'implGarbageCollect'.
 writeCertFile ::
   (IOLike m, EncodeDisk blk (PerasCert blk)) =>
   PerasCertDbEnv m blk ->
   PerasRoundNo ->
   WithArrivalTime (ValidatedPerasCert blk) ->
   m ()
-writeCertFile PerasCertDbEnv{pcdbTracer, pcdbHasFS = SomeHasFS hasFS, pcdbCodecConfig} roundNo cert =
-  try write
-    >>= traceWith pcdbTracer . StoreCertFile . \case
-      Right () -> StoredCertFile roundNo
-      Left (err :: FsError) -> FailedToStoreCertFile roundNo err
+writeCertFile PerasCertDbEnv{pcdbTracer, pcdbState, pcdbWriteLock, pcdbHasFS = SomeHasFS hasFS, pcdbCodecConfig} roundNo cert =
+  withMVar pcdbWriteLock $ \_ -> mask $ \restore -> do
+    alreadyStored <-
+      atomically $ Set.member roundNo . pcdsHistoricalRounds . forgetFingerprint <$> readTVar pcdbState
+    unless alreadyStored $ do
+      result <- try (restore write)
+      case result of
+        Right () -> do
+          atomically $ modifyTVar pcdbState $ fmap $ \state ->
+            state
+              { pcdsHistoricalRounds = Set.insert roundNo (pcdsHistoricalRounds state)
+              , pcdsPendingCerts = Map.delete roundNo (pcdsPendingCerts state)
+              }
+          traceWith pcdbTracer (StoreCertFile (StoredCertFile roundNo))
+        Left (err :: FsError) -> traceWith pcdbTracer (StoreCertFile (FailedToStoreCertFile roundNo err))
  where
   write = withFile hasFS (certFilePath roundNo) (AppendMode AllowExisting) $ \h -> do
     hTruncate hasFS h 0
