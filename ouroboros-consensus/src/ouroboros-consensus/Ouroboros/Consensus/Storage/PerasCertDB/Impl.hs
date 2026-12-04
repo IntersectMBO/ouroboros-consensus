@@ -66,7 +66,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import GHC.Generics (Generic, Generically (..))
 import NoThunks.Class
 import Ouroboros.Consensus.Block
@@ -283,12 +283,15 @@ implGetCertsAfter ::
   (IOLike m, IsPerasCert (PerasCert blk) blk, DecodeDisk blk (PerasCert blk)) =>
   PerasCertDbEnv m blk ->
   PerasRoundNo ->
+  Word64 ->
   STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
-implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS hasFS), pcdbCodecConfig, pcdbTracer} roundNo = do
+implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS hasFS), pcdbCodecConfig, pcdbTracer} roundNo limit = do
   PerasCertDbState{pcdsCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
-  let cached = fmap (pure . Just) (snd $ Map.split roundNo pcdsCerts)
-      historical = Map.fromSet loadCert (snd $ Set.split roundNo pcdsHistoricalRounds)
+  let bound = fromIntegral (min limit (fromIntegral (maxBound :: Int)))
+      cached = fmap (pure . Just) $ Map.take bound (snd $ Map.split roundNo pcdsCerts)
+      historicalRounds = Set.take bound (snd $ Set.split roundNo pcdsHistoricalRounds)
+      historical = Map.fromSet loadCert (historicalRounds `Set.difference` Map.keysSet cached)
       loadCert r = do
         fileResult <- readCertFilePayload hasFS r
         case fileResult >>= deserialiseCertPayload pcdbCodecConfig r of
@@ -296,8 +299,9 @@ implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS has
           Right cert
             | getPerasCertRound cert == r -> pure (Just cert)
             | otherwise ->
-                handleCertFileError pcdbTracer someHasFS (CertFileRoundMismatch (getPerasCertRound cert) r) >> pure Nothing
-  pure $ Map.union cached historical
+                handleCertFileError pcdbTracer someHasFS (CertFileRoundMismatch (getPerasCertRound cert) r)
+                  >> pure Nothing
+  pure $ Map.take bound $ Map.union cached historical
 
 implGetLatestCertSeen ::
   IOLike m =>

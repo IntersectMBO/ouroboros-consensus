@@ -22,6 +22,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import Data.Set (Set)
 import qualified Data.Set as Set
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import NoThunks.Class
 import Ouroboros.Consensus.Block
@@ -48,9 +49,11 @@ data PerasCertDB m blk = PerasCertDB
   -- ^ Get the set of all cert IDs currently in the database.
   , getCertsAfter ::
       PerasRoundNo ->
+      Word64 ->
       STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
-  -- ^ Get all certs with a ticket number strictly greater than the given one,
-  -- in ascending order.
+  -- ^ Get at most the given number of certs with a round strictly greater than
+  -- the given one, in ascending order. The bound counts read actions, including
+  -- actions that subsequently return 'Nothing'.
   -- Unlike 'getVotesAfter' in 'PerasVoteDB', the resulting map contains 'm' actions to
   -- retrieve the certificates, instead of the certificates directly. A read may
   -- return 'Nothing' if a file is unavailable or invalid. This is to
@@ -118,7 +121,7 @@ prop_getCertsAfterZero ::
   m Bool
 prop_getCertsAfterZero db = do
   (allCertActions, certIds) <- atomically $ do
-    allCerts <- getCertsAfter db zeroPerasRoundNo
+    allCerts <- getCertsAfter db zeroPerasRoundNo maxBound
     certIds <- getCertIds db
     pure (allCerts, certIds)
   allCertValues <- catMaybes <$> sequence (Map.elems allCertActions)
@@ -138,7 +141,7 @@ prop_getCertsAfterMonotonic ::
   m Bool
 prop_getCertsAfterMonotonic db roundNo =
   atomically $ do
-    certs <- getCertsAfter db roundNo
+    certs <- getCertsAfter db roundNo maxBound
     let tickets = Map.keys certs
     pure $
       tickets == List.sort tickets
