@@ -842,7 +842,9 @@ forkBlockForging IS{..} onForgedEb voteState (MkBlockForging blockForgingM) =
   -- to forge. This is a no-op unless the Peras feature flag is enabled.
   includePerasCert =
     fmap join
-      . whenPerasFlagEnabled featureFlags
+      . ensurePerasFlagEnabled
+        featureFlags
+        (traceWith (perasCertInclusionTracer tracers) TracePerasCertInclusionPerasNotEnabledByNode)
       . perasCertInclusionCheck
         (perasCertInclusionTracer tracers)
         chainDB
@@ -1068,19 +1070,20 @@ getImmTipSlot kernel =
   Peras
 -------------------------------------------------------------------------------}
 
--- | Execute an action only if the Peras feature flag is enabled.
---
--- Returns the action's result wrapped in 'Just' if the Peras feature flag is
--- enabled, otherwise returns 'Nothing'.
-whenPerasFlagEnabled ::
+-- | Execute the first action `m ()` if the Peras feature flag is disabled,
+-- otherwise executes the second action `m a` instead.
+ensurePerasFlagEnabled ::
   IOLike m =>
   Set CardanoFeatureFlag ->
+  m () ->
   m a ->
   m (Maybe a)
-whenPerasFlagEnabled featureFlags action =
+ensurePerasFlagEnabled featureFlags actionIfDisabled actionIfEnabled =
   if PerasFlag `Set.member` featureFlags
-    then Just <$> action
-    else pure Nothing
+    then Just <$> actionIfEnabled
+    else do
+      actionIfDisabled
+      pure Nothing
 
 -- | Decide if we need to include a Peras certificate in the block we are
 -- forging in the current slot.
@@ -1106,7 +1109,7 @@ perasCertInclusionCheck certInclusionTracer chainDB currentSlot = do
           tell [TracePerasCertInclusionPastHorizonException currentSlot (show pastHorizon)]
           hoistMaybe Nothing
         Right HF.NoPerasEnabled -> do
-          tell [TracePerasCertInclusionNotEnabledForRound currentSlot]
+          tell [TracePerasCertInclusionPerasNotEnabledInEraAtSlot currentSlot]
           hoistMaybe Nothing
         Right (HF.PerasEnabled (currentRoundNo, _slotsInRound)) -> do
           certInclusionDecision <-

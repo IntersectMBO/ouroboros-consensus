@@ -3048,10 +3048,14 @@ instance
         , "round" .= unPerasRoundNo roundNo
         , "decision" .= String (showT decision)
         ]
-    TracePerasCertInclusionNotEnabledForRound slotNo ->
+    TracePerasCertInclusionPerasNotEnabledInEraAtSlot slotNo ->
       mconcat
-        [ "kind" .= String "TracePerasCertInclusionNotEnabledForRound"
+        [ "kind" .= String "TracePerasCertInclusionPerasNotEnabledInEraAtSlot"
         , "slot" .= unSlotNo slotNo
+        ]
+    TracePerasCertInclusionPerasNotEnabledByNode ->
+      mconcat
+        [ "kind" .= String "TracePerasCertInclusionPerasNotEnabledByNode"
         ]
     TracePerasCertInclusionPastHorizonException slotNo err ->
       mconcat
@@ -3077,9 +3081,11 @@ instance
         <> showT (unSlotNo slotNo)
         <> ", round "
         <> showT (unPerasRoundNo roundNo)
-    TracePerasCertInclusionNotEnabledForRound slotNo ->
-      "Peras is not enabled for the round containing slot "
+    TracePerasCertInclusionPerasNotEnabledInEraAtSlot slotNo ->
+      "Peras is not enabled for the era containing slot "
         <> showT (unSlotNo slotNo)
+    TracePerasCertInclusionPerasNotEnabledByNode ->
+      "Peras is not enabled by the node."
     TracePerasCertInclusionPastHorizonException slotNo err ->
       "Encountered a past horizon exception while determining the Peras round for slot "
         <> showT (unSlotNo slotNo)
@@ -3096,8 +3102,10 @@ instance MetaTrace (TracePerasCertInclusionEvent blk) where
     Namespace [] ["NoCertToInclude"]
   namespaceFor TracePerasCertInclusionRulesDecision{} =
     Namespace [] ["RulesDecision"]
-  namespaceFor TracePerasCertInclusionNotEnabledForRound{} =
-    Namespace [] ["NotEnabledForRound"]
+  namespaceFor TracePerasCertInclusionPerasNotEnabledInEraAtSlot{} =
+    Namespace [] ["NotEnabledInEraAtSlot"]
+  namespaceFor TracePerasCertInclusionPerasNotEnabledByNode =
+    Namespace [] ["NotEnabledByNode"]
   namespaceFor TracePerasCertInclusionPastHorizonException{} =
     Namespace [] ["PastHorizonException"]
   namespaceFor TracePerasCertInclusionError{} =
@@ -3105,7 +3113,8 @@ instance MetaTrace (TracePerasCertInclusionEvent blk) where
 
   severityFor (Namespace _ ["NoCertToInclude"]) _ = Just Debug
   severityFor (Namespace _ ["RulesDecision"]) _ = Just Info
-  severityFor (Namespace _ ["NotEnabledForRound"]) _ = Just Debug
+  severityFor (Namespace _ ["NotEnabledInEraAtSlot"]) _ = Just Debug
+  severityFor (Namespace _ ["NotEnabledByNode"]) _ = Just Info
   severityFor (Namespace _ ["PastHorizonException"]) _ = Just Warning
   severityFor (Namespace _ ["Error"]) _ = Just Error
   severityFor _ _ = Nothing
@@ -3117,8 +3126,10 @@ instance MetaTrace (TracePerasCertInclusionEvent blk) where
     Just
       "The decision taken by the Peras certificate inclusion rules, i.e. whether a\
       \ certificate is to be included in the block being forged, and why."
-  documentFor (Namespace _ ["NotEnabledForRound"]) =
-    Just "Peras is not enabled for the round containing the current slot."
+  documentFor (Namespace _ ["NotEnabledInEraAtSlot"]) =
+    Just "Peras is not enabled for the era containing the current slot."
+  documentFor (Namespace _ ["NotEnabledByNode"]) =
+    Just "Peras is not enabled by the current node."
   documentFor (Namespace _ ["PastHorizonException"]) =
     Just "A past horizon exception occurred while determining the current Peras round."
   documentFor (Namespace _ ["Error"]) =
@@ -3128,7 +3139,8 @@ instance MetaTrace (TracePerasCertInclusionEvent blk) where
   allNamespaces =
     [ Namespace [] ["NoCertToInclude"]
     , Namespace [] ["RulesDecision"]
-    , Namespace [] ["NotEnabledForRound"]
+    , Namespace [] ["NotEnabledInEraAtSlot"]
+    , Namespace [] ["NotEnabledByNode"]
     , Namespace [] ["PastHorizonException"]
     , Namespace [] ["Error"]
     ]
