@@ -8,6 +8,7 @@
 {-# LANGUAGE InstanceSigs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -50,7 +51,7 @@ module Ouroboros.Consensus.HardFork.Combinator.Ledger
 import Control.Monad (guard)
 import Control.Monad.Except (throwError, withExcept)
 import qualified Control.State.Transition.Extended as STS
-import Data.Bifunctor (bimap)
+import Data.Bifunctor (first)
 import Data.Functor ((<&>))
 import Data.Functor.Product
 import Data.Kind (Type)
@@ -61,7 +62,6 @@ import Data.Proxy
 import Data.SOP.BasicFunctors
 import Data.SOP.Constraint
 import Data.SOP.Counting (getExactly)
-import Data.SOP.Either (hdistribute, mkEitherF)
 import Data.SOP.Functors (Flip (..))
 import Data.SOP.InPairs (InPairs (..))
 import qualified Data.SOP.InPairs as InPairs
@@ -85,7 +85,9 @@ import Ouroboros.Consensus.HardFork.Combinator.Basics
 import Ouroboros.Consensus.HardFork.Combinator.Block
 import Ouroboros.Consensus.HardFork.Combinator.Info
 import Ouroboros.Consensus.HardFork.Combinator.PartialConfig
-import Ouroboros.Consensus.HardFork.Combinator.Protocol ()
+import Ouroboros.Consensus.HardFork.Combinator.Protocol
+  ( Ticked (tickedHardForkChainDepStatePerEra)
+  )
 import Ouroboros.Consensus.HardFork.Combinator.Protocol.LedgerView
 import qualified Ouroboros.Consensus.HardFork.Combinator.State as State
 import Ouroboros.Consensus.HardFork.Combinator.State.Types
@@ -103,7 +105,6 @@ import qualified Ouroboros.Consensus.HardFork.History as History
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Inspect
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras (..))
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Leios.Types (SerialisedEndorserBlock)
@@ -386,19 +387,6 @@ instance All SingleEraBlock xs => HasHardForkHistory (HardForkBlock xs) where
   Peras
 -------------------------------------------------------------------------------}
 
--- | 'LedgerStateSupportsPeras' for the /ticked/ hard fork ledger state,
--- mirroring the instance for the unticked ledger state in
--- @Ouroboros.Consensus.HardFork.Combinator.Basics@.
-instance
-  CanHardFork xs =>
-  LedgerStateSupportsPeras (Ticked LedgerState (HardForkBlock xs))
-  where
-  getPoolDistr =
-    hcollapse
-      . hcmap proxySingle (K . getPoolDistr . getFlipTickedLedgerState)
-      . State.tip
-      . tickedHardForkLedgerStatePerEra
-
 instance
   CanHardFork xs =>
   StateSupportsPerasEpochContext (HardForkBlock xs)
@@ -410,25 +398,200 @@ instance
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   toMaybeEraIndexedEpochToPerasRoundInfo _ = id
 
-  mkBoundedPerasEpochContext epochToPerasRoundInfo ledgerState headerState =
-    bimap
-      (HardForkPerasErrorOneEraPerasError . OneEraPerasError)
-      injectHFCBoundedPerasEpochContext
-      ( hdistribute
-          . hcmap
-            proxySingle
-            ( \_ ->
-                mkEitherF WrapPerasError id $
-                  mkBoundedPerasEpochContext
-                    ( fromMaybeEraIndexedEpochToPerasRoundInfo
-                        (Proxy @(HardForkBlock xs))
-                        epochToPerasRoundInfo
-                    )
-                    ledgerState
-                    headerState
-            )
-          $ eraIndexedToNS epochToPerasRoundInfo
-      )
+  mkPerasParamsFromLedger cfg (HardForkLedgerState st) =
+    derivePerasParamsFromLedger
+      (State.epochInfoLedger cfg st)
+      (getPerEraLedgerConfig $ hardForkLedgerConfigPerEra cfg)
+      (State.tip st)
+
+  mkPerasParamsFromTickedLedger
+    cfg
+    TickedHardForkLedgerState{..} =
+      derivePerasParamsFromTickedLedger
+        ( State.epochInfoPrecomputedTransitionInfo
+            (hardForkLedgerConfigShape cfg)
+            tickedHardForkLedgerStateTransition
+            tickedHardForkLedgerStatePerEra
+        )
+        (getPerEraLedgerConfig $ hardForkLedgerConfigPerEra cfg)
+        (State.tip tickedHardForkLedgerStatePerEra)
+
+  mkBoundedPerasEpochContextFromTickedState
+    epochToPerasRoundInfo
+    params
+    tickedLedgerState
+    tickedHeaderState = do
+      -- Check that the ledger state and the header state belong to the same
+      -- era.
+      --
+      -- This shouldn't fail in practice, as the ledger and header states
+      -- coming from the same 'ExtLedgerState' should always belong to the
+      -- same era.
+      nsLedgerStateHeaderState <-
+        first
+          ( \_mismatch ->
+              "mkBoundedPerasEpochContextFromTickedState for HFC block: the "
+                ++ "ledger state and the header state belong to different eras"
+          )
+          $ Match.matchNS
+            (projectTickedLedgerState tickedLedgerState)
+            (projectTickedHeaderState tickedHeaderState)
+      -- Check that the epoch-to-round info belongs to that same era too
+      nsEraInfoLedgerStateHeaderState <-
+        first
+          ( \_mismatch ->
+              "mkBoundedPerasEpochContextFromTickedState for HFC block: the "
+                ++ "epoch-to-round info and the (ledger state, header state) "
+                ++ "belong to different eras"
+          )
+          $ Match.matchNS
+            (eraIndexedToNS epochToPerasRoundInfo)
+            nsLedgerStateHeaderState
+      -- Dispatch to the era-specific implementation
+      fmap injectHFCBoundedPerasEpochContext
+        . hsequence'
+        . hcmap
+          proxySingle
+          ( \( Pair
+                 (K epochToPerasRoundInfo')
+                 (Pair (FlipTickedLedgerState tickedLedgerState') (Comp tickedHeaderState'))
+               ) ->
+                Comp $
+                  mkBoundedPerasEpochContextFromTickedState
+                    epochToPerasRoundInfo'
+                    (castPerasParams params) -- See note below about 'PerasParams'.
+                    tickedLedgerState'
+                    tickedHeaderState'
+          )
+        $ nsEraInfoLedgerStateHeaderState
+     where
+      -- Project the ticked ledger state of the current era.
+      projectTickedLedgerState =
+        State.tip
+          . tickedHardForkLedgerStatePerEra
+
+      -- Project the ticked header state of the current era.
+      --
+      -- NOTE: the resulting header state only carries the chain-dependent
+      -- state of the current era, and has its tip set to 'Origin', as it is
+      -- only meant to be used to extract era-specific chain-dependent
+      -- information.
+      projectTickedHeaderState TickedHeaderState{tickedHeaderStateChainDep} =
+        hmap
+          (\(Comp (WrapTickedChainDepState st)) -> Comp (TickedHeaderState Origin st))
+          (State.tip (tickedHardForkChainDepStatePerEra tickedHeaderStateChainDep))
+
+  mkBoundedPerasEpochContextFromUntickedState
+    epochToPerasRoundInfo
+    params
+    ledgerState
+    headerState = do
+      -- Check that the ledger state and the header state belong to the same
+      -- era.
+      --
+      -- This shouldn't fail in practice, as the ledger and header states
+      -- coming from the same 'Ticked ExtLedgerState' should always belong
+      -- to the same era.
+      nsLedgerStateHeaderState <-
+        first
+          ( \_mismatch ->
+              "mkBoundedPerasEpochContextFromUntickedState for HFC block: the "
+                ++ "ledger state and the header state belong to different eras"
+          )
+          $ Match.matchNS
+            (projectLedgerState ledgerState)
+            (projectHeaderState headerState)
+      -- Check that the epoch-to-round info belongs to that same era too
+      nsEraInfoLedgerStateHeaderState <-
+        first
+          ( \_mismatch ->
+              "mkBoundedPerasEpochContextFromUntickedState for HFC block: the "
+                ++ "epoch-to-round info and the (ledger state, header state) "
+                ++ "belong to different eras"
+          )
+          $ Match.matchNS
+            (eraIndexedToNS epochToPerasRoundInfo)
+            nsLedgerStateHeaderState
+      -- Dispatch to the era-specific implementation
+      fmap injectHFCBoundedPerasEpochContext
+        . hsequence'
+        . hcmap
+          proxySingle
+          ( \(Pair (K epochToPerasRoundInfo') (Pair (Flip ledgerState') headerState')) ->
+              Comp $
+                mkBoundedPerasEpochContextFromUntickedState
+                  epochToPerasRoundInfo'
+                  (castPerasParams params) -- See note below about 'PerasParams'.
+                  ledgerState'
+                  headerState'
+          )
+        $ nsEraInfoLedgerStateHeaderState
+     where
+      -- Project the ledger state of the current era.
+      projectLedgerState =
+        State.tip
+          . hardForkLedgerStatePerEra
+
+      -- Project the header state of the current era.
+      --
+      -- NOTE: see 'mkBoundedPerasEpochContextFromTickedState' about the tip of
+      -- the resulting header state.
+      projectHeaderState HeaderState{headerStateChainDep} =
+        hmap
+          (\(WrapChainDepState st) -> HeaderState Origin st)
+          (State.tip headerStateChainDep)
+
+-- | Derive 'PerasParams' from a 'LedgerState' of a 'HardForkBlock'.
+--
+-- NOTE: theoretically, `PerasParams blk` should/could be data family, where the
+-- instance for the HardFork block would be an `NS WrapPerasParams xs`. So far,
+-- 'PerasParams' haven't changed across eras, so there's currently no absolute
+-- need for this.
+derivePerasParamsFromLedger ::
+  forall xs.
+  CanHardFork xs =>
+  EpochInfo (Except PastHorizonException) ->
+  NP WrapPartialLedgerConfig xs ->
+  NS (Flip LedgerState EmptyMK) xs ->
+  Either String (PerasParams (HardForkBlock xs))
+derivePerasParamsFromLedger ei = go
+ where
+  go ::
+    All SingleEraBlock xs' =>
+    NP WrapPartialLedgerConfig xs' ->
+    NS (Flip LedgerState EmptyMK) xs' ->
+    Either String (PerasParams (HardForkBlock xs))
+  go (cfg :* _) (Z (Flip st)) =
+    castPerasParams @(HardForkBlock xs) -- See note above.
+      <$> mkPerasParamsFromLedger (completeLedgerConfig' ei cfg) st
+  go (_ :* cfgs) (S st) = go cfgs st
+  go Nil ns = case ns of {}
+
+-- | Derive 'PerasParams' from a 'TickedLedgerState' of a 'HardForkBlock'.
+--
+-- NOTE: theoretically, `PerasParams blk` should/could be data family, where the
+-- instance for the HardFork block would be an `NS WrapPerasParams xs`. So far,
+-- 'PerasParams' haven't changed across eras, so there's currently no absolute
+-- need for this.
+derivePerasParamsFromTickedLedger ::
+  forall xs.
+  CanHardFork xs =>
+  EpochInfo (Except PastHorizonException) ->
+  NP WrapPartialLedgerConfig xs ->
+  NS (FlipTickedLedgerState EmptyMK) xs ->
+  Either String (PerasParams (HardForkBlock xs))
+derivePerasParamsFromTickedLedger ei = go
+ where
+  go ::
+    All SingleEraBlock xs' =>
+    NP WrapPartialLedgerConfig xs' ->
+    NS (FlipTickedLedgerState EmptyMK) xs' ->
+    Either String (PerasParams (HardForkBlock xs))
+  go (cfg :* _) (Z (FlipTickedLedgerState st)) =
+    castPerasParams @(HardForkBlock xs) -- See note above.
+      <$> mkPerasParamsFromTickedLedger (completeLedgerConfig' ei cfg) st
+  go (_ :* cfgs) (S st) = go cfgs st
+  go Nil ns = case ns of {}
 
 {-------------------------------------------------------------------------------
   HeaderValidation

@@ -119,7 +119,6 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
   , TrivialTxMeasurePhase2 (..)
   , TxLimits (..)
   )
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras (..))
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Node.ProtocolInfo
@@ -128,17 +127,14 @@ import Ouroboros.Consensus.NodeId
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert)
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , mkBoundedPerasEpochContextWith
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
   , MockPerasVotingCommitteeScheme
   )
 import Ouroboros.Consensus.Peras.Error.Mock (MockPerasError)
-import Ouroboros.Consensus.Peras.Vote.Mock
-  ( MockPerasVote (..)
-  )
-import Ouroboros.Consensus.Peras.Voting.Mock (mkMockPerasVotingCommitteeInput)
+import Ouroboros.Consensus.Peras.Vote.Mock (MockPerasVote (..))
+import Ouroboros.Consensus.Peras.Voting.Mock (mkMockBoundedPerasEpochContext)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Protocol.BFT
 import Ouroboros.Consensus.Protocol.ModChainSel
@@ -759,19 +755,24 @@ instance LedgerSupportsProtocol TestBlock where
   ledgerViewAtTip _ _ = ()
   ledgerViewForecastAt _ = trivialForecast
 
-instance LedgerStateSupportsPeras (LedgerState TestBlock)
-
-instance LedgerStateSupportsPeras (Ticked LedgerState TestBlock)
-
 instance HasHardForkHistory TestBlock where
   type HardForkIndices TestBlock = '[TestBlock]
   hardForkSummary = neverForksHardForkSummary id
 
+-- NOTE: this instance partially supports Peras, but it's not currently wired
+-- to the ledger in the same way a production block would, e.g., stake
+-- distibution and on-chain parameters are defined using mocked up values that
+-- are sufficiently well defined for our current testing purposes.
 instance StateSupportsPerasEpochContext TestBlock where
   type MaybeEraIndexedEpochToPerasRoundInfo TestBlock = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput
+  mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkPerasParamsFromLedger _ _ = Right defaultPerasParams
+  mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
 
 -- NOTE: this is a mocked up implementation without crypto!
 instance BlockSupportsPeras TestBlock where

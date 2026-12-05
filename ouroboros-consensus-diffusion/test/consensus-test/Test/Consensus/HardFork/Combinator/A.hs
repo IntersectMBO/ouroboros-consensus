@@ -86,7 +86,6 @@ import Ouroboros.Consensus.Ledger.Inspect
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras)
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Leios.Protocol
@@ -105,7 +104,6 @@ import Ouroboros.Consensus.Node.Serialisation
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert)
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , mkBoundedPerasEpochContextWith
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
@@ -117,7 +115,7 @@ import Ouroboros.Consensus.Peras.Protocol
   , defaultGetPerasLedgerView
   )
 import Ouroboros.Consensus.Peras.Vote.Mock (MockPerasVote)
-import Ouroboros.Consensus.Peras.Voting.Mock (mkMockPerasVotingCommitteeInput)
+import Ouroboros.Consensus.Peras.Voting.Mock (mkMockBoundedPerasEpochContext)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ImmutableDB (simpleChunkInfo)
 import Ouroboros.Consensus.Storage.Serialisation
@@ -351,10 +349,6 @@ instance LedgerSupportsProtocol BlockA where
   ledgerViewAtTip _ _ = ()
   ledgerViewForecastAt _ = trivialForecast
 
-instance LedgerStateSupportsPeras (LedgerState BlockA)
-
-instance LedgerStateSupportsPeras (Ticked LedgerState BlockA)
-
 -- NOTE: BlockA is only ever used wrapped in the hard fork combinator (which
 -- implements 'hardForkSummary' directly and never delegates to the underlying
 -- era), so this method is never actually called.
@@ -366,7 +360,12 @@ instance StateSupportsPerasEpochContext BlockA where
   type MaybeEraIndexedEpochToPerasRoundInfo BlockA = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput
+  mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkPerasParamsFromLedger _ _ = Right defaultPerasParams
+  mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
 
 instance BlockSupportsPeras BlockA where
   type PerasCrypto BlockA = MockPerasCrypto BlockA

@@ -29,7 +29,8 @@ module Ouroboros.Consensus.Ledger.Extended
   , decodeExtLedgerState
   , encodeDiskExtLedgerState
   , encodeExtLedgerState
-  , initPerasEpochContextResolver
+
+    -- * Peras epoch context resolver helpers
   , mkPerasEpochContextResolverHandle
 
     -- * Type family instances
@@ -65,6 +66,7 @@ import Ouroboros.Consensus.Block.Abstract
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
   , IsPerasCert (..)
+  , PerasRoundNo
   , ValidatedPerasCert (..)
   , pattern NoPerasEnabled
   )
@@ -80,7 +82,6 @@ import Ouroboros.Consensus.Peras.Context
   , PerasEpochContextResolver (..)
   , PerasEpochContextResolverHandle (..)
   , StateSupportsPerasEpochContext (..)
-  , initPerasEpochContextResolver
   , resolveRoundNo
   )
 import Ouroboros.Consensus.Protocol.Abstract
@@ -312,28 +313,42 @@ applyHelper f opts cfg blk TickedExtLedgerState{..} = do
     -- Update the latest Peras certificate round if the new block contains a
     -- certificate from a round more recent than the currently cached one.
     mbPerasCert <- extractAndValidatePerasCertFromBlock perasResolver blk
-    let latestCertRound =
-          case getPerasCertRound <$> mbPerasCert of
-            -- The block does not contain a Peras certificate => keep the old one
-            Nothing -> do
-              latestPerasCertOnChainRound tickedPerasState
-            -- The block contains a Peras certificate => keep the youngest one
-            Just certInBlockRound -> do
-              case latestPerasCertOnChainRound tickedPerasState of
-                SNothing ->
-                  SJust certInBlockRound
-                SJust prevLatestCertOnChainRound ->
-                  SJust (certInBlockRound `max` prevLatestCertOnChainRound)
     pure $
       PerasState
         { perasEpochContextResolver =
             perasResolver
         , latestPerasCertOnChainRound =
-            latestCertRound
+            updateLatestPerasCertOnChainRound
+              (getPerasCertRound <$> mbPerasCert)
+              (latestPerasCertOnChainRound tickedPerasState)
         }
 
   pure $
     (\l -> ExtLedgerState l hdr perasState) <$> castLedgerResult ledgerResult
+
+-- | Update the round of the latest Peras certificate seen on chain with the
+-- round of the certificate contained in a newly applied block, if any.
+--
+-- NOTE: this must be used both when applying and reapplying blocks, so that
+-- both result in the same 'PerasState'.
+updateLatestPerasCertOnChainRound ::
+  -- | Round of the certificate contained in the block, if any
+  Maybe PerasRoundNo ->
+  -- | Round of the latest certificate seen on chain so far, if any
+  StrictMaybe PerasRoundNo ->
+  StrictMaybe PerasRoundNo
+updateLatestPerasCertOnChainRound mbCertInBlockRound prevLatestCertRound =
+  case mbCertInBlockRound of
+    -- The block does not contain a Peras certificate => keep the old one
+    Nothing ->
+      prevLatestCertRound
+    -- The block contains a Peras certificate => keep the youngest one
+    Just certInBlockRound ->
+      case prevLatestCertRound of
+        SNothing ->
+          SJust certInBlockRound
+        SJust prevLatestCertOnChainRound ->
+          SJust (certInBlockRound `max` prevLatestCertOnChainRound)
 
 -- | Extract and validate a Peras certificate from a block, if it exists.
 --
@@ -405,7 +420,31 @@ instance
     -- 'PerasEpochContextResolver'. When applying block on top of a 'Ticked
     -- ExtLedgerState', the 'PerasEpochContextResolver' has already been put to
     -- the right state by the ticking.
-    perasState = tickedPerasState
+    --
+    -- However, we still need to update the latest Peras certificate round in
+    -- the same way as 'applyHelper' does, so that applying and reapplying the
+    -- same block result in the same 'PerasState'.
+    perasState =
+      tickedPerasState
+        { latestPerasCertOnChainRound =
+            updateLatestPerasCertOnChainRound
+              (getPerasCertRound <$> perasCertInBlock)
+              (latestPerasCertOnChainRound tickedPerasState)
+        }
+    -- The precondition of 'reapplyBlockLedgerResult' is that the same block has
+    -- already been succesfully applied through 'applyBlockLedgerResult' /
+    -- 'applyHelper' before. These functions do extract and validate the
+    -- Peras certificate in the block if there is one. So here we know that the
+    -- cert extraction cannot fail, and that the certificate is valid.
+    perasCertInBlock =
+      case getPerasCertInBlock blk of
+        Left err ->
+          error $
+            "reapplyBlockLedgerResult: failed to extract the Peras certificate "
+              <> "of a previously validated block: "
+              <> show err
+        Right mbPerasCert ->
+          mbPerasCert
 
 {-------------------------------------------------------------------------------
   Serialisation

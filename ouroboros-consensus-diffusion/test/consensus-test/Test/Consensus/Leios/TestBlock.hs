@@ -124,7 +124,6 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
   ( LedgerSupportsPeerSelection (..)
   )
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras)
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Leios.Protocol
@@ -146,7 +145,6 @@ import Ouroboros.Consensus.Node.Serialisation
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import Ouroboros.Consensus.Peras.Context
   ( StateSupportsPerasEpochContext (..)
-  , mkBoundedPerasEpochContextWith
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
@@ -158,7 +156,7 @@ import Ouroboros.Consensus.Peras.Protocol
   , defaultGetPerasLedgerView
   )
 import Ouroboros.Consensus.Peras.Vote.Mock (MockPerasVote (..))
-import Ouroboros.Consensus.Peras.Voting.Mock (mkMockPerasVotingCommitteeInput)
+import Ouroboros.Consensus.Peras.Voting.Mock (mkMockBoundedPerasEpochContext)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB (SerialiseDiskConstraints)
 import Ouroboros.Consensus.Storage.ImmutableDB (simpleChunkInfo)
@@ -363,10 +361,6 @@ instance Serialise LeiosTestChainDepState where
 
 newtype instance Ticked LeiosTestChainDepState
   = TickedLeiosTestChainDepState LeiosTestChainDepState
-
-instance ChainDepStateSupportsPeras LeiosTestChainDepState
-
-instance ChainDepStateSupportsPeras (Ticked LeiosTestChainDepState)
 
 data LeiosTestInvalidHeader = LeiosTestInvalidHeader
   deriving stock (Eq, Show, Generic)
@@ -644,15 +638,16 @@ instance LedgerSupportsProtocol LeiosTestBlock where
   ledgerViewForecastAt cfg st =
     constantForecastInRange (Just (ltlcForecastRange cfg)) (ltlcLeios cfg) (getTipSlot st)
 
-instance LedgerStateSupportsPeras (LedgerState LeiosTestBlock)
-
-instance LedgerStateSupportsPeras (Ticked LedgerState LeiosTestBlock)
-
 instance StateSupportsPerasEpochContext LeiosTestBlock where
   type MaybeEraIndexedEpochToPerasRoundInfo LeiosTestBlock = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith mkMockPerasVotingCommitteeInput
+  mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
+    mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
+  mkPerasParamsFromLedger _ _ = Right defaultPerasParams
+  mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
 
 -- | A mock, as for 'Test.Util.TestBlock.TestBlock'.
 instance BlockSupportsPeras LeiosTestBlock where
