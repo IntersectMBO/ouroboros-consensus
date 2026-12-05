@@ -1,4 +1,6 @@
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE TypeApplications #-}
 
 -- | A forged Dijkstra block announces the endorser block that 'forgeBlock'
@@ -6,12 +8,18 @@
 module Test.Consensus.Shelley.Forge (tests) where
 
 import qualified Cardano.Crypto.Hash as Hash
+import qualified Cardano.Ledger.Alonzo.Rules as Alonzo (AlonzoUtxoEvent (..), AlonzoUtxowEvent (..))
 import Cardano.Ledger.BaseTypes (StrictMaybe (..))
 import qualified Cardano.Ledger.BaseTypes as SL (Globals (..), ProtVer (..))
 import Cardano.Ledger.Block (EbReferencesAnnouncement (..))
 import Cardano.Ledger.Coin (Coin (..))
 import Cardano.Ledger.Core (bodyTxL, feeTxBodyL, outputsTxBodyL, ppProtocolVersionL)
+import Cardano.Ledger.Dijkstra (DijkstraEra, InvalidEndorserBlockReferences (..))
 import Cardano.Ledger.Dijkstra.PParams (ppMaxEndorserBlockReferencesSizeL)
+import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
+  ( DijkstraLedgerEvent (..)
+  , EbPredFailure (..)
+  )
 import Cardano.Ledger.Hashes (HASH, extractHash, originalBytes, unsafeMakeSafeHash)
 import Cardano.Ledger.MemoBytes (getMemoRawType)
 import Cardano.Ledger.MempoolTx (unwrapMempoolTx)
@@ -26,18 +34,20 @@ import Cardano.Ledger.Shelley.LedgerState
   , lsLastEbAnnouncementL
   , nesEsL
   )
+import qualified Cardano.Ledger.Shelley.Rules as Shelley (ShelleyUtxowEvent (..))
 import Cardano.Ledger.State (EbAnnouncement (..))
-import Cardano.Ledger.TxIn (TxIn (..))
+import Cardano.Ledger.TxIn (TxId (..), TxIn (..))
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
 import qualified Cardano.Protocol.TPraos.OCert as SL (KESPeriod (..))
 import Cardano.Slotting.EpochInfo (fixedEpochInfo)
+import Control.Exception (evaluate, try)
 import Control.Tracer (nullTracer)
 import qualified Data.ByteString as BS
 import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Sequence.Strict as StrictSeq
-import Lens.Micro ((&), (.~), (^.))
+import Lens.Micro ((%~), (&), (.~), (^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (slotLengthFromSec)
 import Ouroboros.Consensus.Config
@@ -45,15 +55,17 @@ import Ouroboros.Consensus.Config
   , TopLevelConfig (..)
   , emptyCheckpointsMap
   )
+import Ouroboros.Consensus.Ledger.Basics (ComputeLedgerEvents (..), LedgerResult (..))
 import Ouroboros.Consensus.Ledger.Tables
   ( CanStowLedgerTables (..)
   , HasLedgerTables (..)
   , LedgerTables (..)
   )
-import Ouroboros.Consensus.Ledger.Tables.MapKind (EmptyMK, ValuesMK (..))
-import Ouroboros.Consensus.Ledger.Tables.Utils (applyDiffs)
+import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK, ValuesMK (..))
+import Ouroboros.Consensus.Ledger.Tables.Utils (applyDiffs, forgetLedgerTables)
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
+  , ForgedEndorserBlock
   , LeiosPoint (..)
   , LeiosTx (..)
   , SerialisedEndorserBlock (..)
@@ -83,6 +95,7 @@ import Ouroboros.Consensus.Shelley.Ledger
   , GenTx (..)
   , LedgerState (..)
   , ShelleyLedgerConfig (..)
+  , ShelleyLedgerEvent (..)
   , Ticked (..)
   , Validated (..)
   , mkShelleyBlockConfig
@@ -112,6 +125,12 @@ tests =
     , testProperty
         "the announced endorser block applies its transactions"
         prop_appliesEndorserBlock
+    , testProperty
+        "applying an endorser block with events gives the same state, and each transaction's deposits"
+        prop_endorserBlockEvents
+    , testProperty
+        "an endorser block with bad references is rejected the same way with and without events"
+        prop_rejectsBadReferences
     ]
 
 prop_announcesEb :: Property
@@ -152,25 +171,12 @@ prop_appliesEndorserBlock =
       (cfg, ForgeBlockResult blk (Just forged)) <- forgeWith coreNode ebTxs
       SJust ann <- pure $ announcement blk
       let announcing = announcedIn (blockSlot blk) ann exampleLedgerState
-      Right after <-
-        applyEndorserBlock
-          (topLevelConfigLedger cfg)
-          readExampleValues
-          (serialise forged)
-          announcing
+      Right LedgerResult{lrResult = after} <-
+        applyForgedEb OmitLedgerEvents cfg forged announcing
       pure $
         recordsAnnouncement blk ann announcing
           .&&. createsOutputs ebTxs after
  where
-  genEbTxs = map withExampleOutput . flip take distinctTxs <$> genNumEbTxs
-
-  readExampleValues _keys = pure $ projectLedgerTables exampleValues
-
-  serialise forged =
-    MkSerialisedEndorserBlock
-      (serialiseEndorserBlock (forgedEbBody forged))
-      (MkLeiosTx <$> toList (forgedEbTxs forged))
-
   recordsAnnouncement blk ann announcing =
     ledgerAnnouncedLeiosPoint announcing
       === Just (MkLeiosPoint (blockSlot blk) (extractHash (ebReferencesAnnouncementHash ann)))
@@ -182,6 +188,133 @@ prop_appliesEndorserBlock =
               & counterexample ("output of " <> show txid <> " missing")
           | ShelleyTx txid _ <- ebTxs
           ]
+
+-- | Asking for ledger events changes only the events, not the result.
+--
+-- With 'OmitLedgerEvents', as the LedgerDB applies it, an endorser block gives
+-- no events. With 'ComputeLedgerEvents', it gives the same ledger state and
+-- UTxO, and one 'TotalDeposits' event for each of its transactions, in order.
+prop_endorserBlockEvents :: Property
+prop_endorserBlockEvents =
+  forAllBlind (genCoreNode (SL.KESPeriod 0)) $ \coreNode ->
+    forAll genEbTxs $ \ebTxs -> ioProperty $ do
+      (cfg, ForgeBlockResult blk (Just forged)) <- forgeWith coreNode ebTxs
+      SJust ann <- pure $ announcement blk
+      let announcing = announcedIn (blockSlot blk) ann exampleLedgerState
+      Right LedgerResult{lrEvents = omitted, lrResult = withoutEvents} <-
+        applyForgedEb OmitLedgerEvents cfg forged announcing
+      Right LedgerResult{lrEvents = events, lrResult = withEvents} <-
+        applyForgedEb ComputeLedgerEvents cfg forged announcing
+      pure $
+        conjoin
+          [ counterexample "events without ComputeLedgerEvents" $ null omitted
+          , counterexample "the state differs with events" $
+              forgetLedgerTables withEvents === forgetLedgerTables withoutEvents
+          , counterexample "the UTxO differs with events" $
+              utxoAfter withEvents === utxoAfter withoutEvents
+          , counterexample "the deposit events are not the transactions' own, in order" $
+              [ h
+              | ShelleyLedgerEventEB
+                  (Dijkstra.UtxowEvent (Alonzo.WrappedShelleyEraEvent (Shelley.UtxoEvent (Alonzo.TotalDeposits h _)))) <-
+                  events
+              ]
+                === [h | ShelleyTx (TxId h) _ <- ebTxs]
+          ]
+ where
+  utxoAfter = getValuesMK . getLedgerTables . projectLedgerTables . applyDiffs exampleValues
+
+-- | A bad endorser block is rejected the same way with and without events.
+--
+-- With events, the references are checked by our copy of the ledger's checks.
+-- This makes sure the copy matches the ledger: not announced, wrong hash, and
+-- already applied.
+prop_rejectsBadReferences :: Property
+prop_rejectsBadReferences =
+  forAllBlind (genCoreNode (SL.KESPeriod 0)) $ \coreNode ->
+    forAll genEbTxs $ \ebTxs -> ioProperty $ do
+      (cfg, ForgeBlockResult blk (Just forged)) <- forgeWith coreNode ebTxs
+      SJust ann <- pure $ announcement blk
+      let announcing = announcedIn (blockSlot blk) ann exampleLedgerState
+          check (name, st, expected) = do
+            omitted <- rejection OmitLedgerEvents cfg forged st
+            computed <- rejection ComputeLedgerEvents cfg forged st
+            pure $
+              counterexample name $
+                conjoin
+                  [ counterexample "not the expected failure without events" $
+                      fmap (map expected) omitted === Just [True]
+                  , counterexample "different failures with events" $
+                      computed === omitted
+                  ]
+      conjoin
+        <$> mapM
+          check
+          [
+            ( "not announced"
+            , withAnnouncement (const SNothing) announcing
+            , \case Dijkstra.EbWasNotAnnouncedInEB{} -> True; _ -> False
+            )
+          ,
+            ( "announced with another hash"
+            , announcedIn (blockSlot blk) ann{ebReferencesAnnouncementHash = otherHash} exampleLedgerState
+            , \case Dijkstra.EbAnnouncementHashMismatchInEB{} -> True; _ -> False
+            )
+          ,
+            ( "already applied"
+            , withAnnouncement (fmap (\a -> a{ebIsApplied = True})) announcing
+            , \case Dijkstra.EbAlreadyAppliedInEB{} -> True; _ -> False
+            )
+          ]
+ where
+  withAnnouncement f st =
+    st{shelleyLedgerState = shelleyLedgerState st & nesEsL . esLStateL . lsLastEbAnnouncementL %~ f}
+
+  otherHash = unsafeMakeSafeHash (Hash.castHash (Hash.hashWith @HASH id (BS.singleton 1)))
+
+-- | Why the endorser block is rejected, or 'Nothing' if it applies.
+--
+-- The rejection is thrown only once the result is used, so it is used inside
+-- the 'try'.
+rejection ::
+  ComputeLedgerEvents ->
+  TopLevelConfig StandardDijkstraBlock ->
+  ForgedEndorserBlock ->
+  LedgerState StandardDijkstraBlock EmptyMK ->
+  IO (Maybe [Dijkstra.EbPredFailure DijkstraEra])
+rejection evs cfg forged st = do
+  result <- try $ do
+    Right LedgerResult{lrEvents, lrResult} <- applyForgedEb evs cfg forged st
+    _ <- evaluate (length lrEvents)
+    evaluate (shelleyLedgerState lrResult)
+  pure $ case result of
+    Left (InvalidEndorserBlockReferences failures _) -> Just (toList failures)
+    Right _ -> Nothing
+
+-- | Transactions for an endorser block that applies on the example ledger
+-- state.
+genEbTxs :: Gen [GenTx StandardDijkstraBlock]
+genEbTxs = map withExampleOutput . flip take distinctTxs <$> genNumEbTxs
+
+-- | Apply the endorser block forged with a block, on the state that block left.
+applyForgedEb ::
+  ComputeLedgerEvents ->
+  TopLevelConfig StandardDijkstraBlock ->
+  ForgedEndorserBlock ->
+  LedgerState StandardDijkstraBlock EmptyMK ->
+  IO
+    ( Either
+        ApplyEndorserBlockError
+        (LedgerResult StandardDijkstraBlock (LedgerState StandardDijkstraBlock DiffMK))
+    )
+applyForgedEb evs cfg forged =
+  applyEndorserBlock
+    evs
+    (topLevelConfigLedger cfg)
+    (\_keys -> pure $ projectLedgerTables exampleValues)
+    ( MkSerialisedEndorserBlock
+        (serialiseEndorserBlock (forgedEbBody forged))
+        (MkLeiosTx <$> toList (forgedEbTxs forged))
+    )
 
 -- | The transaction, paying out a copy of the example UTxO's output, so that
 -- applying it changes the UTxO.
