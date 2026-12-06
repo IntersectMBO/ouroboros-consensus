@@ -171,7 +171,7 @@ testCsj description adversariesFlag numHonestSchedules = do
           headerHonestDownloadEvents =
             mapMaybe
               ( \case
-                  TraceChainSyncClientEvent pid (TraceDownloadedHeader hdr)
+                  TraceChainSyncClientEvent pid (TraceDownloadedHeader hdr _)
                     | not (isNewerThanJumpSizeFromTip gt hdr)
                     , Peers.HonestPeer _ <- pid ->
                         Just (pid, hdr)

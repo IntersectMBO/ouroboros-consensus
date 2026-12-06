@@ -458,9 +458,9 @@ traceChainDBEventTestBlockWith ::
 traceChainDBEventTestBlockWith tracer = \case
   ChainDB.TraceAddBlockEvent event ->
     case event of
-      AddedToCurrentChain _ _ _ newFragment _ ->
+      AddedToCurrentChain _ _ _ newFragment _ _ ->
         trace $ "Added to current chain; now: " ++ terseHFragment newFragment
-      SwitchedToAFork _ _ _ newFragment _ ->
+      SwitchedToAFork _ _ _ newFragment _ _ ->
         trace $ "Switched to a fork; now: " ++ terseHFragment newFragment
       StoreButDontChange point ->
         trace $ "Did not select block due to LoE: " ++ terseRealPoint point
@@ -506,7 +506,7 @@ traceChainSyncClientEventTestBlockWith pid tracer = \case
     trace $ "Accessing " ++ show slot ++ ", previously beyond forecast horizon"
   TraceValidatedHeader header ->
     trace $ "Validated header: " ++ terseHeader header
-  TraceDownloadedHeader header ->
+  TraceDownloadedHeader header _ ->
     trace $ "Downloaded header: " ++ terseHeader header
   TraceGaveLoPToken didGive header bestBlockNo ->
     trace $

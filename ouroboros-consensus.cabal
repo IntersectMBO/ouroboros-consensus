@@ -525,6 +525,7 @@ library tracing
     cardano-protocol,
     cardano-protocol-tpraos,
     cardano-slotting,
+    cardano-strict-containers,
     containers,
     deepseq,
     kes-agent,

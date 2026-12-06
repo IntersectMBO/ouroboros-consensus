@@ -199,7 +199,7 @@ instance
   LogFormatting (ChainSync.TraceChainSyncClientEvent blk)
   where
   forHuman = \case
-    ChainSync.TraceDownloadedHeader pt ->
+    ChainSync.TraceDownloadedHeader pt _ ->
       mconcat
         [ "While following a candidate chain, we rolled forward by downloading a"
         , " header. "
@@ -273,10 +273,11 @@ instance
         JumpToGoodPoint ji -> ji
 
   forMachine dtal = \case
-    ChainSync.TraceDownloadedHeader h ->
+    ChainSync.TraceDownloadedHeader h leios ->
       mconcat
         [ "kind" .= String "DownloadedHeader"
         , tipToObject (tipFromHeader h)
+        , forMachine dtal leios
         ]
     ChainSync.TraceRolledBack tip ->
       mconcat
