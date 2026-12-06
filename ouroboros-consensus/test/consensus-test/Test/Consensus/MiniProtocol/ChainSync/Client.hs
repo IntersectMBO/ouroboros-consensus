@@ -1220,7 +1220,7 @@ tickArrivalTimeStats events =
 -- codomain: it might overlap with the 'someEarlyTATs' field
 tickArrivalTimes :: [TraceEvent] -> TickArrivalTimeStats (Set.Set Tick)
 tickArrivalTimes = foldMap $ \case
-  (n, now, Left (TraceDownloadedHeader hdr)) ->
+  (n, now, Left (TraceDownloadedHeader hdr _)) ->
     let onset = toOnset (blockSlot hdr)
         thisTick = Set.singleton n
      in if now < onset
