@@ -650,7 +650,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
                   now <- systemTimeCurrent systemTime
                   res <- timeout (max 0 $ realToFrac (onset `diffRelTime` now)) $ do
                     applied <- applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure lsBefore
-                    for applied $ \st ->
+                    for applied $ \(st, _totals) ->
                       evaluate . prependDiffs st $
                         applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
                   case res of

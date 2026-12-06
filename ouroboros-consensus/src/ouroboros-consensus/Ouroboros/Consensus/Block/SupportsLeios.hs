@@ -13,6 +13,7 @@ module Ouroboros.Consensus.Block.SupportsLeios
   , ValidationSummary (..)
   , ValidationResult (..)
   , OnTxValidated
+  , TxsTotals (..)
   , ValidationInfo (..)
   , WhetherContinue (..)
   ) where
@@ -22,6 +23,7 @@ import Cardano.Ledger.Binary (DecoderError)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Typeable (Typeable, cast)
+import Data.Word (Word64)
 import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
@@ -48,14 +50,18 @@ class BlockSupportsLeios blk where
   --
   -- The endorser block decodes in the era of the state, which is at the slot
   -- of the block that announced it. The action applies it, so a caller can
-  -- bound the work.
+  -- bound the work. It yields the totals of its transactions too.
   applyEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->
     ReadLedgerTables m blk ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
+    m (Either ApplyEndorserBlockError (LedgerState blk DiffMK, TxsTotals))
+
+  -- | The totals of the transactions in the body of a block.
+  blockTxsTotals :: blk -> TxsTotals
+  blockTxsTotals _blk = mempty
 
   -- | Validate the endorser block the tip of the ledger state
   -- announced, to vote for it: check the block against what one may hold,
@@ -72,6 +78,25 @@ class BlockSupportsLeios blk where
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
     m ValidationResult
+
+-- | The sizes of some transactions in each dimension of block capacity.
+--
+-- TODO Total their reference script bytes too, which the ledger no longer
+-- totals for a block outside its LEDGERS rule.
+data TxsTotals = MkTxsTotals
+  { totalTxs :: !Word64
+  , totalTxBytes :: !Word64
+  , totalTxExUnitsMem :: !Word64
+  , totalTxExUnitsSteps :: !Word64
+  }
+  deriving (Eq, Show)
+
+instance Semigroup TxsTotals where
+  MkTxsTotals a b c d <> MkTxsTotals a' b' c' d' =
+    MkTxsTotals (a + a') (b + b') (c + c') (d + d')
+
+instance Monoid TxsTotals where
+  mempty = MkTxsTotals 0 0 0 0
 
 -- | How validating an endorser block ended, and what it validated until then.
 data ValidationResult = MkValidationResult
@@ -160,7 +185,7 @@ defaultApplyEndorserBlock ::
   ReadLedgerTables m blk ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
+  m (Either ApplyEndorserBlockError (LedgerState blk DiffMK, TxsTotals))
 defaultApplyEndorserBlock _cfg _readTables _serialised _st =
   pure $ Left NotSupportedApplyEndorserBlock
 

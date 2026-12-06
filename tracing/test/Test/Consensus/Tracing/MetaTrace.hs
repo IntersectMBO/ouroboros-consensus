@@ -224,7 +224,6 @@ knownUndocumented :: Set.Set (String, Text.Text)
 knownUndocumented =
   Set.fromList
     [ ("BlockFetch.TraceFetchClientState", "CompletedBlockFetch")
-    , ("ChainDB.TraceEvent", "AddBlockEvent.AddBlockValidation.UpdateLedgerDb")
     , ("ChainDB.TraceEvent", "AddBlockEvent.AddedReprocessLoEBlocksToQueue")
     , ("ChainDB.TraceEvent", "AddBlockEvent.ChainSelectionLoEDebug")
     , ("ChainDB.TraceEvent", "AddBlockEvent.PoppedBlockFromQueue")
@@ -242,7 +241,6 @@ knownUndocumented =
     , ("ChainDB.TraceEvent", "ImmDbEvent.ChunkValidation.StartedValidatingChunk")
     , ("ChainDB.TraceEvent", "ImmDbEvent.ChunkValidation.ValidatedChunk")
     , ("ChainDB.TraceEvent", "ImmDbEvent.DBAlreadyClosed")
-    , ("ChainDB.TraceEvent", "InitChainSelEvent.Validation.UpdateLedgerDb")
     , ("ChainDB.TraceEvent", "IteratorEvent.UnknownRangeRequested.ForkTooOld")
     , ("ChainDB.TraceEvent", "IteratorEvent.UnknownRangeRequested.MissingBlock")
     , ("KESAgentClientTrace", "KESAgentClientException")

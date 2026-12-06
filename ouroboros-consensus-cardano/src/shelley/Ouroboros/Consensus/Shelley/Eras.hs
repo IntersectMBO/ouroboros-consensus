@@ -160,7 +160,8 @@ class
   getShelleyEraPerasRoundLength _ = NoPerasEnabled
 
 data ConwayEraGovDict era where
-  ConwayEraGovDict :: (CG.ConwayEraGov era, CG.ConwayEraCertState era) => ConwayEraGovDict era
+  ConwayEraGovDict ::
+    (CG.ConwayEraGov era, CG.ConwayEraCertState era, L.AlonzoEraTx era) => ConwayEraGovDict era
 
 -- | What the Leios protocol needs to know about an era. Only an era that
 -- supports Leios has one.
@@ -175,6 +176,7 @@ data LeiosEraDict era where
     , Show (Dijkstra.EbPredFailure era)
     , Core.InjectRuleFailure "BBODY" Dijkstra.DijkstraBbodyPredFailure era
     , EraEndorserBlockReBuilder era
+    , L.AlonzoEraTx era
     ) =>
     LeiosEraDict era
 

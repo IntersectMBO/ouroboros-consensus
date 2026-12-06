@@ -152,7 +152,7 @@ prop_appliesEndorserBlock =
       (cfg, ForgeBlockResult blk (Just forged)) <- forgeWith coreNode ebTxs
       SJust ann <- pure $ announcement blk
       let announcing = announcedIn (blockSlot blk) ann exampleLedgerState
-      Right after <-
+      Right (after, totals) <-
         applyEndorserBlock
           (topLevelConfigLedger cfg)
           readExampleValues
@@ -161,6 +161,7 @@ prop_appliesEndorserBlock =
       pure $
         recordsAnnouncement blk ann announcing
           .&&. createsOutputs ebTxs after
+          .&&. totalTxs totals === fromIntegral (length ebTxs)
  where
   genEbTxs = map withExampleOutput . flip take distinctTxs <$> genNumEbTxs
 
