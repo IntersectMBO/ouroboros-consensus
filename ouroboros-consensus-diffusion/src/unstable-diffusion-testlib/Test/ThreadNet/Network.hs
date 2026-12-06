@@ -821,16 +821,16 @@ runThreadNetwork
             (ChainDB.AddBlockValidation (ChainDB.InvalidBlock e p)) ->
               traceWith invalidTracer (p, e)
           ChainDB.TraceAddBlockEvent
-            (ChainDB.AddedBlockToVolatileDB p bno IsNotEBB FallingEdge) ->
+            (ChainDB.AddedBlockToVolatileDB p bno IsNotEBB _ FallingEdge) ->
               traceWith addTracer (p, bno)
           ChainDB.TraceAddBlockEvent
-            (ChainDB.AddedToCurrentChain events p _old new _) ->
+            (ChainDB.AddedToCurrentChain events p _old new _ _) ->
               let (warnings, updates) = partitionLedgerEvents events
                in assertWithMsg (noWarnings warnings) $ do
                     mapM_ (traceWith updatesTracer) updates
                     traceWith selTracer (ChainDB.newTipPoint p, prj new)
           ChainDB.TraceAddBlockEvent
-            (ChainDB.SwitchedToAFork events p _old new _) ->
+            (ChainDB.SwitchedToAFork events p _old new _ _) ->
               let (warnings, updates) = partitionLedgerEvents events
                in assertWithMsg (noWarnings warnings) $ do
                     mapM_ (traceWith updatesTracer) updates
@@ -1003,7 +1003,7 @@ runThreadNetwork
         instrumentationTracers =
           nullTracers
             { chainSyncClientTracer = mkTracer $ \case
-                TraceLabelPeer _ (CSClient.TraceDownloadedHeader hdr) ->
+                TraceLabelPeer _ (CSClient.TraceDownloadedHeader hdr _) ->
                   case blockPoint hdr of
                     GenesisPoint -> pure ()
                     BlockPoint s h ->
