@@ -344,10 +344,13 @@ instance
     ReadLedgerTables m (HardForkBlock xs) ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK))
+    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK, TxsTotals))
   applyEndorserBlock cfg readTables serialised (HardForkLedgerState st) =
-    unComp . fmap HardForkLedgerState . sequenceHardForkState $
-      hcizipWith proxySingle applyIn cfgs st
+    fmap (fmap (\(totals, st') -> (HardForkLedgerState st', totals)))
+      . unComp
+      . unComp
+      . sequenceHardForkState
+      $ hcizipWith proxySingle applyIn cfgs st
    where
     cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
 
@@ -356,14 +359,23 @@ instance
       Index xs x ->
       WrapLedgerConfig x ->
       Flip LedgerState EmptyMK x ->
-      ((m :.: Either ApplyEndorserBlockError) :.: Flip LedgerState DiffMK) x
+      (((m :.: Either ApplyEndorserBlockError) :.: (,) TxsTotals) :.: Flip LedgerState DiffMK) x
     applyIn idx (WrapLedgerConfig cfg') (Flip st') =
-      Comp . Comp . fmap (fmap Flip) $
+      Comp . Comp . Comp . fmap (fmap (\(st'', totals) -> (totals, Flip st''))) $
         applyEndorserBlock
           cfg'
           (readTablesOfEra idx readTables)
           serialised
           st'
+
+  -- The state is in the era before the block's at an era boundary, before the
+  -- tick translates it. The first block of an era counts no transactions then.
+  blockTxsTotals (HardForkLedgerState st) (HardForkBlock (OneEraBlock blk)) =
+    case State.match blk st of
+      Left _mismatch -> mempty
+      Right matched ->
+        hcollapse $
+          hcmap proxySingle (\(Pair (I b) (Flip st')) -> K (blockTxsTotals st' b)) (State.tip matched)
 
   validateEndorserBlock ::
     forall m.

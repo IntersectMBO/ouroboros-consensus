@@ -437,6 +437,7 @@ switch withForkerAtFromTip evs cfg numRollbacks trace newBlocks doResolve doReso
     ePush <-
       applyThenPushMany
         (trace . StartedPushingBlockToTheLedgerDb start goal)
+        (\pt totals -> trace $ PushedBlockToTheLedgerDb pt totals)
         evs
         cfg
         (NE.toList newBlocks)
@@ -483,7 +484,7 @@ applyBlock ::
   Forker m blk ->
   ResolveBlock m blk ->
   ResolveEndorserBlock m ->
-  m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK))
+  m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK, TxsTotals))
 applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
   ReapplyVal b ->
     withValues b (return . Right . tickThenReapply evs cfg b)
@@ -507,11 +508,12 @@ applyBlock evs cfg ap fo doResolveBlock doResolveEb = case ap of
     ( ExtLedgerState blk ValuesMK ->
       m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK))
     ) ->
-    m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK))
+    m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK, TxsTotals))
   withValues blk f = do
     l <- atomically $ forkerGetLedgerState fo
-    (vs, ebDiffs) <- applyEndorserBlockIfCertified cfg doResolveEb (forkerReadTables fo) blk l
-    fmap (maybe id prependDiffs ebDiffs) <$> f vs
+    (vs, eb) <- applyEndorserBlockIfCertified cfg doResolveEb (forkerReadTables fo) blk l
+    let totals = foldMap snd eb <> blockTxsTotals (ledgerState vs) blk
+    fmap (\st -> (maybe id (prependDiffs . fst) eb st, totals)) <$> f vs
 
 -- | Prepare to apply a block on a state.
 --
@@ -529,8 +531,9 @@ applyEndorserBlockIfCertified ::
   m
     ( -- The resulting ledger state with values loaded for blk.
       ExtLedgerState blk ValuesMK
-    , -- The differences of the endorser block, if blk certifies one.
-      Maybe (ExtLedgerState blk DiffMK)
+    , -- The differences of the endorser block and the totals of its
+      -- transactions, if blk certifies one.
+      Maybe (ExtLedgerState blk DiffMK, TxsTotals)
     )
 applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
   case ledgerAnnouncedLeiosPoint (ledgerState st) <* blockLeiosCert blk of
@@ -539,11 +542,11 @@ applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
       pure (st `withLedgerTables` values, Nothing)
     Just point -> do
       serialised <- doResolveEb point
-      ebDiffs <-
+      (ebDiffs, totals) <-
         applyEndorserBlock (configLedger (getExtLedgerCfg cfg)) readTables serialised (ledgerState st)
           >>= either (throwIO . ExnCannotApplyEndorserBlock point) pure
       let ebSt = st{ledgerState = ebDiffs}
-      pure (forgetLedgerTables ebSt `withLedgerTables` emptyLedgerTables, Just ebSt)
+      pure (forgetLedgerTables ebSt `withLedgerTables` emptyLedgerTables, Just (ebSt, totals))
  where
   keys = getBlockKeySets blk
 
@@ -557,12 +560,12 @@ applyThenPush ::
   Forker m blk ->
   ResolveBlock m blk ->
   ResolveEndorserBlock m ->
-  m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK))
+  m (Either (AnnLedgerError ExtLedgerState blk) (ExtLedgerState blk DiffMK, TxsTotals))
 applyThenPush evs cfg ap fo doResolve doResolveEb = do
   eLerr <- applyBlock evs cfg ap fo doResolve doResolveEb
   case eLerr of
     Left err -> pure (Left err)
-    Right st -> Right st <$ forkerPush fo st
+    Right (st, totals) -> Right (st, totals) <$ forkerPush fo st
 
 -- | Apply and push a sequence of blocks (oldest first), and return their
 -- headers, anchored where the forker started.
@@ -575,6 +578,7 @@ applyThenPushMany ::
   , HasHardForkHistory blk
   ) =>
   (Pushing blk -> m ()) ->
+  (RealPoint blk -> TxsTotals -> m ()) ->
   ComputeLedgerEvents ->
   LedgerCfg ExtLedgerState blk ->
   [(Header blk, Ap m ExtLedgerState blk)] ->
@@ -582,7 +586,7 @@ applyThenPushMany ::
   ResolveBlock m blk ->
   ResolveEndorserBlock m ->
   m (Either (AnnLedgerError ExtLedgerState blk) (AnchoredFragment (HeaderWithTime blk)))
-applyThenPushMany trace evs cfg aps fo doResolveBlock doResolveEb = do
+applyThenPushMany trace tracePushed evs cfg aps fo doResolveBlock doResolveEb = do
   start <- atomically $ forkerGetLedgerState fo
   pushAndTrace (AF.Empty (anchorOf start)) (chainDepOf start) aps
  where
@@ -601,7 +605,8 @@ applyThenPushMany trace evs cfg aps fo doResolveBlock doResolveEb = do
     res <- applyThenPush evs cfg ap fo doResolveBlock doResolveEb
     case res of
       Left err -> pure (Left err)
-      Right st -> do
+      Right (st, totals) -> do
+        tracePushed (toRealPoint ap) totals
         -- The state the block produced can translate the block's slot, which
         -- is that state's tip slot, and gives the ledger view at that slot,
         -- since the view is a property of the slot.
@@ -722,6 +727,10 @@ data TraceValidateEvent blk
       (PushGoal blk)
       -- | Point which block we are about to push
       !(Pushing blk)
+  | -- | Event fired when we pushed a block to a forker, with the totals of the
+    -- transactions it applied, its own and those of the endorser block it
+    -- certifies.
+    PushedBlockToTheLedgerDb !(RealPoint blk) !TxsTotals
   deriving (Show, Eq, Generic)
 
 {-------------------------------------------------------------------------------
