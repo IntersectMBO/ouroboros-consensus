@@ -177,6 +177,8 @@ data LeiosEraDict era where
     , Core.InjectRuleFailure "BBODY" Dijkstra.DijkstraBbodyPredFailure era
     , EraEndorserBlockBuilder era
     , EraEndorserBlockReBuilder era
+    , L.AlonzoEraTx era
+    , L.BabbageEraTxBody era
     ) =>
     LeiosEraDict era
 

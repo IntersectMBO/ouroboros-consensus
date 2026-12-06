@@ -679,7 +679,7 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
       Just closure ->
         applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure (ledgerState unticked) >>= \case
           Left _ -> pure Nothing
-          Right st ->
+          Right (st, _totals) ->
             pure . Just . prependDiffs st $
               applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
 

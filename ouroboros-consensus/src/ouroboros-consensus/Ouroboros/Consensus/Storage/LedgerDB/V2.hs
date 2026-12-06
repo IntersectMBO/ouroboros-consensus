@@ -242,7 +242,7 @@ mkInternals ldb h snapManager =
                   blk
                   st
               let st' =
-                    maybe id prependDiffs ebDiffs $
+                    maybe id (prependDiffs . fst) ebDiffs $
                       tickThenReapply
                         (ledgerDbCfgComputeLedgerEvents (ldbCfg env))
                         (ledgerDbCfg $ ldbCfg env)

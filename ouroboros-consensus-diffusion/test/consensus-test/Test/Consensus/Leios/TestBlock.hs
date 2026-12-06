@@ -986,7 +986,7 @@ instance BlockSupportsLeios LeiosTestBlock where
 
   -- The ledger has no transactions, so an endorser block applies nothing,
   -- whatever transactions it references.
-  applyEndorserBlock _cfg _readTables _serialised = pure . Right . convertMapKind
+  applyEndorserBlock _cfg _readTables _serialised st = pure $ Right (convertMapKind st, mempty)
 
   -- An endorser block holds all transactions, asking after each one.
   buildEndorserBlock _cfg onTxTried txs _st = go [] txs

@@ -875,6 +875,7 @@ instance
             , ("issuer_verification_key_hash", tipBlockIssuerVkHashText)
             ]
         ]
+  asMetrics (ChainDB.AddBlockValidation ev') = asMetrics ev'
   asMetrics _ = []
 
 instance MetaTrace (ChainDB.TraceAddBlockEvent blk) where
@@ -1042,6 +1043,8 @@ instance MetaTrace (ChainDB.TraceAddBlockEvent blk) where
       , "Values for hash, parent hash and issuer verification key hash"
       )
     ]
+  metricsDocFor (Namespace out ("AddBlockValidation" : tl)) =
+    metricsDocFor (Namespace out tl :: Namespace (ChainDB.TraceValidationEvent blk))
   metricsDocFor _ = []
 
   documentFor (Namespace _ ["IgnoreBlockOlderThanImmTip"]) =
@@ -1416,7 +1419,9 @@ instance
   forMachine _dtal ChainDB.StartedInitChainSelection =
     mconcat ["kind" .= String "Follower.StartedInitChainSelection"]
 
-  asMetrics (ChainDB.InitChainSelValidation v) = asMetrics v
+  -- The blocks the initial chain selection pushes were counted before the
+  -- node restarted.
+  asMetrics ChainDB.InitChainSelValidation{} = []
   asMetrics ChainDB.InitialChainSelected = []
   asMetrics ChainDB.StartedInitChainSelection = []
 
@@ -1466,8 +1471,6 @@ instance MetaTrace (ChainDB.TraceInitChainSelEvent blk) where
       Nothing
   detailsFor _ _ = Just DNormal
 
-  metricsDocFor (Namespace out ("Validation" : tl)) =
-    metricsDocFor (Namespace out tl :: Namespace (ChainDB.TraceValidationEvent blk))
   metricsDocFor _ = []
 
   documentFor (Namespace _ ["InitialChainSelected"]) =
@@ -1526,6 +1529,14 @@ instance
             <> ". Progress: "
             <> showProgressT (fromIntegral atDiff) (fromIntegral toDiff)
             <> "%"
+  forHuman (ChainDB.UpdateLedgerDbTraceEvent (LedgerDB.PushedBlockToTheLedgerDb pt totals)) =
+    "Pushed ledger state for block "
+      <> renderRealPointAsPhrase pt
+      <> ", applying "
+      <> showT (totalTxs totals)
+      <> " transactions of "
+      <> showT (totalTxBytes totals)
+      <> " bytes"
 
   forMachine dtal (ChainDB.InvalidBlock err pt) =
     mconcat
@@ -1553,19 +1564,61 @@ instance
         , "currentBlock" .= renderRealPoint curr
         , "targetBlock" .= renderRealPoint goal
         ]
+  forMachine
+    _dtal
+    (ChainDB.UpdateLedgerDbTraceEvent (LedgerDB.PushedBlockToTheLedgerDb pt totals)) =
+      mconcat
+        [ "kind" .= String "PushedBlockToTheLedgerDb"
+        , "block" .= renderRealPoint pt
+        , "txs" .= totalTxs totals
+        , "txsBytes" .= totalTxBytes totals
+        , "txsExUnitsMem" .= totalTxExUnitsMem totals
+        , "txsExUnitsSteps" .= totalTxExUnitsSteps totals
+        , "txsRefScriptBytes" .= totalTxRefScriptBytes totals
+        ]
+
+  asMetrics (ChainDB.UpdateLedgerDbTraceEvent (LedgerDB.PushedBlockToTheLedgerDb _pt totals)) =
+    [ CounterM "cumulativeTxs" (Just . fromIntegral $ totalTxs totals)
+    , CounterM "cumulativeTxBytes" (Just . fromIntegral $ totalTxBytes totals)
+    , CounterM "cumulativeTxExUnitsMem" (Just . fromIntegral $ totalTxExUnitsMem totals)
+    , CounterM "cumulativeTxExUnitsSteps" (Just . fromIntegral $ totalTxExUnitsSteps totals)
+    , CounterM "cumulativeTxRefScriptBytes" (Just . fromIntegral $ totalTxRefScriptBytes totals)
+    ]
+  asMetrics _ = []
 
 instance MetaTrace (ChainDB.TraceValidationEvent blk) where
   namespaceFor ChainDB.ValidCandidate{} =
     Namespace [] ["ValidCandidate"]
   namespaceFor ChainDB.InvalidBlock{} =
     Namespace [] ["InvalidBlock"]
-  namespaceFor ChainDB.UpdateLedgerDbTraceEvent{} =
+  namespaceFor (ChainDB.UpdateLedgerDbTraceEvent LedgerDB.StartedPushingBlockToTheLedgerDb{}) =
     Namespace [] ["UpdateLedgerDb"]
+  namespaceFor (ChainDB.UpdateLedgerDbTraceEvent LedgerDB.PushedBlockToTheLedgerDb{}) =
+    Namespace [] ["PushedBlock"]
 
   severityFor (Namespace _ ["ValidCandidate"]) _ = Just Info
   severityFor (Namespace _ ["InvalidBlock"]) _ = Just Error
   severityFor (Namespace _ ["UpdateLedgerDb"]) _ = Just Debug
+  severityFor (Namespace _ ["PushedBlock"]) _ = Just Info
   severityFor _ _ = Nothing
+
+  metricsDocFor (Namespace _ ["PushedBlock"]) =
+    [ ("cumulativeTxs", "Transactions applied by the blocks pushed to the ledger")
+    , ("cumulativeTxBytes", "Bytes of the transactions applied by the blocks pushed to the ledger")
+    ,
+      ( "cumulativeTxExUnitsMem"
+      , "Memory units of the transactions applied by the blocks pushed to the ledger"
+      )
+    ,
+      ( "cumulativeTxExUnitsSteps"
+      , "Step units of the transactions applied by the blocks pushed to the ledger"
+      )
+    ,
+      ( "cumulativeTxRefScriptBytes"
+      , "Reference script bytes of the transactions applied by the blocks pushed to the ledger"
+      )
+    ]
+  metricsDocFor _ = []
 
   documentFor (Namespace _ ["ValidCandidate"]) =
     Just $
@@ -1580,12 +1633,19 @@ instance MetaTrace (ChainDB.TraceValidationEvent blk) where
         , " A point was found to be invalid."
         ]
   documentFor (Namespace _ ["UpdateLedgerDb"]) = Just ""
+  documentFor (Namespace _ ["PushedBlock"]) =
+    Just $
+      mconcat
+        [ "A block was pushed to the ledger, with the totals of the transactions it"
+        , " applied: its own and those of the endorser block it certifies."
+        ]
   documentFor _ = Nothing
 
   allNamespaces =
     [ Namespace [] ["ValidCandidate"]
     , Namespace [] ["InvalidBlock"]
     , Namespace [] ["UpdateLedgerDb"]
+    , Namespace [] ["PushedBlock"]
     ]
 
 --------------------------------------------------------------------------------
