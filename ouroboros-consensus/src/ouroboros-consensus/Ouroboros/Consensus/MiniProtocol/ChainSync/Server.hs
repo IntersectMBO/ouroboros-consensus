@@ -171,6 +171,10 @@ inlineCertifiedEbTxsFollower bcfg ccfg resolveEb getHeaderAt flr = do
       onUpdate = \case
         AddBlock (WithPoint (hdr, stored) pt) -> do
           announced <- readTVarIO announcedVar
+          -- TODO: the LeiosDB uses only the slot to pick where to look for
+          -- the EB. If the node switches forks just before this lookup, it
+          -- can look in the wrong place, not find the EB, and disconnect the
+          -- client. Fix: make the LeiosDB also check the volatile part.
           sent <- inlineCertifiedEbTxs bcfg ccfg resolveEb announced pt hdr stored
           remember (announcedEb hdr)
           pure $ AddBlock (WithPoint sent pt)
