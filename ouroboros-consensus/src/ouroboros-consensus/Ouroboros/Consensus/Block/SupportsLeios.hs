@@ -99,6 +99,33 @@ class BlockSupportsLeios blk where
   inlineEndorserBlockTxs _serialised _blk =
     Left $ DecoderErrorCustom "EndorserBlock" "this block type has no endorser blocks"
 
+  -- | For clients that run their own ledger: apply a block as node-to-client
+  -- ChainSync sends it, in two steps, as the node does.
+  --
+  -- This is the first step: apply the endorser block's transactions from the
+  -- block's body, and return the block without them. Then tick and apply that
+  -- block, as usual.
+  --
+  -- With the hard fork combinator, a block that certifies nothing
+  -- ('blockLeiosCert') comes back as it is, so a client can call this for
+  -- every block.
+  --
+  -- The transactions are not checked against the announcement: the node
+  -- already did, and node-to-client is a trusted local connection.
+  --
+  -- By default this returns 'Left', which suits block types that have no
+  -- endorser blocks.
+  applyInlinedEndorserBlockTxs ::
+    Monad m =>
+    ComputeLedgerEvents ->
+    LedgerConfig blk ->
+    ReadLedgerTables m blk ->
+    blk ->
+    LedgerState blk EmptyMK ->
+    m (Either ApplyEndorserBlockError (LedgerResult blk (LedgerState blk DiffMK), blk))
+  applyInlinedEndorserBlockTxs _evs _cfg _readTables _blk _st =
+    pure $ Left NotSupportedApplyEndorserBlock
+
 -- | How validating an endorser block ended, and what it validated until then.
 data ValidationResult = MkValidationResult
   { validationError :: !(Maybe ValidateEndorserBlockError)
@@ -142,6 +169,8 @@ data ApplyEndorserBlockError
     UndecodableEndorserBlock DecoderError
   | -- | The block type, or the era of the ledger state, has no endorser blocks.
     NotSupportedApplyEndorserBlock
+  | -- | The block is from another era than the ledger state.
+    BlockFromOtherEraApplyEndorserBlock
   deriving (Eq, Show)
 
 -- | Why an endorser block is not one to vote for, as the block type tells.

@@ -12,15 +12,23 @@ import qualified Cardano.Ledger.Alonzo.Rules as Alonzo (AlonzoUtxoEvent (..), Al
 import Cardano.Ledger.BaseTypes (StrictMaybe (..))
 import qualified Cardano.Ledger.BaseTypes as SL (Globals (..), ProtVer (..))
 import Cardano.Ledger.Block (EbReferencesAnnouncement (..))
+import qualified Cardano.Ledger.Block as Ledger (Block (..))
 import Cardano.Ledger.Coin (Coin (..))
-import Cardano.Ledger.Core (bodyTxL, feeTxBodyL, outputsTxBodyL, ppProtocolVersionL)
+import Cardano.Ledger.Core (bodyTxL, feeTxBodyL, hashBlockBody, outputsTxBodyL, ppProtocolVersionL)
 import Cardano.Ledger.Dijkstra (DijkstraEra, InvalidEndorserBlockReferences (..))
 import Cardano.Ledger.Dijkstra.PParams (ppMaxEndorserBlockReferencesSizeL)
 import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
   ( DijkstraLedgerEvent (..)
   , EbPredFailure (..)
   )
-import Cardano.Ledger.Hashes (HASH, extractHash, originalBytes, unsafeMakeSafeHash)
+import Cardano.Ledger.Hashes
+  ( EraIndependentTxBody
+  , HASH
+  , SafeHash
+  , extractHash
+  , originalBytes
+  , unsafeMakeSafeHash
+  )
 import Cardano.Ledger.MemoBytes (getMemoRawType)
 import Cardano.Ledger.MempoolTx (unwrapMempoolTx)
 import qualified Cardano.Ledger.Shelley.API as SL
@@ -60,7 +68,9 @@ import Ouroboros.Consensus.Ledger.Tables
   ( CanStowLedgerTables (..)
   , HasLedgerTables (..)
   , LedgerTables (..)
+  , ReadLedgerTables
   )
+import qualified Ouroboros.Consensus.Ledger.Tables as Tables (TxIn, TxOut)
 import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK, ValuesMK (..))
 import Ouroboros.Consensus.Ledger.Tables.Utils (applyDiffs, forgetLedgerTables)
 import Ouroboros.Consensus.Leios.Types
@@ -94,6 +104,7 @@ import Ouroboros.Consensus.Shelley.Ledger
   ( BigEndianTxIn (..)
   , GenTx (..)
   , LedgerState (..)
+  , ShelleyBlock (..)
   , ShelleyLedgerConfig (..)
   , ShelleyLedgerEvent (..)
   , Ticked (..)
@@ -108,6 +119,7 @@ import Ouroboros.Consensus.Shelley.Ledger.Config
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 import Ouroboros.Consensus.Shelley.Node.Common (ShelleyLeaderCredentials (..))
 import Ouroboros.Consensus.Shelley.Node.Praos (praos2SharedBlockForging)
+import Test.Cardano.Ledger.Dijkstra.Arbitrary (genSmallDijkstraCertBlockBody)
 import Test.Consensus.Shelley.Examples (examplesDijkstra, testShelleyGenesis)
 import Test.Consensus.Shelley.MempoolTx (mkTestShelleyTx)
 import Test.Tasty (TestTree, testGroup)
@@ -131,6 +143,9 @@ tests =
     , testProperty
         "an endorser block with bad references is rejected the same way with and without events"
         prop_rejectsBadReferences
+    , testProperty
+        "a client applying a CertRB as node-to-client sends it gets what the node gets"
+        prop_appliesInlinedCertRb
     ]
 
 prop_announcesEb :: Property
@@ -182,7 +197,7 @@ prop_appliesEndorserBlock =
       === Just (MkLeiosPoint (blockSlot blk) (extractHash (ebReferencesAnnouncementHash ann)))
 
   createsOutputs ebTxs after =
-    let utxo = getValuesMK . getLedgerTables . projectLedgerTables $ applyDiffs exampleValues after
+    let utxo = utxoAfter after
      in conjoin
           [ Map.member (BigEndianTxIn (TxIn txid minBound)) utxo
               & counterexample ("output of " <> show txid <> " missing")
@@ -213,15 +228,73 @@ prop_endorserBlockEvents =
           , counterexample "the UTxO differs with events" $
               utxoAfter withEvents === utxoAfter withoutEvents
           , counterexample "the deposit events are not the transactions' own, in order" $
-              [ h
-              | ShelleyLedgerEventEB
-                  (Dijkstra.UtxowEvent (Alonzo.WrappedShelleyEraEvent (Shelley.UtxoEvent (Alonzo.TotalDeposits h _)))) <-
-                  events
-              ]
-                === [h | ShelleyTx (TxId h) _ <- ebTxs]
+              depositsOf events === [h | ShelleyTx (TxId h) _ <- ebTxs]
           ]
+
+-- | A client that runs its own ledger, such as db-sync, must end up with the
+-- same ledger as the node.
+--
+-- The node applies the endorser block on its own, then the CertRB. The client
+-- gets the CertRB as node-to-client sends it, with the endorser block's
+-- transactions in its body, and applies it with 'applyInlinedEndorserBlockTxs'.
+-- Both must give the same ledger state, UTxO and deposit events. The block
+-- must come back as it is on chain, with no transactions, so the client can
+-- apply it next.
+--
+-- A block that certifies nothing comes back as it is, with no changes.
+prop_appliesInlinedCertRb :: Property
+prop_appliesInlinedCertRb =
+  forAllBlind (genCoreNode (SL.KESPeriod 0)) $ \coreNode ->
+    forAll genEbTxs $ \ebTxs ->
+      forAllBlind (genSmallDijkstraCertBlockBody @DijkstraEra) $ \certBody -> ioProperty $ do
+        (cfg, ForgeBlockResult blk (Just forged)) <- forgeWith coreNode ebTxs
+        SJust ann <- pure $ announcement blk
+        let announcing = announcedIn (blockSlot blk) ann exampleLedgerState
+            -- The block that certifies the endorser block, as the node stores it.
+            certRb = withBody certBody blk
+        Right sent <- pure $ inlineEndorserBlockTxs (serialisedForgedEb forged) certRb
+        Right LedgerResult{lrEvents = nodeEvents, lrResult = node} <-
+          applyForgedEb ComputeLedgerEvents cfg forged announcing
+        Right (LedgerResult{lrEvents = clientEvents, lrResult = client}, bare) <-
+          applyInlined ComputeLedgerEvents cfg sent announcing
+        Right (LedgerResult{lrEvents = omitted, lrResult = clientWithoutEvents}, _) <-
+          applyInlined OmitLedgerEvents cfg sent announcing
+        Right (LedgerResult{lrEvents = noEvents, lrResult = unchanged}, same) <-
+          applyInlined ComputeLedgerEvents cfg blk announcing
+        pure $
+          conjoin
+            [ counterexample "the state differs from the node's" $
+                forgetLedgerTables client === forgetLedgerTables node
+            , counterexample "the UTxO differs from the node's" $
+                utxoAfter client === utxoAfter node
+            , counterexample "the deposit events differ from the node's" $
+                depositsOf clientEvents === depositsOf nodeEvents
+            , counterexample "the state differs without events" $
+                forgetLedgerTables clientWithoutEvents === forgetLedgerTables node
+            , counterexample "events without ComputeLedgerEvents" $ null omitted
+            , counterexample "the block is not back to how the node stores it" $
+                bodyHash bare === bodyHash certRb
+            , counterexample "a block that certifies nothing changed" $
+                conjoin
+                  [ blockHash same === blockHash blk
+                  , bodyHash same === bodyHash blk
+                  , forgetLedgerTables unchanged === forgetLedgerTables announcing
+                  , utxoAfter unchanged === utxoOf exampleValues
+                  , property (null noEvents)
+                  ]
+            ]
  where
-  utxoAfter = getValuesMK . getLedgerTables . projectLedgerTables . applyDiffs exampleValues
+  withBody body blk =
+    let Ledger.Block hdr _ = shelleyBlockRaw blk
+     in blk{shelleyBlockRaw = Ledger.Block hdr body}
+
+  bodyHash blk = let Ledger.Block _ body = shelleyBlockRaw blk in hashBlockBody body
+
+  applyInlined evs cfg =
+    applyInlinedEndorserBlockTxs
+      evs
+      (topLevelConfigLedger cfg)
+      readExampleTables
 
 -- | A bad endorser block is rejected the same way with and without events.
 --
@@ -310,11 +383,24 @@ applyForgedEb evs cfg forged =
   applyEndorserBlock
     evs
     (topLevelConfigLedger cfg)
-    (\_keys -> pure $ projectLedgerTables exampleValues)
-    ( MkSerialisedEndorserBlock
-        (serialiseEndorserBlock (forgedEbBody forged))
-        (MkLeiosTx <$> toList (forgedEbTxs forged))
-    )
+    readExampleTables
+    (serialisedForgedEb forged)
+
+-- | The IDs of the transactions applied, in order.
+depositsOf :: [ShelleyLedgerEvent DijkstraEra] -> [SafeHash EraIndependentTxBody]
+depositsOf events =
+  [ h
+  | ShelleyLedgerEventEB
+      (Dijkstra.UtxowEvent (Alonzo.WrappedShelleyEraEvent (Shelley.UtxoEvent (Alonzo.TotalDeposits h _)))) <-
+      events
+  ]
+
+-- | The endorser block forged with a block, as the LeiosDB stores it.
+serialisedForgedEb :: ForgedEndorserBlock -> SerialisedEndorserBlock
+serialisedForgedEb forged =
+  MkSerialisedEndorserBlock
+    (serialiseEndorserBlock (forgedEbBody forged))
+    (MkLeiosTx <$> toList (forgedEbTxs forged))
 
 -- | The transaction, paying out a copy of the example UTxO's output, so that
 -- applying it changes the UTxO.
@@ -323,7 +409,7 @@ withExampleOutput (ShelleyTx _ tx) =
   mkTestShelleyTx $
     unwrapMempoolTx tx & bodyTxL . outputsTxBodyL .~ StrictSeq.fromList exampleTxOuts
  where
-  exampleTxOuts = Map.elems . getValuesMK . getLedgerTables $ projectLedgerTables exampleValues
+  exampleTxOuts = Map.elems $ utxoOf exampleValues
 
 -- | The example ledger state, recording that the block in the given slot
 -- announced this endorser block.
@@ -361,6 +447,26 @@ exampleLedgerState =
 -- | The UTxO of the example ledger state.
 exampleValues :: LedgerState StandardDijkstraBlock ValuesMK
 exampleValues = unstowLedgerTables exampleLedgerState
+
+-- | Read the ledger tables from the example UTxO.
+readExampleTables :: ReadLedgerTables IO StandardDijkstraBlock
+readExampleTables _keys = pure $ projectLedgerTables exampleValues
+
+-- | The UTxO of a ledger state.
+utxoOf ::
+  LedgerState StandardDijkstraBlock ValuesMK ->
+  Map.Map
+    (Tables.TxIn StandardDijkstraBlock)
+    (Tables.TxOut StandardDijkstraBlock)
+utxoOf = getValuesMK . getLedgerTables . projectLedgerTables
+
+-- | The UTxO after applying changes to the example UTxO.
+utxoAfter ::
+  LedgerState StandardDijkstraBlock DiffMK ->
+  Map.Map
+    (Tables.TxIn StandardDijkstraBlock)
+    (Tables.TxOut StandardDijkstraBlock)
+utxoAfter = utxoOf . applyDiffs exampleValues
 
 -- | A number of endorser-block transactions.
 -- 'Ouroboros.Consensus.Leios.Types.encodeEndorserBlock' writes a

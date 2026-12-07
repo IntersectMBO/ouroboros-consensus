@@ -118,6 +118,7 @@ toExitReason pb e
       case err of
         UndecodableEndorserBlock{} -> DatabaseCorruption
         NotSupportedApplyEndorserBlock -> Other
+        BlockFromOtherEraApplyEndorserBlock -> Other
   | Just (e' :: VolatileDBError blk) <- fromException e =
       case e' of
         VolatileDB.UnexpectedFailure uf -> volatileDbUnexpectedFailure uf
