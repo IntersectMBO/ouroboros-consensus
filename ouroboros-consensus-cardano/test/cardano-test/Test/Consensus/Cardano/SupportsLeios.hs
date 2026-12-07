@@ -1,8 +1,12 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE TypeApplications #-}
 
 -- | Checks 'inlineEndorserBlockTxs', which node-to-client ChainSync uses to
--- send a CertRB with the transactions of the EB it certifies.
+-- send a CertRB with the transactions of the EB it certifies, and
+-- 'applyInlinedEndorserBlockTxs', which clients use to apply that CertRB.
 module Test.Consensus.Cardano.SupportsLeios
   ( tests
 
@@ -35,11 +39,39 @@ import Cardano.Protocol.Leios.BlockHeader
   )
 import Data.Either (isLeft)
 import Data.Foldable (toList)
+import Data.SOP.BasicFunctors (I (..), unI)
+import Data.SOP.Functors (Flip (..))
+import Data.SOP.Strict (NP (..), NS (..), unZ)
 import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Cardano.Block
 import Ouroboros.Consensus.Cardano.Node ()
+import Ouroboros.Consensus.HardFork.Combinator
+  ( HardForkBlock (..)
+  , HardForkLedgerConfig (..)
+  , LedgerState (..)
+  , OneEraBlock (..)
+  , PerEraLedgerConfig (..)
+  , WrapPartialLedgerConfig (..)
+  , initHardForkState
+  )
+import qualified Ouroboros.Consensus.HardFork.Combinator.State as State
+import qualified Ouroboros.Consensus.HardFork.History as History
+import Ouroboros.Consensus.HardFork.Simple (TriggerHardFork (..))
+import Ouroboros.Consensus.Ledger.Basics
+  ( ComputeLedgerEvents (..)
+  , LedgerConfig
+  , LedgerResult (..)
+  )
+import Ouroboros.Consensus.Ledger.Tables
+  ( HasLedgerTables (..)
+  , ReadLedgerTables
+  )
+import qualified Ouroboros.Consensus.Ledger.Tables.Diff as Diff
+import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK (..), EmptyMK)
+import Ouroboros.Consensus.Ledger.Tables.Utils (emptyLedgerTables, forgetLedgerTables)
 import Ouroboros.Consensus.Leios.Types (LeiosTx (..), SerialisedEndorserBlock (..))
+import Ouroboros.Consensus.Shelley.HFEras (StandardDijkstraBlock)
 import Ouroboros.Consensus.Shelley.Ledger
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 import Ouroboros.Network.Block (Serialised (..))
@@ -47,6 +79,8 @@ import Test.Cardano.Ledger.Dijkstra.Arbitrary
   ( genSmallDijkstraCertBlockBody
   , genSmallDijkstraTxsBlockBody
   )
+import qualified Test.Consensus.Byron.Examples as Byron
+import qualified Test.Consensus.Cardano.Examples as Cardano
 import qualified Test.Consensus.Shelley.Examples as Shelley
 import Test.QuickCheck
 import Test.Tasty (TestTree, testGroup)
@@ -57,13 +91,31 @@ import Test.Util.Serialisation.Examples (Examples (..))
 tests :: TestTree
 tests =
   testGroup
-    "inlineEndorserBlockTxs"
-    [ testProperty
-        "a Dijkstra CertRB gets the EB's transactions, under the same hash"
-        prop_dijkstraCertRb
-    , testCase
-        "a block in an era without Leios is refused"
-        test_eraWithoutLeios
+    "SupportsLeios"
+    [ testGroup
+        "inlineEndorserBlockTxs"
+        [ testProperty
+            "a Dijkstra CertRB gets the EB's transactions, under the same hash"
+            prop_dijkstraCertRb
+        , testCase
+            "a block in an era without Leios is refused"
+            test_eraWithoutLeios
+        ]
+    , testGroup
+        "applyInlinedEndorserBlockTxs"
+        [ testProperty
+            "a CertRB gives what the Dijkstra era gives on its own"
+            prop_certRbAsInEra
+        , testProperty
+            "a block that certifies nothing comes back as it is, also as the first block of an era"
+            prop_noCertificate
+        , testCase
+            "a Byron block comes back as it is"
+            test_byronBlock
+        , testProperty
+            "a CertRB on a state from another era is refused"
+            prop_certRbFromOtherEra
+        ]
     ]
 
 -- | The result keeps the CertRB's hash and certificate, and has the EB's
@@ -91,6 +143,93 @@ test_eraWithoutLeios :: IO ()
 test_eraWithoutLeios =
   assertBool "expected Left" . isLeft $
     inlineEndorserBlockTxs (serialisedEb []) (BlockConway (firstExample Shelley.examplesConway))
+
+-- | Going through the hard fork combinator gives the same state, UTxO changes,
+-- events and block as calling the Dijkstra era directly.
+--
+-- It uses a chain with only the Dijkstra era, as the Cardano example state
+-- for Dijkstra has a slot from before Dijkstra starts.
+prop_certRbAsInEra :: Property
+prop_certRbAsInEra =
+  withNumTests 20 . forAllShow genCertRb (show . blockPoint) $ \certRb ->
+    forAllShow genEbTxs (show . map Core.txIdTx) $ \ebTxs -> ioProperty $ do
+      Right (BlockDijkstra sent) <-
+        pure $ inlineEndorserBlockTxs (serialisedEb ebTxs) certRb
+      Right (hardFork, hardForkBlk) <-
+        applyInlinedEndorserBlockTxs
+          ComputeLedgerEvents
+          dijkstraOnlyConfig
+          noTables
+          (HardForkBlock (OneEraBlock (Z (I sent))))
+          (HardForkLedgerState (initHardForkState (Flip dijkstraState)))
+      Right (dijkstra, dijkstraBlk) <-
+        applyInlinedEndorserBlockTxs ComputeLedgerEvents dijkstraConfig noTables sent dijkstraState
+      let inEra = unFlip . unZ . State.tip . hardForkLedgerStatePerEra $ lrResult hardFork
+          blkInEra = unI . unZ . getOneEraBlock $ getHardForkBlock hardForkBlk
+      pure $
+        conjoin
+          [ counterexample "state" $
+              forgetLedgerTables inEra === forgetLedgerTables (lrResult dijkstra)
+          , counterexample "UTxO changes" $
+              diffSize (lrResult hardFork) === diffSize (lrResult dijkstra)
+          , counterexample "events" $
+              length (lrEvents hardFork) === length (lrEvents dijkstra)
+          , counterexample "block" $ blockHash blkInEra === blockHash dijkstraBlk
+          , counterexample "block back to how the node stores it" $
+              bodyHashMatches (BlockDijkstra blkInEra)
+          ]
+ where
+  dijkstraConfig = firstExample' (exampleLedgerConfig Shelley.examplesDijkstra)
+  dijkstraState = firstExample' (exampleLedgerState Shelley.examplesDijkstra)
+
+  dijkstraOnlyConfig :: LedgerConfig (HardForkBlock '[StandardDijkstraBlock])
+  dijkstraOnlyConfig =
+    HardForkLedgerConfig
+      (History.singletonShape (shelleyEraParams Shelley.testShelleyGenesis (Proxy @DijkstraEra)))
+      ( PerEraLedgerConfig $
+          WrapPartialLedgerConfig
+            (ShelleyPartialLedgerConfig dijkstraConfig TriggerHardForkNotDuringThisExecution)
+            :* Nil
+      )
+
+  diffSize :: HasLedgerTables LedgerState blk => LedgerState blk DiffMK -> Int
+  diffSize = Diff.size . getDiffMK . getLedgerTables . projectLedgerTables
+
+-- | A block that certifies nothing comes back unchanged. This includes the
+-- first block of a new era, whose state is still from the old era.
+prop_noCertificate :: Property
+prop_noCertificate =
+  withNumTests 20 . forAllShow (genLeiosRb False SNothing) (show . blockPoint) $ \blk ->
+    conjoin
+      [ counterexample era $ ioProperty $ comesBackAsItIs blk (cardanoState era)
+      | era <- ["Conway", "Dijkstra"]
+      ]
+
+test_byronBlock :: IO ()
+test_byronBlock =
+  comesBackAsItIs (BlockByron (firstExample Byron.examples)) (cardanoState "Byron")
+    >>= assertBool "expected the block and state back"
+
+prop_certRbFromOtherEra :: Property
+prop_certRbFromOtherEra =
+  withNumTests 5 . forAllShow genCertRb (show . blockPoint) $ \certRb -> ioProperty $ do
+    result <-
+      applyInlinedEndorserBlockTxs OmitLedgerEvents cardanoConfig noTables certRb (cardanoState "Conway")
+    pure $ case result of
+      Left err -> err === BlockFromOtherEraApplyEndorserBlock
+      Right _ -> counterexample "expected Left" False
+
+-- | Call 'applyInlinedEndorserBlockTxs' and check that it changed nothing
+comesBackAsItIs ::
+  CardanoBlock StandardCrypto -> LedgerState (CardanoBlock StandardCrypto) EmptyMK -> IO Bool
+comesBackAsItIs blk st = do
+  result <- applyInlinedEndorserBlockTxs ComputeLedgerEvents cardanoConfig noTables blk st
+  pure $ case result of
+    Right (LedgerResult{lrEvents, lrResult}, blk') ->
+      null lrEvents
+        && forgetLedgerTables lrResult == st
+        && blockHash blk' == blockHash blk
+    Left _ -> False
 
 {-------------------------------------------------------------------------------
   Generators
@@ -172,6 +311,25 @@ bodyHashMatches = \case
     let SL.Block hdr body = shelleyBlockRaw blk
      in Core.hashBlockBody body == hbBodyHash (headerBody hdr)
   _ -> True
+
+-- | The tables of an empty UTxO.
+noTables :: (Monad m, HasLedgerTables LedgerState blk) => ReadLedgerTables m blk
+noTables _keys = pure emptyLedgerTables
+
+cardanoConfig :: LedgerConfig (CardanoBlock StandardCrypto)
+cardanoConfig = firstExample' (exampleLedgerConfig Cardano.examples)
+
+-- | The example ledger state of an era.
+cardanoState :: String -> LedgerState (CardanoBlock StandardCrypto) EmptyMK
+cardanoState era =
+  case lookup (Just era) (exampleLedgerState Cardano.examples) of
+    Just st -> st
+    Nothing -> error $ "cardanoState: no example ledger state for " <> era
+
+firstExample' :: [(a, b)] -> b
+firstExample' = \case
+  (_, x) : _ -> x
+  [] -> error "firstExample': no example"
 
 firstExample :: Examples blk -> blk
 firstExample examples = case exampleBlock examples of
