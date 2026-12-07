@@ -18,7 +18,8 @@
 -- * the window has not closed.
 --
 -- An endorser block is validated as soon as it is complete and the tip announces it,
--- rather than once the window opens, which leaves the window to the vote.
+-- rather than once the window opens, so that the vote is most likely ready
+-- before the window closes.
 -- Validating stops once the tip announces another block or the window closes.
 -- What it validated goes into the LeiosTxCache when it stops, so that
 -- validating it again only reapplies it.
@@ -190,8 +191,8 @@ data NotVotedReason
     TooLate
   | -- | The node's 'VoteState' did not add the node's own vote.
     VoteNotAdded !AddVoteResult
-  | -- | The node had already moved on to the election of this slot or a later
-    -- one, or had voted in this block's election.
+  | -- | The node had voted for an endorser block of this slot or a later one,
+    -- so it votes in no election before the given slot.
     Superseded !SlotNo
   deriving (Eq, Show)
 
@@ -265,7 +266,7 @@ keepVoteRounds env keys acquired currentVar =
           <|> currentRoundChanged rounds slotFloor
       )
       >>= \case
-        -- No other vote in this election.
+        -- No other vote in this slot, nor in an earlier one.
         RoundConcluded point -> go rounds (max slotFloor (pointSlotNo point + 1))
         WindowEnded point unconcluded -> do
           for_ unconcluded $ traceNotVoted env point

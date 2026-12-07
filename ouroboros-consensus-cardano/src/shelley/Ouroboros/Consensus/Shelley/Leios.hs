@@ -109,6 +109,8 @@ decodeEndorserBlock (MkSerialisedEndorserBlock (Serialised ebBytes) txsBytes) = 
 
 -- | The inputs of the transactions of an endorser block it does not produce
 -- itself, like 'Core.neededTxInsForBlock'.
+--
+-- TODO Upstream to the ledger, next to 'Core.neededTxInsForBlock'.
 endorserBlockKeys ::
   EraEndorserBlock era => EndorserBlock era -> LedgerTables (ShelleyBlock proto era) KeysMK
 endorserBlockKeys eb =
@@ -179,7 +181,11 @@ validateEraEndorserBlock cfg readTables lookupTxCache onTxValidated serialised s
   case decodeEndorserBlock serialised of
     Left err -> pure $ invalid initial err
     Right eb -> do
-      -- The ledger state with the inputs of all the transactions.
+      -- The ledger state with the inputs of all the transactions, read at once
+      -- as for a block.
+      --
+      -- TODO Read them in batches once the parameters allow endorser blocks
+      -- with many more inputs.
       values <- readTables $ endorserBlockKeys eb
       let nes = shelleyLedgerState $ stowLedgerTables (st `withLedgerTables` values)
       case mkInitEbReBuilderState nes (eb ^. referencesEndorserBlockL) of

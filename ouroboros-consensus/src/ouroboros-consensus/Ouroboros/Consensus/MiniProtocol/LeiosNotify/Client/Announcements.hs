@@ -78,8 +78,15 @@ data SeenAnnouncements anc
 -- endorser block's own slot is its election's slot, so this is what an offer
 -- of that endorser block has to be backed by.
 inSlot :: SlotNo -> State anc -> [anc]
-inSlot slot st =
-  concatMap toList (Map.elems atSlot)
+inSlot slot = concatMap toList . electionsInSlot slot
+
+-- | The announcements of the equivocated elections in the given slot.
+equivocationsInSlot :: SlotNo -> State anc -> [anc]
+equivocationsInSlot slot st =
+  [anc | TwoAnnouncements l r <- electionsInSlot slot st, anc <- [l, r]]
+
+electionsInSlot :: SlotNo -> State anc -> [SeenAnnouncements anc]
+electionsInSlot slot st = Map.elems atSlot
  where
   (_below, atOrAbove) =
     Map.spanAntitone (\(ElectionId elSlot _poolId) -> elSlot < slot) (live st)

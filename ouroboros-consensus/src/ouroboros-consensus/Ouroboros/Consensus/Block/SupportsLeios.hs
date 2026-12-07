@@ -58,7 +58,7 @@ class BlockSupportsLeios blk where
 
   -- | Validate the endorser block the tip of the ledger state
   -- announced, to vote for it: check the block against what one may hold,
-  -- then apply its transactions one after the other, as a certificate for it
+  -- then apply its transactions one after the other, as a block certifying it
   -- would, reapplying those validated before. Tells of each transaction once
   -- it validated, and goes on only if told so. Yields what it validated however
   -- it ends.
@@ -137,8 +137,9 @@ instance Show ValidateEndorserBlockError where
   showsPrec _ NotSupportedValidateEndorserBlock = showString "NotSupportedValidateEndorserBlock"
   showsPrec _ ValidationStopped = showString "ValidationStopped"
 
--- | Which of the given transactions the node's tx cache holds as validated
--- under the given major protocol version.
+-- | For each of the given transactions, in order, whether the node's tx cache
+-- holds it as validated under the given major protocol version. The result is
+-- as long as the given list.
 --
 -- A transaction the cache does not hold is validated in full.
 type LookupTxCache m = VersionWord16 -> [TxHash] -> m [Bool]

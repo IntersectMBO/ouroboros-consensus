@@ -166,14 +166,10 @@ isEquivocated ::
   AnnounceState m blk ->
   RealPoint blk ->
   STM m Bool
-isEquivocated st (RealPoint slot hash) = do
-  inSlot <- map announcingHeader <$> acceptedInSlot st slot
-  pure $ case filter ((== rbHash) . announcingRbHash) inSlot of
-    anc : _ ->
-      any (\other -> ancElectionId other == ancElectionId anc && announcingRbHash other /= rbHash) inSlot
-    [] -> False
- where
-  rbHash = toRankingBlockHash (Proxy @blk) hash
+isEquivocated st (RealPoint slot hash) =
+  any ((== toRankingBlockHash (Proxy @blk) hash) . announcingRbHash . announcingHeader)
+    . Announcements.equivocationsInSlot slot
+    <$> readTVar (announced st)
 
 -- | How long after its election slot began the node accepted the announcement
 -- of this announcing block, if it did.
