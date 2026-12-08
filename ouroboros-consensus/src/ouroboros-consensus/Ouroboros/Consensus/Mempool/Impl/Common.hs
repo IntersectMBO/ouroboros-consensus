@@ -560,6 +560,7 @@ snapshotFromIS is =
     (isTxIds is)
     (isTip is)
     (isSlotNo is)
+    (isTxValues is)
 
 -- | Create a Mempool Snapshot from an already built transaction sequence and
 -- the ids of the transactions in it.
@@ -574,12 +575,14 @@ snapshotFromTxSeq ::
   Set (GenTxId blk) ->
   Point blk ->
   SlotNo ->
+  LedgerTables blk ValuesMK ->
   MempoolSnapshot blk
-snapshotFromTxSeq txs txIds tipPoint slot =
+snapshotFromTxSeq txs txIds tipPoint slot values =
   MempoolSnapshot
     { snapshotTxs = implSnapshotGetTxs
     , snapshotTxsAfter = implSnapshotGetTxsAfter
     , snapshotTxsWithDiffsAfter = TxSeq.toList . snd . TxSeq.splitAfterTicketNo txs
+    , snapshotTxValues = values
     , snapshotLookupTx = implSnapshotGetTx
     , snapshotHasTx = implSnapshotHasTx
     , snapshotMempoolSize = implSnapshotGetMempoolSize
