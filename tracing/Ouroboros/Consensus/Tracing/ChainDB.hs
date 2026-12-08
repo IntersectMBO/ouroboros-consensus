@@ -1594,7 +1594,6 @@ instance
         , "txsBytes" .= totalTxBytes totals
         , "txsExUnitsMem" .= totalTxExUnitsMem totals
         , "txsExUnitsSteps" .= totalTxExUnitsSteps totals
-        , "txsRefScriptBytes" .= totalTxRefScriptBytes totals
         ]
 
   asMetrics (ChainDB.UpdateLedgerDbTraceEvent (LedgerDB.PushedBlockToTheLedgerDb _pt totals)) =
@@ -1602,7 +1601,6 @@ instance
     , CounterM "cumulativeTxBytes" (Just . fromIntegral $ totalTxBytes totals)
     , CounterM "cumulativeTxExUnitsMem" (Just . fromIntegral $ totalTxExUnitsMem totals)
     , CounterM "cumulativeTxExUnitsSteps" (Just . fromIntegral $ totalTxExUnitsSteps totals)
-    , CounterM "cumulativeTxRefScriptBytes" (Just . fromIntegral $ totalTxRefScriptBytes totals)
     ]
   asMetrics _ = []
 
@@ -1632,10 +1630,6 @@ instance MetaTrace (ChainDB.TraceValidationEvent blk) where
     ,
       ( "cumulativeTxExUnitsSteps"
       , "Step units of the transactions applied by the blocks pushed to the ledger"
-      )
-    ,
-      ( "cumulativeTxRefScriptBytes"
-      , "Reference script bytes of the transactions applied by the blocks pushed to the ledger"
       )
     ]
   metricsDocFor _ = []

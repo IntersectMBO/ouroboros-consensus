@@ -178,7 +178,6 @@ data LeiosEraDict era where
     , EraEndorserBlockBuilder era
     , EraEndorserBlockReBuilder era
     , L.AlonzoEraTx era
-    , L.BabbageEraTxBody era
     ) =>
     LeiosEraDict era
 
