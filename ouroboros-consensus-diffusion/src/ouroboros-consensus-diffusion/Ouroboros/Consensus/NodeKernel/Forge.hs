@@ -466,7 +466,7 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
           Nothing -> do
             (rbTxs, st, lastTicket) <- fillRankingBlock tip ticked
             ebTxs <-
-              onTip tip (pure . txsAfter lastTicket) >>= \case
+              txsAfter tip lastTicket >>= \case
                 Nothing -> pure []
                 Just (after, values) -> buildEb values st (withinEbCapacity st [] after)
             pure (rbTxs, ebTxs)
@@ -517,21 +517,17 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
       fmap (\c -> (c, announcingPoint, announcement)) <$> getLeiosCert announcingPoint announcement
 
   -- Re-apply the mempool's transactions on the ledger state, a chunk at a time,
-  -- until the block is full or the slot begins: the transactions that apply,
-  -- the ledger state after them, and the last transaction considered. Waits
-  -- for transactions while the block has room.
+  -- until none are left, the block is full or the slot begins: the transactions
+  -- that apply, the ledger state after them, and the last transaction
+  -- considered.
   fillRankingBlock tip st0 = go [] Measure.zero zeroTicketNo st0
    where
     go taken used lastTicket st =
-      onTip tip (nextChunk lastTicket) >>= \case
-        Just (txs, values) | chunk@(_ : _) <- fitting used txs -> do
+      txsAfter tip lastTicket >>= \case
+        Just (txs, values) | chunk@(_ : _) <- fitting used (take chunkSize txs) -> do
           (kept, st') <- reapply values st chunk
           go (taken ++ kept) (used `Measure.plus` measureOf kept) (txTicketNo (last chunk)) st'
         _ -> pure (taken, st, lastTicket)
-
-    nextChunk lastTicket snapshot = case txsAfter lastTicket snapshot of
-      ([], _) -> retry
-      (txs, values) -> pure (take chunkSize txs, values)
 
     -- The longest prefix that fits the block, as if all of it applied.
     fitting used = \case
@@ -551,25 +547,23 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
   keepAfterClosure tip closure = go [] emptyLedgerTables zeroTicketNo closure
    where
     go kept values lastTicket st =
-      onTip tip (pure . txsAfter lastTicket) >>= \case
+      txsAfter tip lastTicket >>= \case
         Just (txs, values')
           | chunk@(_ : _) <- withinEbCapacity closure kept (take chunkSize txs) -> do
               (kept', st') <- reapply values' st chunk
               go (kept ++ kept') values' (txTicketNo (last chunk)) st'
         _ -> pure (kept, values)
 
-  -- Run the transaction on the mempool's snapshot, unless the slot began or the
-  -- mempool is on another tip: the snapshot has the values of its transactions'
-  -- inputs on its own tip only.
-  onTip tip f =
-    fmap join . beforeSlot $
-      getSnapshot mempool >>= \snapshot ->
-        if snapshotPoint snapshot == tip then Just <$> f snapshot else pure Nothing
-
   -- The mempool's transactions after the given one, with the values of their
-  -- inputs.
-  txsAfter lastTicket snapshot =
-    (snapshotTxsWithDiffsAfter snapshot lastTicket, snapshotTxValues snapshot)
+  -- inputs, unless the slot began or the mempool is on another tip: it holds
+  -- the values on its own tip only.
+  txsAfter tip lastTicket =
+    fmap join . beforeSlot $ do
+      snapshot <- getSnapshot mempool
+      pure $
+        if snapshotPoint snapshot == tip
+          then Just (snapshotTxsWithDiffsAfter snapshot lastTicket, snapshotTxValues snapshot)
+          else Nothing
 
   -- Re-apply the transactions on the ledger state with the values of their
   -- inputs, keeping those that apply, with the ledger state after them.
@@ -671,9 +665,9 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
 -- fraction of a slot. Applying a certified closure is one step, which the slot
 -- beginning cuts short.
 --
--- It takes the mempool's transactions, with the values of their inputs that the
--- mempool holds, only while the mempool is on the same tip, and does not wait
--- for it to get there.
+-- It takes the transactions that the mempool holds, with the values of their
+-- inputs, only while the mempool is on the same tip, and waits for nothing:
+-- neither for more transactions nor for the mempool to get to the tip.
 --
 -- This is deliberately simple and works only for small lead times: a block
 -- prepared on a tip that changes before its slot is not forged, and the node
