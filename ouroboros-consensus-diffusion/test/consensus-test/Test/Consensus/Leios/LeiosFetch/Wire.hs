@@ -19,6 +19,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft, isRight)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
+import qualified Data.IntSet.NonEmpty as NEIntSet
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
 import qualified Data.Sequence as Seq
@@ -525,7 +526,7 @@ testPipeline = bounded $ do
           server = leiosFetchServerPeer $ MkLeiosFetchRequestHandler $ \case
             MsgLeiosBlockRequest _ -> pure (MsgLeiosBlock (serialiseEndorserBlock eb))
             MsgLeiosBlockTxsRequest _ bitmaps -> do
-              let offsets = bitmapToOffsets bitmaps
+              let offsets = IntSet.toAscList (NEIntSet.toSet (txsBitmapToTxIndices bitmaps))
               first <- atomically $ do
                 old <- readTVar requested
                 modifyTVar requested (offsets :)
