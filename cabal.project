@@ -20,12 +20,12 @@ index-state:
 
 packages: .
 
--- Points to `ouroboros-network` `main` after https://github.com/IntersectMBO/ouroboros-network/pull/5431
+-- Provides raw KeepAlive RTT observations and the bounded receive driver used by LeiosFetch.
 source-repository-package
   type: git
   location: https://github.com/intersectmbo/ouroboros-network.git
-  tag: bcfb5f8ec851a8b16c1d453d7df4ac0b8166065d
-  --sha256: sha256-2QJjSQKz4dGAYRrQLTTNSEQXNGOhCVNKKYZ0gcoWQDo=
+  tag: f547976a666f0ac80a2c5446688186fc43493deb
+  --sha256: sha256-ATzlXF8g0PregqKD/izCP7Pr6eXKpmiCnKpil4AJyvU=
   subdir:
     ouroboros-network
     cardano-diffusion

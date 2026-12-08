@@ -227,7 +227,6 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
             timeoutFn
             (const (hoistAnnotation (Annotator . const) codec))
             sizes
-            (BL.take . fromIntegral)
             timeLimitsLeiosFetch
             (fromIntegral maxLeiosFetchIngressBytes)
             scope
