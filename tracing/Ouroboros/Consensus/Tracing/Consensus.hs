@@ -3048,6 +3048,27 @@ instance
         , "round" .= unPerasRoundNo roundNo
         , "decision" .= String (showT decision)
         ]
+    TracePerasCertInclusionPerasNotEnabledInEraAtSlot slotNo ->
+      mconcat
+        [ "kind" .= String "TracePerasCertInclusionPerasNotEnabledInEraAtSlot"
+        , "slot" .= unSlotNo slotNo
+        ]
+    TracePerasCertInclusionPerasNotEnabledByNode ->
+      mconcat
+        [ "kind" .= String "TracePerasCertInclusionPerasNotEnabledByNode"
+        ]
+    TracePerasCertInclusionPastHorizonException slotNo err ->
+      mconcat
+        [ "kind" .= String "TracePerasCertInclusionPastHorizonException"
+        , "slot" .= unSlotNo slotNo
+        , "error" .= String (showT err)
+        ]
+    TracePerasCertInclusionError slotNo err ->
+      mconcat
+        [ "kind" .= String "TracePerasCertInclusionError"
+        , "slot" .= unSlotNo slotNo
+        , "error" .= String (showT err)
+        ]
 
   forHuman = \case
     TracePerasCertInclusionNoCertToInclude slotNo ->
@@ -3060,15 +3081,42 @@ instance
         <> showT (unSlotNo slotNo)
         <> ", round "
         <> showT (unPerasRoundNo roundNo)
+    TracePerasCertInclusionPerasNotEnabledInEraAtSlot slotNo ->
+      "Peras is not enabled for the era containing slot "
+        <> showT (unSlotNo slotNo)
+    TracePerasCertInclusionPerasNotEnabledByNode ->
+      "Peras is not enabled by the node."
+    TracePerasCertInclusionPastHorizonException slotNo err ->
+      "Encountered a past horizon exception while determining the Peras round for slot "
+        <> showT (unSlotNo slotNo)
+        <> ": "
+        <> showT err
+    TracePerasCertInclusionError slotNo err ->
+      "Error evaluating Peras certificate inclusion rules for slot "
+        <> showT (unSlotNo slotNo)
+        <> ": "
+        <> showT err
 
 instance MetaTrace (TracePerasCertInclusionEvent blk) where
   namespaceFor TracePerasCertInclusionNoCertToInclude{} =
     Namespace [] ["NoCertToInclude"]
   namespaceFor TracePerasCertInclusionRulesDecision{} =
     Namespace [] ["RulesDecision"]
+  namespaceFor TracePerasCertInclusionPerasNotEnabledInEraAtSlot{} =
+    Namespace [] ["NotEnabledInEraAtSlot"]
+  namespaceFor TracePerasCertInclusionPerasNotEnabledByNode =
+    Namespace [] ["NotEnabledByNode"]
+  namespaceFor TracePerasCertInclusionPastHorizonException{} =
+    Namespace [] ["PastHorizonException"]
+  namespaceFor TracePerasCertInclusionError{} =
+    Namespace [] ["Error"]
 
   severityFor (Namespace _ ["NoCertToInclude"]) _ = Just Debug
   severityFor (Namespace _ ["RulesDecision"]) _ = Just Info
+  severityFor (Namespace _ ["NotEnabledInEraAtSlot"]) _ = Just Debug
+  severityFor (Namespace _ ["NotEnabledByNode"]) _ = Just Info
+  severityFor (Namespace _ ["PastHorizonException"]) _ = Just Warning
+  severityFor (Namespace _ ["Error"]) _ = Just Error
   severityFor _ _ = Nothing
 
   documentFor (Namespace _ ["NoCertToInclude"]) =
@@ -3078,11 +3126,23 @@ instance MetaTrace (TracePerasCertInclusionEvent blk) where
     Just
       "The decision taken by the Peras certificate inclusion rules, i.e. whether a\
       \ certificate is to be included in the block being forged, and why."
+  documentFor (Namespace _ ["NotEnabledInEraAtSlot"]) =
+    Just "Peras is not enabled for the era containing the current slot."
+  documentFor (Namespace _ ["NotEnabledByNode"]) =
+    Just "Peras is not enabled by the current node."
+  documentFor (Namespace _ ["PastHorizonException"]) =
+    Just "A past horizon exception occurred while determining the current Peras round."
+  documentFor (Namespace _ ["Error"]) =
+    Just "An error occurred while evaluating Peras certificate inclusion rules."
   documentFor _ = Nothing
 
   allNamespaces =
     [ Namespace [] ["NoCertToInclude"]
     , Namespace [] ["RulesDecision"]
+    , Namespace [] ["NotEnabledInEraAtSlot"]
+    , Namespace [] ["NotEnabledByNode"]
+    , Namespace [] ["PastHorizonException"]
+    , Namespace [] ["Error"]
     ]
 
 --------------------------------------------------------------------------------
