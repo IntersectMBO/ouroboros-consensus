@@ -1,21 +1,28 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 
--- | Run one leadership check and, if we are leader, forge and adopt a block.
+-- | Run one leadership check and, if we are leader, forge and adopt a block,
+-- and prepare a block ahead of a slot the node leads.
 --
--- This is spawned once per forge-credentials thread by
+-- These run in each forge-credentials thread of
 -- 'Ouroboros.Consensus.NodeKernel.forkBlockForging'.
 module Ouroboros.Consensus.NodeKernel.Forge
   ( forge
+  , firstLeadingSlot
+  , prepareBlock
+  , PreparedBlock
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
 import Control.Monad
 import Control.Monad.Except
 import Control.Tracer
+import qualified Data.Foldable as Foldable
+import Data.List (find)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isJust)
 import Data.Maybe.Strict (StrictMaybe, maybeToStrictMaybe)
@@ -23,6 +30,7 @@ import qualified Data.Measure as Measure
 import Data.Proxy
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import qualified Ouroboros.Consensus.Block as Block
+import Ouroboros.Consensus.BlockchainTime (BlockchainTime, slotBegun)
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Forecast
 import Ouroboros.Consensus.HeaderValidation
@@ -34,7 +42,11 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
-import Ouroboros.Consensus.Ledger.Tables.Utils (forgetLedgerTables)
+import Ouroboros.Consensus.Ledger.Tables.Utils
+  ( forgetLedgerTables
+  , prependDiffs
+  , rawPrependDiffs
+  )
 import Ouroboros.Consensus.Leios.Protocol
   ( CertRbInfo (..)
   , LeiosAnnouncement (..)
@@ -43,9 +55,14 @@ import Ouroboros.Consensus.Leios.Protocol
   , NotCertifiable (..)
   , WhyNotCertifiable (..)
   )
-import Ouroboros.Consensus.Leios.Types (ForgedEndorserBlock (..))
+import Ouroboros.Consensus.Leios.Types
+  ( ForgedEndorserBlock (..)
+  , LeiosPoint (..)
+  , SerialisedEndorserBlock (..)
+  )
 import Ouroboros.Consensus.Mempool
-import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
+import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..), ValidatedTxWithDiffs (..))
+import Ouroboros.Consensus.Mempool.TxSeq (TxTicket (..))
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.Protocol.Abstract
@@ -57,6 +74,11 @@ import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import qualified Ouroboros.Consensus.Storage.ChainDB.API.Types.InvalidBlockPunishment as InvalidBlockPunishment
 import Ouroboros.Consensus.Storage.LedgerDB
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
+import Ouroboros.Consensus.Storage.LeiosDB.API
+  ( LeiosDbHandle
+  , LeiosDbReader (..)
+  , withReader
+  )
 import Ouroboros.Consensus.Util (whenJust)
 import Ouroboros.Consensus.Util.EarlyExit
 import Ouroboros.Consensus.Util.IOLike
@@ -78,19 +100,16 @@ forge ::
   ChainDB m blk ->
   Mempool m blk ->
   BlockForging m blk ->
-  -- | The Leios certificate that the forged block contains, if any. The
-  -- arguments are the point of the forged block's predecessor and the
-  -- announcement in the predecessor's header. 'forge' calls this function
-  -- only when 'leiosAnnouncementToCertify' gives that announcement.
-  (RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)) ->
-  -- | 'forge' calls this function after 'forgeBlock' and before
-  -- 'addBlockToChainDB'. The arguments are the header of the forged ranking
+  -- | 'forge' calls this function after 'forgeBlock' and before adding the
+  -- block to the ChainDB. The arguments are the header of the forged ranking
   -- block, the Leios part of the ledger view at its slot, and the endorser
   -- block that it announces.
   (Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
   SlotNo ->
+  -- | The block that 'prepareBlock' prepared for the slot, if any.
+  Maybe (PreparedBlock blk) ->
   WithEarlyExit m ()
-forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging getLeiosCert onForgedLeiosEb currentSlot = do
+forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onForgedLeiosEb currentSlot mPrepared = do
   let trace :: TraceForgeEvent blk -> WithEarlyExit m ()
       trace =
         lift
@@ -196,35 +215,31 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
         -- At this point we have established that we are indeed slot leader
         trace $ TraceNodeIsLeader currentSlot
 
-        -- Tick the ledger state for the 'SlotNo' we're producing a block for
-        let tickedLedgerState :: Ticked LedgerState blk DiffMK
-            tickedLedgerState =
-              applyChainTick
-                OmitLedgerEvents
-                (configLedger cfg)
-                currentSlot
-                (ledgerState unticked)
+        (tickedLedgerState, leiosCertified, selectedTxs) <- case mPrepared of
+          -- Prepared for this slot on the block's predecessor, the block is
+          -- forged as it stands: nothing is re-applied.
+          Just PreparedBlock{preparedSlot, preparedPrevPoint, preparedLedgerState, preparedCert, preparedTxs}
+            | preparedSlot == currentSlot
+            , preparedPrevPoint == bcPrevPoint -> do
+                trace $ TraceForgePrepared currentSlot
+                pure (preparedLedgerState, preparedCert, preparedTxs)
+          -- Unprepared, the block takes only the transactions it carries
+          -- itself, and it certifies and announces nothing.
+          _ -> do
+            trace $ TraceForgeUnprepared currentSlot
 
-        _ <- evaluate tickedLedgerState
-        trace $ TraceForgeTickedLedgerState currentSlot bcPrevPoint
+            -- Tick the ledger state for the 'SlotNo' we're producing a block for
+            let tickedLedgerState :: Ticked LedgerState blk DiffMK
+                tickedLedgerState =
+                  applyChainTick
+                    OmitLedgerEvents
+                    (configLedger cfg)
+                    currentSlot
+                    (ledgerState unticked)
 
-        leiosCertified <-
-          case certifiableTip cfg currentSlot bcPrevPoint tickedChainDepState of
-            Left notCertifiable -> do
-              trace $ TraceForgeNotCertifiable currentSlot notCertifiable
-              pure Nothing
-            Right (announcingPoint, announcement) ->
-              fmap (\cert -> (cert, (announcingPoint, announcement)))
-                <$> lift (getLeiosCert announcingPoint announcement)
-        let leiosCert = fst <$> leiosCertified
+            _ <- evaluate tickedLedgerState
+            trace $ TraceForgeTickedLedgerState currentSlot bcPrevPoint
 
-        selectedTxs <- case leiosCert of
-          -- A certifying block carries no transactions of its own, and it
-          -- announces no endorser block: the mempool's transactions were
-          -- validated without the certified ones. So 'forge' does not select
-          -- any, which saves the mempool revalidation of 'getSnapshotFor'.
-          Just _ -> pure noTransactionsToForge
-          Nothing -> do
             -- Get a snapshot of the mempool that is consistent with the ledger
             --
             -- NOTE: It is possible that due to adoption of new blocks the
@@ -248,32 +263,34 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
                   tickedLedgerState
                   (roforkerReadTables forker)
 
-            let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
+            let (txs, txsMeasure, _, _) =
                   snapshotPartitionWithInitialPayload
                     mempoolSnapshot
                     Nothing -- NOTE: no Peras cert to include for now
                     (blockCapacityTxMeasure (configLedger cfg) tickedLedgerState)
-                    (ebCapacityTxMeasure (configLedger cfg) tickedLedgerState)
+                    Measure.zero
             -- NB respect the capacity of the ledger state we're extending,
             -- which is /not/ 'snapshotLedgerState'
 
-            _ <- evaluate (length rankingBlockTxs)
+            _ <- evaluate (length txs)
 
             pure
-              TransactionsToForge
-                { rankingBlockTxs
-                , rankingBlockMeasure
-                , endorserBlockTxs
-                , endorserBlockMeasure
-                , forgingMempoolSize = snapshotMempoolSize mempoolSnapshot
-                }
-        let fbArgs =
+              ( forgetLedgerTables tickedLedgerState
+              , Nothing
+              , noTransactionsToForge
+                  { rankingBlockTxs = txs
+                  , rankingBlockMeasure = txsMeasure
+                  , forgingMempoolSize = snapshotMempoolSize mempoolSnapshot
+                  }
+              )
+        let leiosCert = fst <$> leiosCertified
+            fbArgs =
               Block.ForgeBlockArgs
                 { Block.fbConfig = cfg
                 , Block.fbCurrentBlockNo = bcBlockNo
                 , Block.fbCurrentSlotNo = currentSlot
                 , Block.fbPerasCert = Nothing -- No PerasCert for now
-                , Block.fbCurrentTickedLedgerState = forgetLedgerTables tickedLedgerState
+                , Block.fbCurrentTickedLedgerState = tickedLedgerState
                 , Block.fbTxs = rankingBlockTxs selectedTxs
                 , Block.fbEbTxs = endorserBlockTxs selectedTxs
                 , Block.fbIsLeader = proof
@@ -379,6 +396,323 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
     -- assert this here because the ability to extract transactions from a
     -- block is not implementable by all blocks, e.g., @DualBlock@.
     trace $ TraceAdoptedBlock currentSlot newBlock txs
+
+-- | The first slot from the first to the last given one that the node leads,
+-- by the ledger view forecast from the current ledger state.
+firstLeadingSlot ::
+  (IOLike m, RunNode blk) =>
+  TopLevelConfig blk ->
+  ChainDB m blk ->
+  BlockForging m blk ->
+  SlotNo ->
+  SlotNo ->
+  m (Maybe SlotNo)
+firstLeadingSlot cfg chainDB blockForging from to = do
+  st <- atomically $ ChainDB.getCurrentLedger chainDB
+  let forecast = ledgerViewForecastAt (configLedger cfg) (ledgerState st)
+      leads slot = case runExcept $ forecastFor forecast slot of
+        Left _ -> False
+        Right ledgerView ->
+          isJust $
+            checkIsLeader
+              (configConsensus cfg)
+              (canBeLeader blockForging)
+              slot
+              (tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState st)))
+  pure $ find leads [from .. to]
+
+-- | A block prepared for a slot that the node leads: what forging in that slot
+-- takes from preparation.
+data PreparedBlock blk = PreparedBlock
+  { preparedSlot :: !SlotNo
+  , preparedPrevPoint :: !(Point blk)
+  -- ^ The tip that the block extends.
+  , preparedLedgerState :: !(TickedLedgerState blk EmptyMK)
+  -- ^ The tip ticked to the slot.
+  , preparedCert :: !(Maybe (LeiosCert, (RealPoint blk, LeiosAnnouncement)))
+  -- ^ The certificate that the block contains, with the point of the block
+  -- that announced the certified endorser block and its announcement.
+  , preparedTxs :: !(TransactionsToForge blk)
+  -- ^ The transactions of the block and of the endorser block it announces.
+  }
+
+-- | Prepare a block for the slot on the tip until the slot begins, starting
+-- over whenever the tip changes. See Note [Preparing until the slot begins].
+--
+-- On the tip, it decides whether the block certifies the endorser block that
+-- the tip announced. A block that does not takes the mempool's transactions,
+-- re-applied on the tip a chunk at a time, until it is full, and the endorser
+-- block it announces is built from the transactions after them. A certifying
+-- block carries no transactions of its own, and the endorser block it
+-- announces is built from those that re-apply after the certified closure.
+prepareBlock ::
+  forall m blk.
+  (IOLike m, RunNode blk) =>
+  Tracer m (TraceLabelCreds (TraceForgeEvent blk)) ->
+  TopLevelConfig blk ->
+  BlockchainTime m ->
+  ChainDB m blk ->
+  LeiosDbHandle m ->
+  Mempool m blk ->
+  BlockForging m blk ->
+  -- | The Leios certificate that the block contains, if any. The arguments are
+  -- the point of the tip and the announcement in its header.
+  (RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)) ->
+  SlotNo ->
+  m (Maybe (PreparedBlock blk))
+prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging getLeiosCert slot = prepare
+ where
+  lcfg = configLedger cfg
+
+  trace = traceWith forgeEventTracer . TraceLabelCreds (forgeLabel blockForging)
+
+  prepare =
+    runExceptT (withForkerOnTip (runExceptT . prepareOn) >>= liftEither) >>= \case
+      Left TipChanged -> prepare
+      Left SlotBegun -> pure Nothing
+      Right prepared -> pure (Just prepared)
+
+  -- With a forker on the tip. Without one the tip changed.
+  withForkerOnTip k =
+    ExceptT
+      . fmap (maybe (Left TipChanged) Right)
+      . withEarlyExit
+      . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip
+      $ \case
+        Left _ -> exitEarly
+        Right forker -> lift $ k forker
+
+  -- What was prepared on the tip of the forker when the slot begins.
+  prepareOn forker = do
+    unticked <- lift . atomically $ LedgerDB.roforkerGetLedgerState forker
+    let tip = castPoint (ledgerTipPoint (ledgerState unticked))
+        ticked = applyChainTick OmitLedgerEvents lcfg slot (ledgerState unticked)
+        block cert = PreparedBlock slot tip (forgetLedgerTables ticked) cert noTransactionsToForge
+    ledgerView <-
+      either (const $ lift (atomically (untilInterrupted tip)) >>= throwError) pure $
+        runExcept $
+          forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot
+    let tickedChainDepState =
+          tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
+    cert <- lift $ case certifiableTip cfg slot tip tickedChainDepState of
+      Left notCertifiable -> do
+        trace $ TraceForgeNotCertifiable slot notCertifiable
+        pure Nothing
+      Right (announcingPoint, announcement) ->
+        fmap (\c -> (c, (announcingPoint, announcement)))
+          <$> getLeiosCert announcingPoint announcement
+    case cert of
+      Nothing -> fill tip forker (block Nothing) ticked zeroTicketNo
+      Just (_, (RealPoint announcingSlot _, announcement)) ->
+        lift
+          ( race
+              (atomically (untilInterrupted tip))
+              (withClosure forker unticked (MkLeiosPoint announcingSlot (announcementEbHash announcement)))
+          )
+          >>= \case
+            Left interrupted -> stop (block cert) interrupted
+            -- Without the closure, the block announces no endorser block.
+            Right Nothing -> lift (atomically (untilInterrupted tip)) >>= stop (block cert)
+            Right (Just st) -> keep tip forker (block cert) st st [] zeroTicketNo
+
+  -- Take in the mempool's transactions after the last one considered, a chunk
+  -- at a time, re-applied on the ledger state after the block's transactions
+  -- so far, until the block is full. Then build the endorser block from the
+  -- transactions after them. The chunk in hand when the slot begins is
+  -- finished.
+  fill tip forker block st lastTicket =
+    lift (atomically ((Left <$> untilInterrupted tip) `orElse` (Right <$> nextChunk)))
+      >>= \case
+        Left interrupted -> stop block interrupted
+        Right (txs, size) -> case fitting (rankingBlockMeasure (preparedTxs block)) txs of
+          [] -> do
+            after <- lift . atomically $ (`snapshotTxsWithDiffsAfter` lastTicket) <$> getSnapshot mempool
+            buildEb tip forker block st (withinEbCapacity st [] after)
+          chunk -> do
+            (kept, st') <- lift $ reapply forker st chunk
+            let selected = preparedTxs block
+            fill
+              tip
+              forker
+              block
+                { preparedTxs =
+                    selected
+                      { rankingBlockTxs = rankingBlockTxs selected ++ map (validatedTx . txTicketTx) kept
+                      , rankingBlockMeasure =
+                          Foldable.foldl' Measure.plus (rankingBlockMeasure selected) (map txTicketSize kept)
+                      , forgingMempoolSize = size
+                      }
+                }
+              st'
+              (txTicketNo (last chunk))
+   where
+    nextChunk = do
+      snapshot <- getSnapshot mempool
+      case snapshotTxsWithDiffsAfter snapshot lastTicket of
+        [] -> retry
+        txs -> pure (take chunkSize txs, snapshotMempoolSize snapshot)
+
+    -- The longest prefix that fits the block, as if all of it applied.
+    fitting used = \case
+      tx : txs
+        | let used' = used `Measure.plus` txTicketSize tx
+        , mmTxMeasure used' Measure.<= capacity ->
+            tx : fitting used' txs
+      _ -> []
+
+    capacity = blockCapacityTxMeasure lcfg st
+
+  -- Keep the mempool's transactions after the last one considered that re-apply
+  -- on the ledger state after the certified closure, a chunk at a time, until
+  -- they fill the endorser block. Then build it from them on that state. Those
+  -- that the closure holds or conflicts with no longer apply, so they do not go
+  -- to the builder.
+  --
+  -- TODO The ledger's builder may take in the mempool's transactions itself,
+  -- leaving out those that do not apply, once it can add to its UTxO.
+  keep tip forker block closure st kept lastTicket =
+    lift (atomically ((Left <$> untilInterrupted tip) `orElse` (Right <$> getSnapshot mempool)))
+      >>= \case
+        Left interrupted -> stop block interrupted
+        Right snapshot ->
+          case withinEbCapacity closure kept (take chunkSize (snapshotTxsWithDiffsAfter snapshot lastTicket)) of
+            [] ->
+              buildEb
+                tip
+                forker
+                block{preparedTxs = (preparedTxs block){forgingMempoolSize = snapshotMempoolSize snapshot}}
+                closure
+                kept
+            chunk -> do
+              (kept', st') <- lift $ reapply forker st chunk
+              keep tip forker block closure st' (kept ++ kept') (txTicketNo (last chunk))
+
+  -- Re-apply the transactions on the ledger state, keeping those that apply,
+  -- with the ledger state after them.
+  reapply forker st txs = do
+    let inputs = [(validatedTx tx, validatedTxDiffs tx, ticket) | ticket@(TxTicket tx _ _) <- txs]
+        keys = Foldable.foldMap' (\(tx, _, _) -> getTransactionKeySets (txForgetValidated tx)) inputs
+    values <- LedgerDB.roforkerReadTables forker keys
+    let ReapplyTxsResult _ applied st' =
+          reapplyTxs @blk @Collect lcfg slot inputs (applyMempoolDiffs values keys st)
+        diffs = Foldable.foldl' rawPrependDiffs (DiffMK mempty) [d | (_, LedgerTables d, _) <- applied]
+    pure
+      ( [ticket | (_, _, ticket) <- applied]
+      , st' `withLedgerTables` ltliftA2 rawPrependDiffs (projectLedgerTables st) (LedgerTables diffs)
+      )
+
+  -- The longest prefix of the transactions that the endorser block on the
+  -- ledger state holds, after the given ones, by the mempool's measure, so
+  -- that no more inputs are read, and transactions tried, than the builder
+  -- could add.
+  withinEbCapacity ::
+    Ticked LedgerState blk DiffMK ->
+    [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)] ->
+    [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)] ->
+    [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)]
+  withinEbCapacity st taken =
+    go (Foldable.foldl' Measure.plus Measure.zero (map (mmTxEbMeasure . txTicketSize) taken))
+   where
+    go used = \case
+      tx : txs
+        | let used' = used `Measure.plus` mmTxEbMeasure (txTicketSize tx)
+        , used' Measure.<= ebCapacityTxMeasure lcfg st ->
+            tx : go used' txs
+      _ -> []
+
+  -- Build the endorser block from the transactions, on the ledger state. The
+  -- transaction in hand when the slot begins is finished.
+  --
+  -- TODO The inputs of all the transactions are read at once, as the builder
+  -- takes in no more once started: transactions that arrive later miss the
+  -- endorser block. Take them in once the ledger's builder can add to its UTxO.
+  buildEb tip forker block st candidates = do
+    let keys =
+          Foldable.foldMap' (getTransactionKeySets . txForgetValidated . validatedTx . txTicketTx) candidates
+    values <- lift $ LedgerDB.roforkerReadTables forker keys
+    start <- lift getMonotonicTime
+    MkBuildResult{buildTxs} <-
+      lift $
+        buildEndorserBlock
+          lcfg
+          (onEbTxTried tip)
+          (map (validatedTx . txTicketTx) candidates)
+          (applyMempoolDiffs values keys st)
+    end <- lift getMonotonicTime
+    lift . trace $ TraceForgeEbBuilt slot (length buildTxs) (end `diffTime` start)
+    let selected = preparedTxs block
+        block' =
+          block
+            { preparedTxs =
+                selected
+                  { endorserBlockTxs = buildTxs
+                  , endorserBlockMeasure =
+                      Foldable.foldl' Measure.plus Measure.zero (map txTicketSize (inOrder buildTxs candidates))
+                  }
+            }
+    lift (atomically (untilInterrupted tip)) >>= stop block'
+   where
+    -- The tickets of the added transactions, which are in the order of the
+    -- candidates.
+    inOrder (added : rest) (candidate : candidates')
+      | idOf added == idOf (validatedTx (txTicketTx candidate)) = candidate : inOrder rest candidates'
+      | otherwise = inOrder (added : rest) candidates'
+    inOrder _ _ = []
+
+    idOf = txId . txForgetValidated
+
+  -- Go on building the endorser block unless preparing is interrupted.
+  onEbTxTried tip tx = do
+    trace $ TraceForgeEbTxTried slot tx
+    atomically $
+      (StopValidating <$ untilInterrupted tip) `orElse` pure ContinueValidating
+
+  -- The ledger state with the closure of the endorser block at the point
+  -- applied, ticked to the slot, if the node holds the closure.
+  withClosure forker unticked point = do
+    mClosure <- withReader leiosDb $ \reader ->
+      liftA2 MkSerialisedEndorserBlock
+        <$> lookupEbBody reader point
+        <*> lookupEbClosure reader point
+    case mClosure of
+      Nothing -> pure Nothing
+      Just closure ->
+        applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure (ledgerState unticked) >>= \case
+          Left _ -> pure Nothing
+          Right st ->
+            pure . Just . prependDiffs st $
+              applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
+
+  -- What was prepared, when preparing on the tip is interrupted.
+  stop block = \case
+    SlotBegun -> pure block
+    TipChanged -> throwError TipChanged
+
+  -- Wait until preparing on the tip is interrupted.
+  untilInterrupted tip =
+    (SlotBegun <$ slotBegun btime slot)
+      `orElse` ( ChainDB.getTipPoint chainDB >>= \tip' ->
+                   if tip' /= tip then pure TipChanged else retry
+               )
+
+  -- How many transactions preparing takes in at a time, so that it is ready
+  -- in part when the slot begins.
+  chunkSize = 256
+
+-- Note [Preparing until the slot begins]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+--
+-- Preparing a block ends when its slot begins, and the work in hand then is
+-- finished before forging: the chunk of transactions being re-applied, or the
+-- transaction the endorser block's builder is trying. Either takes a small
+-- fraction of a slot, so the block is still forged early in its slot.
+
+-- | Why preparing a block on a tip stops.
+data Interrupted
+  = -- | The slot began: what was prepared so far is forged.
+    SlotBegun
+  | -- | The tip changed: preparing starts over on the new tip.
+    TipChanged
 
 -- | The announcement that a block in this slot on top of this point may
 -- certify, with the point of the block that announced it, or why it may
@@ -502,8 +836,7 @@ data TransactionsToForge blk = TransactionsToForge
   , forgingMempoolSize :: MempoolSize
   }
 
--- | The selection of a block that takes no transactions from the mempool. Its
--- 'forgingMempoolSize' is zero, because 'forge' reads no mempool snapshot.
+-- | The selection of a block that takes no transactions from the mempool.
 noTransactionsToForge :: TxLimits blk => TransactionsToForge blk
 noTransactionsToForge =
   TransactionsToForge

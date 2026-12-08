@@ -130,7 +130,7 @@ tests =
 
 -- | Three nodes in Dijkstra with equal stake, loaded beyond what fits in
 -- their ranking blocks, announce endorser blocks, vote for each other's and
--- certify them in later blocks.
+-- certify them in later blocks, which announce endorser blocks too.
 --
 -- No node holds enough stake to certify alone, so a certificate on the chain
 -- means votes of several nodes diffused. Every node must end on the same
@@ -149,6 +149,8 @@ propLeiosCertify seed =
         & counterexample "no block announces an endorser block"
     , any certifies chain
         & counterexample "no block certifies an endorser block"
+    , any (\blk -> certifies blk && announces blk) chain
+        & counterexample "no certifying block announces an endorser block"
     ]
     & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
  where

@@ -5,8 +5,9 @@
 {-# LANGUAGE TypeApplications #-}
 
 -- | Tests that the node writes each endorser block that it forges to the
--- LeiosDB, and acquires and relays it as it would one fetched from a peer, and
--- that 'forge' puts a Leios certificate in a block exactly when it may.
+-- LeiosDB, and acquires and relays it as it would one fetched from a peer,
+-- that a prepared block contains a Leios certificate exactly when it may, and
+-- that 'prepareBlock' stops building the endorser block when the slot begins.
 module Test.Consensus.Leios.Forge (tests) where
 
 import Cardano.Crypto.Leios (LeiosCert)
@@ -18,8 +19,10 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, maybeToList)
+import Data.Word (Word64)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Ledger.Abstract (GetTip (..))
+import Ouroboros.Consensus.Ledger.SupportsMempool (HasTxId (..), LedgerSupportsMempool (..))
 import Ouroboros.Consensus.Leios.Acquisitions
   ( LeiosAcquisition (..)
   , LeiosAcquisitions (..)
@@ -32,22 +35,25 @@ import Ouroboros.Consensus.Leios.Protocol
   , WhyNotCertifiable (..)
   )
 import Ouroboros.Consensus.Leios.Types
+import Ouroboros.Consensus.Mempool (addTxs)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( AnnouncingHeader (..)
   )
 import Ouroboros.Consensus.Node.Tracers (TraceForgeEvent (..), TraceLabelCreds (..))
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
-import Ouroboros.Consensus.NodeKernel.Forge (forge)
+import Ouroboros.Consensus.NodeKernel.Forge (forge, prepareBlock)
 import Ouroboros.Consensus.Storage.ChainDB.API (getCurrentChain)
 import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbReader (..), withReader)
 import Ouroboros.Consensus.Util.EarlyExit (withEarlyExit_)
 import Ouroboros.Consensus.Util.IOLike
-  ( atomically
+  ( StrictTVar
+  , atomically
   , modifyTVar
   , newTVarIO
   , orElse
   , readTVarIO
   , uncheckedNewTVarM
+  , writeTVar
   )
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Test.Consensus.Leios.Committee (certOf)
@@ -69,18 +75,93 @@ tests =
     , testProperty
         "the block contains a Leios certificate exactly when its predecessor announces and the node has a certificate"
         prop_certifiesExactlyWhenAllowed
+    , testCase
+        "preparing stops building the endorser block with the transaction it tries as the slot begins"
+        unit_ebBuildingStopsAtSlot
     ]
 
--- | 'forge' runs in the slot after the tip of a generated chain, with a
--- certificate callback that gives a certificate or not.
+-- | The node prepares a block for slot 1 from the start of slot 0, with more
+-- transactions than the block holds in its mempool. Trying 'slowTx' for the
+-- endorser block takes until after slot 1 begins.
 --
--- * If 'forge' asks for a certificate when the predecessor announces nothing,
+-- * If preparing does not fill the block first, the first check fails.
+-- * If preparing does not build the endorser block from the transactions
+--   after the block's, or goes on after 'slowTx', or stops before it, the
+--   second check fails.
+unit_ebBuildingStopsAtSlot :: Assertion
+unit_ebBuildingStopsAtSlot = do
+  let (blockTxs, ebTxs) = runSimOrThrow preparedWithSlowTx
+  blockTxs @?= map LeiosTestTxId [1 .. 100]
+  ebTxs @?= map LeiosTestTxId [101 .. slowTx]
+
+-- | The transaction of the endorser block that takes long to try.
+slowTx :: Word64
+slowTx = 150
+
+-- | The transactions of the block and of the endorser block that 'forge' forges
+-- in slot 1 with what 'prepareBlock' prepared, with 'slowTx' taking 1.5 slots
+-- to try.
+preparedWithSlowTx :: IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
+preparedWithSlowTx = withNode $ \node -> do
+  let kernel = nodeKernel node
+      mempool = getMempool kernel
+      cfg = nodeTopLevelConfig node
+  _ <- addTxs mempool [LeiosTestGenTx n | n <- [1 .. 180]]
+  forged <- uncheckedNewTVarM Nothing
+  prepared <-
+    prepareBlock
+      (Tracer (emit slowToTry))
+      cfg
+      (getBlockchainTime kernel)
+      (nodeChainDB node)
+      (getLeiosDB kernel)
+      mempool
+      (txsForging forged)
+      (\_ _ -> pure Nothing)
+      1
+  withEarlyExit_ $
+    forge
+      nullTracer
+      nullTracer
+      cfg
+      (nodeChainDB node)
+      mempool
+      (txsForging forged)
+      (\_ _ _ -> pure ())
+      1
+      prepared
+  readTVarIO forged >>= maybe (error "forge forged no block") pure
+ where
+  slowToTry (TraceLabelCreds _ event) = case event of
+    TraceForgeEbTxTried _ tx
+      | txId (txForgetValidated tx) == LeiosTestTxId slowTx -> threadDelay 1.5
+    _ -> pure ()
+
+-- | A forging that leads in every slot, and records the transactions of the
+-- block and of the endorser block it forges. It announces no endorser block.
+txsForging ::
+  StrictTVar (IOSim s) (Maybe ([TxId (GenTx Blk)], [TxId (GenTx Blk)])) ->
+  BlockForging (IOSim s) LeiosTestBlock
+txsForging forged =
+  certForging
+    { forgeLabel = "txsForging"
+    , forgeBlock = \args@ForgeBlockArgs{fbTxs, fbEbTxs} -> do
+        atomically $ writeTVar forged $ Just (map idOf fbTxs, map idOf fbEbTxs)
+        forgeBlock certForging args
+    }
+ where
+  idOf = txId . txForgetValidated
+
+-- | 'prepareBlock' and 'forge' run for the slot after the tip of a generated
+-- chain, with a certificate callback that gives a certificate or not.
+--
+-- * If preparing asks for a certificate when the predecessor announces nothing,
 --   or for an announcement other than the predecessor's, the first check
 --   fails. For example, a forger that takes the latest announcement on the
 --   chain fails it when only an older block announces.
 -- * If the block does not contain the certificate that the callback gives, or
 --   contains one that the callback did not give, the second check fails.
--- * If the traces do not say what 'forge' decided, the third or the fourth
+-- * If the traces do not say what preparing decided, the third or the fourth
 --   check fails.
 prop_certifiesExactlyWhenAllowed :: Scenario -> Property
 prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
@@ -90,17 +171,17 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
     . cover 10 onlyAnOlderBlockAnnounces "only an older block announces"
     . cover 5 (null chain) "the predecessor is genesis"
     $ conjoin
-      [ counterexample "forge asks for the wrong certificates" $
+      [ counterexample "preparing asks for the wrong certificates" $
           certRequests outcome === maybeToList predecessorAnnouncement
       , counterexample "the block contains the wrong certificate" $
           certInBlock outcome === expectedCert
-      , counterexample "forge traces the wrong certifying block" $
+      , counterexample "the traces show the wrong certifying block" $
           certifyingBlockTraces outcome
             === [ (point, announcementEbHash announcement)
                 | Just (point, announcement) <- [predecessorAnnouncement]
                 , nodeHasCert
                 ]
-      , counterexample "forge traces the wrong reason for not certifying" $
+      , counterexample "the traces show the wrong reason for not certifying" $
           notCertifiableTraces outcome
             === [NoCertifiableAnnouncement NothingAnnounced | not predecessorAnnounces]
       ]
@@ -168,7 +249,7 @@ certificateFor :: RealPoint Blk -> LeiosCert
 certificateFor point =
   certOf (toRankingBlockHash (Proxy @Blk) (realPointHash point)) [0, 1, 2]
 
--- | What 'forge' did.
+-- | What preparing and forging did.
 data CertOutcome = CertOutcome
   { certRequests :: [(RealPoint Blk, LeiosAnnouncement)]
   -- ^ The arguments of each call of the certificate callback, oldest first.
@@ -181,8 +262,8 @@ data CertOutcome = CertOutcome
   -- ^ The reason of each 'TraceForgeNotCertifiable'.
   }
 
--- | Add the chain to the node, then run 'forge' with 'certForging' in the slot
--- after the chain's tip.
+-- | Add the chain to the node, then prepare a block with 'certForging' for the
+-- slot after the chain's tip, and forge it in that slot.
 forgeOnTopOf ::
   [Blk] ->
   (RealPoint Blk -> LeiosAnnouncement -> IOSim s (Maybe LeiosCert)) ->
@@ -195,6 +276,17 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       recordingCallback point announcement = do
         atomically $ modifyTVar requests ((point, announcement) :)
         callback point announcement
+  prepared <-
+    prepareBlock
+      (Tracer (emit recordEvent))
+      (nodeTopLevelConfig node)
+      (getBlockchainTime (nodeKernel node))
+      (nodeChainDB node)
+      (getLeiosDB (nodeKernel node))
+      (getMempool (nodeKernel node))
+      certForging
+      recordingCallback
+      slotAfterTip
   withEarlyExit_ $
     forge
       (Tracer (emit recordEvent))
@@ -203,9 +295,9 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       (nodeChainDB node)
       (getMempool (nodeKernel node))
       certForging
-      recordingCallback
       (\_ _ _ -> pure ())
       slotAfterTip
+      prepared
   forgeEvents <- reverse <$> readTVarIO events
   certRequests <- reverse <$> readTVarIO requests
   pure
