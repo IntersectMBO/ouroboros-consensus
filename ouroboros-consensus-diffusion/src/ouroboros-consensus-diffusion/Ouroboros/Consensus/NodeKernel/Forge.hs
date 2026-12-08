@@ -99,7 +99,22 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
 
   trace $ TraceStartLeadershipCheck currentSlot
 
-  BlockContext{bcBlockNo, bcPrevPoint} <- getBlockContext trace chainDB currentSlot
+  -- Figure out which block to connect to
+  --
+  -- Normally this will be the current block at the tip, but it may be the
+  -- /previous/ block, if there were multiple slot leaders
+  BlockContext{bcBlockNo, bcPrevPoint} <- do
+    eBlkCtx <-
+      lift $
+        atomically $
+          mkCurrentBlockContext currentSlot
+            <$> ChainDB.getCurrentChain chainDB
+    case eBlkCtx of
+      Right blkCtx -> return blkCtx
+      Left failure -> do
+        trace failure
+        exitEarly
+
   trace $ TraceBlockContext currentSlot bcBlockNo bcPrevPoint
 
   -- Get forker corresponding to bcPrevPoint
@@ -118,20 +133,80 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
 
         trace $ TraceLedgerState currentSlot bcPrevPoint
 
-        ledgerView <- getLedgerView trace cfg currentSlot unticked
+        -- We require the ticked ledger view in order to construct the ticked
+        -- 'ChainDepState'.
+        ledgerView <-
+          case runExcept $
+            forecastFor
+              ( ledgerViewForecastAt
+                  (configLedger cfg)
+                  (ledgerState unticked)
+              )
+              currentSlot of
+            Left err -> do
+              -- There are so many empty slots between the tip of our chain and the
+              -- current slot that we cannot get a ledger view anymore. In
+              -- principle, this is no problem; we can still produce a block (we use
+              -- the ticked ledger state). However, we probably don't /want/ to
+              -- produce a block in this case; we are most likely missing blocks
+              -- on our chain.
+              trace $ TraceNoLedgerView currentSlot err
+              exitEarly
+            Right lv ->
+              return lv
 
-        let tickedChainDepState = getTickedChainDepState cfg currentSlot unticked ledgerView
+        trace $ TraceLedgerView currentSlot
 
-        proof <-
-          getIsLeaderProof
-            trace
-            forgeStateInfoTracer
-            blockForging
-            cfg
-            currentSlot
-            tickedChainDepState
+        -- Tick the 'ChainDepState' for the 'SlotNo' we're producing a block for. We
+        -- only need the ticked 'ChainDepState' to check whether we're a leader.
+        -- This is much cheaper than ticking the entire 'ExtLedgerState'.
+        let tickedChainDepState :: Ticked (ChainDepState (BlockProtocol blk))
+            tickedChainDepState =
+              tickChainDepState
+                (configConsensus cfg)
+                ledgerView
+                currentSlot
+                (headerStateChainDep (headerState unticked))
 
-        tickedLedgerState <- getTickedLedgerState trace cfg currentSlot bcPrevPoint unticked
+        -- Check if we are the leader
+        proof <- do
+          shouldForge <-
+            lift $
+              checkShouldForge
+                blockForging
+                ( contramap
+                    (TraceLabelCreds (forgeLabel blockForging))
+                    forgeStateInfoTracer
+                )
+                cfg
+                currentSlot
+                tickedChainDepState
+          case shouldForge of
+            ForgeStateUpdateError err -> do
+              trace $ TraceForgeStateUpdateError currentSlot err
+              exitEarly
+            CannotForge cannotForge -> do
+              trace $ TraceNodeCannotForge currentSlot cannotForge
+              exitEarly
+            NotLeader -> do
+              trace $ TraceNodeNotLeader currentSlot
+              exitEarly
+            ShouldForge p -> return p
+
+        -- At this point we have established that we are indeed slot leader
+        trace $ TraceNodeIsLeader currentSlot
+
+        -- Tick the ledger state for the 'SlotNo' we're producing a block for
+        let tickedLedgerState :: Ticked LedgerState blk DiffMK
+            tickedLedgerState =
+              applyChainTick
+                OmitLedgerEvents
+                (configLedger cfg)
+                currentSlot
+                (ledgerState unticked)
+
+        _ <- evaluate tickedLedgerState
+        trace $ TraceForgeTickedLedgerState currentSlot bcPrevPoint
 
         leiosCertified <-
           case certifiableTip cfg currentSlot bcPrevPoint tickedChainDepState of
@@ -150,14 +225,48 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
           -- any, which saves the mempool revalidation of 'getSnapshotFor'.
           Just _ -> pure noTransactionsToForge
           Nothing -> do
-            traceForgingMempoolSnapshot trace mempool currentSlot bcPrevPoint
-            getTransactionsToForge
-              cfg
-              mempool
-              currentSlot
-              tickedLedgerState
-              forker
-              Nothing -- NOTE: no Peras cert to include for now
+            -- Get a snapshot of the mempool that is consistent with the ledger
+            --
+            -- NOTE: It is possible that due to adoption of new blocks the
+            -- /current/ ledger will have changed. This doesn't matter: we will
+            -- produce a block that fits onto the ledger we got above; if the
+            -- ledger in the meantime changes, the block we produce here may or
+            -- may not be adopted, but it won't be invalid.
+            (mempoolHash, mempoolSlotNo) <- lift $ atomically $ do
+              snap <- getSnapshot mempool -- only used for its tip-like information
+              pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
+
+            _ <- evaluate mempoolHash
+
+            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHash mempoolSlotNo
+
+            mempoolSnapshot <-
+              lift $
+                getSnapshotFor
+                  mempool
+                  currentSlot
+                  tickedLedgerState
+                  (roforkerReadTables forker)
+
+            let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
+                  snapshotPartitionWithInitialPayload
+                    mempoolSnapshot
+                    Nothing -- NOTE: no Peras cert to include for now
+                    (blockCapacityTxMeasure (configLedger cfg) tickedLedgerState)
+                    (ebCapacityTxMeasure (configLedger cfg) tickedLedgerState)
+            -- NB respect the capacity of the ledger state we're extending,
+            -- which is /not/ 'snapshotLedgerState'
+
+            _ <- evaluate (length rankingBlockTxs)
+
+            pure
+              TransactionsToForge
+                { rankingBlockTxs
+                , rankingBlockMeasure
+                , endorserBlockTxs
+                , endorserBlockMeasure
+                , forgingMempoolSize = snapshotMempoolSize mempoolSnapshot
+                }
         let fbArgs =
               Block.ForgeBlockArgs
                 { Block.fbConfig = cfg
@@ -211,18 +320,65 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
         (forgedEbBody eb)
         (endorserBlockMeasure selectedTxs)
 
-  addBlockToChainDB
-    trace
-    chainDB
-    mempool
-    currentSlot
-    (fbTxs fbArgs)
-    ( MkCertRbInfo
-        <$> maybeToStrictMaybe (withOriginToMaybe (pointSlot forgingOnTopOf))
-        <*> maybeToStrictMaybe (snd <$> certifiedBy)
-        <*> leiosView
-    )
-    (Block.rankingBlock forgeRes)
+  -- Add the block to the chain DB
+  let newBlock = Block.rankingBlock forgeRes
+      txs = fbTxs fbArgs
+      -- What checking the block's Leios certificate takes, if it contains one
+      certRb =
+        MkCertRbInfo
+          <$> maybeToStrictMaybe (withOriginToMaybe (pointSlot forgingOnTopOf))
+          <*> maybeToStrictMaybe (snd <$> certifiedBy)
+          <*> leiosView
+      noPunish = InvalidBlockPunishment.noPunishment -- no way to punish yourself
+      -- Make sure that if an async exception is thrown while a block is
+      -- added to the chain db, we will remove txs from the mempool.
+
+  -- 'addBlockAsync' is a non-blocking action, so `mask_` would suffice,
+  -- but the finalizer is a blocking operation, hence we need to use
+  -- 'uninterruptibleMask_' to make sure that async exceptions do not
+  -- interrupt it.
+  uninterruptibleMask_ $ do
+    result <-
+      lift $
+        ChainDB.addBlockAsync chainDB noPunish certRb newBlock
+    -- Block until we have processed the block
+    mbCurTip <- lift $ atomically $ ChainDB.blockProcessed result
+
+    -- Check whether we adopted our block
+    when (mbCurTip /= SuccesfullyAddedBlock (blockPoint newBlock)) $ do
+      isInvalid <-
+        lift $
+          atomically $
+            ($ blockHash newBlock) . forgetFingerprint
+              <$> ChainDB.getIsInvalidBlock chainDB
+      case isInvalid of
+        Nothing ->
+          trace $ TraceDidntAdoptBlock currentSlot newBlock
+        Just reason -> do
+          trace $ TraceForgedInvalidBlock currentSlot newBlock reason
+          -- We just produced a block that is invalid according to the
+          -- ledger in the ChainDB, while the mempool said it is valid.
+          -- There is an inconsistency between the two!
+          --
+          -- Remove all the transactions in that block, otherwise we'll
+          -- run the risk of forging the same invalid block again. This
+          -- means that we'll throw away some good transactions in the
+          -- process.
+          whenJust
+            (NE.nonEmpty (map (txId . txForgetValidated) txs))
+            (lift . removeTxsEvenIfValid mempool)
+      exitEarly
+
+    -- We successfully produced /and/ adopted a block
+    --
+    -- NOTE: we are tracing the transactions we retrieved from the Mempool,
+    -- not the transactions actually /in the block/.
+    -- The transactions in the block should be a prefix of the transactions
+    -- in the mempool. If this is not the case, this is a bug.
+    -- Unfortunately, we can't
+    -- assert this here because the ability to extract transactions from a
+    -- block is not implementable by all blocks, e.g., @DualBlock@.
+    trace $ TraceAdoptedBlock currentSlot newBlock txs
 
 -- | The announcement that a block in this slot on top of this point may
 -- certify, with the point of the block that announced it, or why it may
@@ -256,28 +412,6 @@ data BlockContext blk = BlockContext
   -- Note that a block/header stores the hash of its predecessor but not the
   -- slot.
   }
-
--- | Figure out which block to connect to
---
--- Normally this will be the current block at the tip, but it may be the
--- /previous/ block, if there were multiple slot leaders
-getBlockContext ::
-  (IOLike m, RunNode blk) =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  ChainDB m blk ->
-  SlotNo ->
-  WithEarlyExit m (BlockContext blk)
-getBlockContext trace chainDB currentSlot = do
-  eBlkCtx <-
-    lift $
-      atomically $
-        mkCurrentBlockContext currentSlot
-          <$> ChainDB.getCurrentChain chainDB
-  case eBlkCtx of
-    Right blkCtx -> return blkCtx
-    Left failure -> do
-      trace failure
-      exitEarly
 
 -- | Create the 'BlockContext' from the header of the previous block
 blockContextFromPrevHeader ::
@@ -358,206 +492,6 @@ mkCurrentBlockContext currentSlot c = case c of
           -- block no and same predecessor.
           else BlockContext (blockNo hdr) $ castPoint $ AF.headPoint c'
 
--- | Add a forged block to the ChainDB, tracing whether it was adopted, and
--- removing its transactions from the mempool if it turned out to be invalid.
-addBlockToChainDB ::
-  (IOLike m, RunNode blk) =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  ChainDB m blk ->
-  Mempool m blk ->
-  SlotNo ->
-  [Validated (GenTx blk)] ->
-  -- | What checking the block's Leios certificate takes, if it contains one
-  StrictMaybe CertRbInfo ->
-  blk ->
-  WithEarlyExit m ()
-addBlockToChainDB trace chainDB mempool currentSlot txs certRb newBlock = do
-  let noPunish = InvalidBlockPunishment.noPunishment -- no way to punish yourself
-  -- Make sure that if an async exception is thrown while a block is
-  -- added to the chain db, we will remove txs from the mempool.
-
-  -- 'addBlockAsync' is a non-blocking action, so `mask_` would suffice,
-  -- but the finalizer is a blocking operation, hence we need to use
-  -- 'uninterruptibleMask_' to make sure that async exceptions do not
-  -- interrupt it.
-  uninterruptibleMask_ $ do
-    result <-
-      lift $
-        ChainDB.addBlockAsync chainDB noPunish certRb newBlock
-    -- Block until we have processed the block
-    mbCurTip <- lift $ atomically $ ChainDB.blockProcessed result
-
-    -- Check whether we adopted our block
-    when (mbCurTip /= SuccesfullyAddedBlock (blockPoint newBlock)) $ do
-      isInvalid <-
-        lift $
-          atomically $
-            ($ blockHash newBlock) . forgetFingerprint
-              <$> ChainDB.getIsInvalidBlock chainDB
-      case isInvalid of
-        Nothing ->
-          trace $ TraceDidntAdoptBlock currentSlot newBlock
-        Just reason -> do
-          trace $ TraceForgedInvalidBlock currentSlot newBlock reason
-          -- We just produced a block that is invalid according to the
-          -- ledger in the ChainDB, while the mempool said it is valid.
-          -- There is an inconsistency between the two!
-          --
-          -- Remove all the transactions in that block, otherwise we'll
-          -- run the risk of forging the same invalid block again. This
-          -- means that we'll throw away some good transactions in the
-          -- process.
-          whenJust
-            (NE.nonEmpty (map (txId . txForgetValidated) txs))
-            (lift . removeTxsEvenIfValid mempool)
-      exitEarly
-
-    -- We successfully produced /and/ adopted a block
-    --
-    -- NOTE: we are tracing the transactions we retrieved from the Mempool,
-    -- not the transactions actually /in the block/.
-    -- The transactions in the block should be a prefix of the transactions
-    -- in the mempool. If this is not the case, this is a bug.
-    -- Unfortunately, we can't
-    -- assert this here because the ability to extract transactions from a
-    -- block is not implementable by all blocks, e.g., @DualBlock@.
-    trace $ TraceAdoptedBlock currentSlot newBlock txs
-
--- | Obtain the ticked ledger view for 'currentSlot', required in order to
--- construct the ticked 'ChainDepState'.
-getLedgerView ::
-  (IOLike m, RunNode blk) =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  TopLevelConfig blk ->
-  SlotNo ->
-  ExtLedgerState blk EmptyMK ->
-  WithEarlyExit m (LedgerView (BlockProtocol blk))
-getLedgerView trace cfg currentSlot unticked = do
-  ledgerView <-
-    case runExcept $
-      forecastFor
-        ( ledgerViewForecastAt
-            (configLedger cfg)
-            (ledgerState unticked)
-        )
-        currentSlot of
-      Left err -> do
-        -- There are so many empty slots between the tip of our chain and the
-        -- current slot that we cannot get a ledger view anymore. In
-        -- principle, this is no problem; we can still produce a block (we use
-        -- the ticked ledger state). However, we probably don't /want/ to
-        -- produce a block in this case; we are most likely missing blocks
-        -- on our chain.
-        trace $ TraceNoLedgerView currentSlot err
-        exitEarly
-      Right lv ->
-        return lv
-
-  trace $ TraceLedgerView currentSlot
-  pure ledgerView
-
--- | Tick the 'ChainDepState' for the 'SlotNo' we're producing a block for. We
--- only need the ticked 'ChainDepState' to check whether we're a leader.
--- This is much cheaper than ticking the entire 'ExtLedgerState'.
-getTickedChainDepState ::
-  RunNode blk =>
-  TopLevelConfig blk ->
-  SlotNo ->
-  ExtLedgerState blk EmptyMK ->
-  LedgerView (BlockProtocol blk) ->
-  Ticked (ChainDepState (BlockProtocol blk))
-getTickedChainDepState cfg currentSlot unticked ledgerView =
-  tickChainDepState
-    (configConsensus cfg)
-    ledgerView
-    currentSlot
-    (headerStateChainDep (headerState unticked))
-
--- | Check whether we are leader for 'currentSlot', given the ticked
--- 'ChainDepState', and obtain the leadership proof if so.
-getIsLeaderProof ::
-  (IOLike m, RunNode blk) =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  Tracer m (TraceLabelCreds (ForgeStateInfo blk)) ->
-  BlockForging m blk ->
-  TopLevelConfig blk ->
-  SlotNo ->
-  Ticked (ChainDepState (BlockProtocol blk)) ->
-  WithEarlyExit m (IsLeader (BlockProtocol blk))
-getIsLeaderProof trace forgeStateInfoTracer blockForging cfg currentSlot tickedChainDepState = do
-  proof <- do
-    shouldForge <-
-      lift $
-        checkShouldForge
-          blockForging
-          ( contramap
-              (TraceLabelCreds (forgeLabel blockForging))
-              forgeStateInfoTracer
-          )
-          cfg
-          currentSlot
-          tickedChainDepState
-    case shouldForge of
-      ForgeStateUpdateError err -> do
-        trace $ TraceForgeStateUpdateError currentSlot err
-        exitEarly
-      CannotForge cannotForge -> do
-        trace $ TraceNodeCannotForge currentSlot cannotForge
-        exitEarly
-      NotLeader -> do
-        trace $ TraceNodeNotLeader currentSlot
-        exitEarly
-      ShouldForge p -> return p
-
-  -- At this point we have established that we are indeed slot leader
-  trace $ TraceNodeIsLeader currentSlot
-  pure proof
-
--- | Tick the ledger state for the 'SlotNo' we're producing a block for
-getTickedLedgerState ::
-  (IOLike m, RunNode blk) =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  TopLevelConfig blk ->
-  SlotNo ->
-  Point blk ->
-  ExtLedgerState blk EmptyMK ->
-  WithEarlyExit m (Ticked LedgerState blk DiffMK)
-getTickedLedgerState trace cfg currentSlot bcPrevPoint unticked = do
-  let tickedLedgerState =
-        applyChainTick
-          OmitLedgerEvents
-          (configLedger cfg)
-          currentSlot
-          (ledgerState unticked)
-
-  _ <- evaluate tickedLedgerState
-  trace $ TraceForgeTickedLedgerState currentSlot bcPrevPoint
-  pure tickedLedgerState
-
--- | Get a snapshot of the mempool that is consistent with the ledger, and
--- trace it.
---
--- NOTE: It is possible that due to adoption of new blocks the /current/
--- ledger will have changed. This doesn't matter: we will produce a block
--- that fits onto the ledger we got above; if the ledger in the meantime
--- changes, the block we produce here may or may not be adopted, but it
--- won't be invalid.
-traceForgingMempoolSnapshot ::
-  IOLike m =>
-  (TraceForgeEvent blk -> WithEarlyExit m ()) ->
-  Mempool m blk ->
-  SlotNo ->
-  Point blk ->
-  WithEarlyExit m ()
-traceForgingMempoolSnapshot trace mempool currentSlot bcPrevPoint = do
-  (mempoolHash, mempoolSlotNo) <- lift $ atomically $ do
-    snap <- getSnapshot mempool -- only used for its tip-like information
-    pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
-
-  _ <- evaluate mempoolHash
-
-  trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHash mempoolSlotNo
-
 -- | Transactions selected for one forging opportunity, with each part's
 -- measure and the size of the mempool snapshot they came from.
 data TransactionsToForge blk = TransactionsToForge
@@ -579,63 +513,3 @@ noTransactionsToForge =
     , endorserBlockMeasure = Measure.zero
     , forgingMempoolSize = mempty
     }
-
--- | Get a snapshot of the mempool that is consistent with the given ticked
--- ledger state. Select the transactions for the ranking block and for the
--- endorser block from this snapshot.
-getTransactionsToForge ::
-  (IOLike m, RunNode blk) =>
-  TopLevelConfig blk ->
-  Mempool m blk ->
-  SlotNo ->
-  Ticked LedgerState blk DiffMK ->
-  ReadOnlyForker m l blk ->
-  Maybe (PerasCert blk) ->
-  WithEarlyExit m (TransactionsToForge blk)
-getTransactionsToForge cfg mempool currentSlot tickedLedgerState forker mbPerasCert = lift $ do
-  mempoolSnapshot <-
-    getSnapshotFor
-      mempool
-      currentSlot
-      tickedLedgerState
-      (roforkerReadTables forker)
-
-  let
-    certSize = toMempoolMeasure <$> mbPerasCert
-    (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
-      snapshotPartitionWithInitialPayload
-        mempoolSnapshot
-        certSize
-        (blockCapacityTxMeasure (configLedger cfg) tickedLedgerState)
-        (ebCapacityTxMeasure (configLedger cfg) tickedLedgerState)
-
-    toMempoolMeasure ::
-      ( TxLimits blk
-      , HasSizeForBlockBodyInclusion (TxMeasurePhase1 blk) (PerasCert blk)
-      ) =>
-      PerasCert blk ->
-      MempoolMeasure blk
-    toMempoolMeasure cert =
-      MempoolMeasure
-        { mmTxMeasure =
-            TxMeasure
-              { tmPhase1 = getSizeForBlockBodyInclusion cert
-              , tmPhase2 = Measure.zero
-              }
-        , mmTxEbMeasure = Measure.zero
-        , mmDiffTime = Measure.zero
-        }
-
-  -- NB respect the capacity of the ledger state we're extending,
-  -- which is /not/ 'snapshotLedgerState'
-
-  _ <- evaluate (length rankingBlockTxs)
-
-  pure
-    TransactionsToForge
-      { rankingBlockTxs
-      , rankingBlockMeasure
-      , endorserBlockTxs
-      , endorserBlockMeasure
-      , forgingMempoolSize = snapshotMempoolSize mempoolSnapshot
-      }
