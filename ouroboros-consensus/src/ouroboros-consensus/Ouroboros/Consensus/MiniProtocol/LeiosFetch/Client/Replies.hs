@@ -428,10 +428,10 @@ nextLeiosFetchJob ctx client =
   toJob key req = case req of
     LeiosBlockRequest body ->
       pure $
-      MkSomeLeiosFetchJob
-        (actions key req)
-        (MsgLeiosBlockRequest (lbrPoint body))
-        (\(MsgLeiosBlock eb) -> processLeiosBlock (requestReplyOwnership ctx key req) ctx peer body eb)
+        MkSomeLeiosFetchJob
+          (actions key req)
+          (MsgLeiosBlockRequest (lbrPoint body))
+          (\(MsgLeiosBlock eb) -> processLeiosBlock (requestReplyOwnership ctx key req) ctx peer body eb)
     LeiosBlockTxsRequest txReq@(MkLeiosBlockTxsRequest p jobs) ->
       case NEIntSet.nonEmptySet (foldMap (\(Jobs.MkLeiosJob offs _ _) -> offs) jobs) of
         Nothing -> throwSTM (ExnLeiosBlockTxsRequestEmpty p)
@@ -442,7 +442,8 @@ nextLeiosFetchJob ctx client =
               MkSomeLeiosFetchJob
                 (actions key req)
                 (MsgLeiosBlockTxsRequest p txsBitmap)
-                (\(MsgLeiosBlockTxs txs) -> processLeiosBlockTxs (requestReplyOwnership ctx key req) ctx peer txReq txs)
+                ( \(MsgLeiosBlockTxs txs) -> processLeiosBlockTxs (requestReplyOwnership ctx key req) ctx peer txReq txs
+                )
   point = L.workPoint . R.workOf
   needed req out = case Map.lookup (point req) (ebState out) of
     Just (MkEbState _ state) -> case (req, state) of

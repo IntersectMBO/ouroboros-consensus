@@ -72,10 +72,10 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   , Message (..)
   , SingLeiosFetch
   , TxsBitmap
-  , txsBitmapToTxIndices
   , leiosBlockMessageOverhead
   , maxLeiosTxsResponseBytesSize
   , timeLimitsLeiosFetch
+  , txsBitmapToTxIndices
   )
 import Ouroboros.Consensus.Network.LeiosFetch
   ( leiosFetchMiniProtocolNum
