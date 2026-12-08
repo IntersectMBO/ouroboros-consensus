@@ -478,6 +478,8 @@ data MempoolSnapshot blk = MempoolSnapshot
   --
   -- NOTE 'snapshotTxs' and 'snapshotTxsAfter' could be projections of this
   -- one: their readers need only the transactions and their tickets.
+  , snapshotTxValues :: LedgerTables blk ValuesMK
+  -- ^ The values of the inputs of the transactions at 'snapshotPoint'.
   , snapshotPartitionWithInitialPayload ::
       Maybe (MempoolMeasure blk) ->
       TxMeasure blk ->
