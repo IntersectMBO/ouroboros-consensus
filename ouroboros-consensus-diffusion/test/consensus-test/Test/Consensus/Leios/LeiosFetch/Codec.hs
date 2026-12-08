@@ -26,11 +26,10 @@ import qualified Data.ByteString.Short as SBS
 import Data.Containers.ListUtils (nubOrd)
 import Data.Functor ((<&>))
 import qualified Data.IntSet.NonEmpty as NEIntSet
-import Data.List (inits, sort, tails)
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
 import qualified Data.Vector.Strict as V
-import Data.Word (Word16, Word32, Word64, Word8)
+import Data.Word (Word32, Word64, Word8)
 import Network.TypedProtocol.Codec
   ( ActiveState
   , Codec
@@ -77,7 +76,6 @@ import Test.Tasty.QuickCheck
   , counterexample
   , elements
   , forAllShrink
-  , listOf
   , listOf1
   , oneof
   , shrink
@@ -260,8 +258,8 @@ distinctTxHash i = UnsafeHash $ SBS.pack $ replicate 28 0 <> [fromIntegral (i `s
 -- endorser block names those references, and keeps, sizes and hashes exactly
 -- those bytes, as 'hashSerialisedEndorserBlock' hashes them undecoded.
 --
--- The encodings vary whether the map is definite or indefinite, whether each
--- hash is definite or in chunks, and the width of every head.
+-- The encodings vary whether the map is definite or indefinite, and the width
+-- of every head.
 --
 -- TODO Maybe upstream some of this test and/or reuse some upstream components.
 -- It's good to be self-contained, focused, and exhaustive, but that's in
@@ -290,19 +288,9 @@ data EbBytesRecipe = EbBytesRecipe Framing [RefRecipe]
 data Framing = Definite ArgBytes | Indefinite
   deriving Show
 
--- | A reference: its tx hash with the framing of that byte string, and its tx
--- size with the width of that head.
-data RefRecipe = RefRecipe (TxHash, BytesFraming) (BytesSize, ArgBytes)
-  deriving Show
-
--- | A byte string: definite, its head of at least this width, or indefinite,
--- in chunks of these lengths, each with its head of at least this width.
---
--- TODO Dijkstra's decoders accept indefinite-length byte strings, but that
--- support will be revoked before Dijkstra ships. This test will then fail on
--- 'Chunks', and we deliberately leave it to whoever integrates that ledger
--- change to remove 'Chunks' and its branches from this recipe.
-data BytesFraming = DefiniteBytes ArgBytes | Chunks [(Word16, ArgBytes)]
+-- | A reference: its tx hash with the width of that byte string's head, and
+-- its tx size with the width of that head.
+data RefRecipe = RefRecipe (TxHash, ArgBytes) (BytesSize, ArgBytes)
   deriving Show
 
 -- | The fewest bytes a CBOR head spends on its argument after its first byte.
@@ -317,7 +305,7 @@ genEbBytesRecipe = do
  where
   genRef hash =
     RefRecipe
-      <$> ((,) (UnsafeHash (SBS.pack hash)) <$> genBytesFraming)
+      <$> ((,) (UnsafeHash (SBS.pack hash)) <$> genArgBytes)
       <*> ((,) <$> genTxSize <*> genArgBytes)
 
   genTxSize :: Gen Word32
@@ -325,50 +313,24 @@ genEbBytesRecipe = do
 
   genFraming = oneof [Definite <$> genArgBytes, pure Indefinite]
 
-  genBytesFraming = oneof [DefiniteBytes <$> genArgBytes, Chunks <$> genChunks]
-
-  -- The 32 bytes of a hash, cut at some points along them. Cuts may coincide
-  -- or fall at either end, leaving empty chunks.
-  genChunks = do
-    cuts <- sort <$> listOf (choose (0, 32))
-    traverse (\len -> (,) len <$> genArgBytes) $ zipWith (-) (cuts <> [32]) (0 : cuts)
-
   genArgBytes = elements [minBound .. maxBound]
 
 -- | Drop references, but keep one, since the decoder rejects an empty map;
--- shrink each tx size; narrow each head; make the map or a hash definite; and
--- join adjacent chunks. The hashes stay as they are, so they stay distinct.
+-- shrink each tx size; narrow each head; and make the map definite. The hashes
+-- stay as they are, so they stay distinct.
 shrinkEbBytesRecipe :: EbBytesRecipe -> [EbBytesRecipe]
 shrinkEbBytesRecipe (EbBytesRecipe ebFraming refs) =
   [EbBytesRecipe ebFraming' refs | ebFraming' <- shrinkFraming ebFraming]
     <> [EbBytesRecipe ebFraming refs' | refs' <- shrinkList shrinkRef refs, not (null refs')]
  where
-  shrinkRef (RefRecipe (hash, hashFraming) (size, sizeWidth)) =
-    [RefRecipe (hash, hashFraming') (size, sizeWidth) | hashFraming' <- shrinkBytesFraming hashFraming]
-      <> [RefRecipe (hash, hashFraming) (size', sizeWidth) | size' <- shrink size]
-      <> [RefRecipe (hash, hashFraming) (size, sizeWidth') | sizeWidth' <- shrinkArgBytes sizeWidth]
+  shrinkRef (RefRecipe (hash, hashWidth) (size, sizeWidth)) =
+    [RefRecipe (hash, hashWidth') (size, sizeWidth) | hashWidth' <- shrinkArgBytes hashWidth]
+      <> [RefRecipe (hash, hashWidth) (size', sizeWidth) | size' <- shrink size]
+      <> [RefRecipe (hash, hashWidth) (size, sizeWidth') | sizeWidth' <- shrinkArgBytes sizeWidth]
 
   shrinkFraming = \case
     Indefinite -> [Definite minBound]
     Definite w -> Definite <$> shrinkArgBytes w
-
-  -- A definite byte string can only narrow its head. Chunks can become the
-  -- definite byte string with the narrowest head, join two neighbours into one
-  -- chunk with the narrower of their heads, or narrow one chunk's head.
-  shrinkBytesFraming = \case
-    DefiniteBytes w -> DefiniteBytes <$> shrinkArgBytes w
-    Chunks chunks ->
-      DefiniteBytes minBound
-        : [ Chunks (pre <> [(len1 + len2, min w1 w2)] <> post)
-          | (pre, (len1, w1) : (len2, w2) : post) <- splits chunks
-          ]
-          <> [ Chunks (pre <> [(len, w')] <> post)
-             | (pre, (len, w) : post) <- splits chunks
-             , w' <- shrinkArgBytes w
-             ]
-
-  -- Every way to cut the list in two.
-  splits xs = zip (inits xs) (tails xs)
 
   shrinkArgBytes w = takeWhile (< w) [minBound .. w]
 
@@ -376,18 +338,12 @@ ebRecipeBytes :: EbBytesRecipe -> BS.ByteString
 ebRecipeBytes (EbBytesRecipe framing refs) =
   framedBytes 5 framing (length refs) $ foldMap refBytes refs
  where
-  refBytes (RefRecipe (hash, hashFraming) (size, sizeWidth)) =
-    hashBytes hashFraming (hashToBytes hash) <> headBytes 0 sizeWidth (fromIntegral size)
-
-  hashBytes hashFraming bytes = case hashFraming of
-    DefiniteBytes w -> headBytes 2 w (fromIntegral (BS.length bytes)) <> bytes
-    Chunks chunks -> BS.singleton 0x5f <> chunksBytes bytes chunks <> BS.singleton 0xff
-
-  chunksBytes bytes = \case
-    [] -> BS.empty
-    (len, w) : chunks ->
-      let (chunk, rest) = BS.splitAt (fromIntegral len) bytes
-       in headBytes 2 w (fromIntegral len) <> chunk <> chunksBytes rest chunks
+  refBytes (RefRecipe (hash, hashWidth) (size, sizeWidth)) =
+    headBytes 2 hashWidth (fromIntegral (BS.length bytes))
+      <> bytes
+      <> headBytes 0 sizeWidth (fromIntegral size)
+   where
+    bytes = hashToBytes hash
 
 ebRecipeReferences :: EbBytesRecipe -> [(TxHash, BytesSize)]
 ebRecipeReferences (EbBytesRecipe _ refs) = [(hash, size) | RefRecipe (hash, _) (size, _) <- refs]

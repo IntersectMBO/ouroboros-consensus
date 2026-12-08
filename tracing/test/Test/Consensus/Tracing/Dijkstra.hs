@@ -21,7 +21,6 @@ import Cardano.Ledger.Dijkstra (DijkstraEra)
 import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
 import Cardano.Ledger.Hashes (KeyHash (..))
 import Cardano.Ledger.Shelley.API (BlockTransitionError (..), Withdrawals (..))
-import qualified Cardano.Ledger.Shelley.Rules as Shelley
 import Cardano.Logging (DetailLevel (..), LogFormatting (..))
 import Control.Exception (evaluate)
 import qualified Data.Aeson as Aeson
@@ -42,7 +41,7 @@ tests =
           BlockTransitionError @DijkstraEra $
             NonEmpty.singleton $
               Dijkstra.LedgersFailure $
-                Shelley.LedgerFailure $
+                Conway.LedgerFailureInLedgers $
                   Dijkstra.DijkstraUtxowFailure (Dijkstra.UtxoFailure Dijkstra.InputSetEmptyUTxO)
     , testCase "LEDGER > UTXOW > UTXO" $
         rendersKind "InputSetEmptyUTxO" $
