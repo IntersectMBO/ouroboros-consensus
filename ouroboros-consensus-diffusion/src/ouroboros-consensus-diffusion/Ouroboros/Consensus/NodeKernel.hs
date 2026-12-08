@@ -26,7 +26,7 @@ module Ouroboros.Consensus.NodeKernel
 
 import Cardano.Base.Bytes (byteArrayToByteString)
 import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
-import Cardano.Crypto.Leios (LeiosCert)
+import Cardano.Crypto.Leios (LeiosCert, LeiosSigningKey)
 import Cardano.Network.ConsensusMode (ConsensusMode (..))
 import Cardano.Network.LedgerStateJudgement (LedgerStateJudgement (..))
 import Cardano.Network.NodeToNode
@@ -74,7 +74,10 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions (..))
+import Ouroboros.Consensus.Leios.Acquisitions
+  ( LeiosAcquisition (..)
+  , LeiosAcquisitions (..)
+  )
 import Ouroboros.Consensus.Leios.AnnounceState
   ( AnnounceState
   , newAnnounceState
@@ -87,7 +90,11 @@ import Ouroboros.Consensus.Leios.NotifyLog
   , newNotifyLog
   , pruneNotifyLog
   )
-import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosLedgerView)
+import Ouroboros.Consensus.Leios.Protocol
+  ( LeiosAnnouncement (..)
+  , LeiosLedgerView
+  , LeiosProtocol (..)
+  )
 import Ouroboros.Consensus.Leios.TxCache
   ( defaultLeiosTxCacheShift
   , newHashTableLeiosTxCache
@@ -97,10 +104,15 @@ import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
   , LeiosMempoolTxs (..)
+  , LeiosPoint
   , TxHash
   , toRankingBlockHash
   )
 import Ouroboros.Consensus.Leios.VoteState (VoteState, getCertificate, newVoteState, pruneVotes)
+import Ouroboros.Consensus.Leios.Voting
+  ( VotingEnv (..)
+  , runLeiosVoting
+  )
 import Ouroboros.Consensus.Mempool
 import qualified Ouroboros.Consensus.MiniProtocol.BlockFetch.ClientInterface as BlockFetchClientInterface
 import Ouroboros.Consensus.MiniProtocol.ChainSync.Client
@@ -156,7 +168,10 @@ import Ouroboros.Consensus.Storage.ChainDB.API
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import Ouroboros.Consensus.Storage.ChainDB.Init (InitChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.Init as InitChainDB
-import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbHandle, allocateWriter)
+import Ouroboros.Consensus.Storage.LeiosDB.API
+  ( LeiosDbHandle
+  , allocateWriter
+  )
 import Ouroboros.Consensus.Util.AnchoredFragment
   ( preferAnchoredCandidate
   )
@@ -516,6 +531,18 @@ initNodeKernel
       )
       $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
     leiosTxCache <- newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
+    let votingEnv =
+          MkVotingEnv
+            { votingConfig = cfg
+            , votingChainDB = chainDB
+            , votingLeiosDb = leiosDB
+            , votingTxCache = leiosTxCache
+            , votingAnnounceState = leiosAnnounceState
+            , votingVoteState = leiosVoteState
+            , votingSystemTime = systemTime
+            , votingTracer = leiosVotingTracer tracers
+            , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
+            }
     leiosWriter <- allocateWriter registry leiosDB
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
@@ -597,9 +624,20 @@ initNodeKernel
           for_ mbValid $ \valid -> atomically $ do
             void $ onValidAnnouncement leiosAnnounceState valid
             writeTQueue forgedEbs (announcingHeader valid, forged)
+    -- Each forging thread adds the keys of its credentials, once it holds
+    -- them.
+    votingKeys <- newTVarIO []
+    void $
+      forkLinkedThread registry "NodeKernel.leiosVoting" $
+        runLeiosVoting votingEnv (concat <$> readTVar votingKeys)
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
-        blockForgingController st onForgedEb leiosVoteState (LazySTM.takeTMVar blockForgingVar)
+        blockForgingController
+          st
+          onForgedEb
+          leiosVoteState
+          votingKeys
+          (LazySTM.takeTMVar blockForgingVar)
 
     void $
       forkLinkedThread registry "NodeKernel.txCountersThreadV2" $
@@ -646,15 +684,17 @@ initNodeKernel
       InternalState m remotePeer localPeer blk ->
       (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
       VoteState m blk ->
+      StrictTVar m [[LeiosSigningKey]] ->
       STM m [MkBlockForging m blk] ->
       m Void
-    blockForgingController st onForgedEb voteState getBlockForging = go []
+    blockForgingController st onForgedEb voteState votingKeys getBlockForging = go []
      where
       go :: [Thread m Void] -> m Void
       go !forgingThreads = do
         blockForging <- atomically getBlockForging
         traverse_ cancelThread forgingThreads
-        blockForging' <- traverse (forkBlockForging st onForgedEb voteState) blockForging
+        atomically $ writeTVar votingKeys []
+        blockForging' <- traverse (forkBlockForging st onForgedEb voteState votingKeys) blockForging
         go blockForging'
 
 castTraceFetchDecision ::
@@ -784,6 +824,17 @@ toConsensusMode = \case
   LoEAndGDDDisabled -> PraosMode
   LoEAndGDDEnabled _ -> GenesisMode
 
+-- | Subscribe to the points whose transactions the node acquires from now on, each
+-- once.
+subscribeAcquiredEbTxs :: IOLike m => LeiosAcquisitions m -> m (STM m LeiosPoint)
+subscribeAcquiredEbTxs acquisitions = do
+  next <- subscribeLeiosAcquisitions acquisitions
+  let nextAcquired =
+        next >>= \case
+          AcquiredEbTxs point -> pure point
+          AcquiredEb{} -> nextAcquired
+  pure nextAcquired
+
 forkBlockForging ::
   forall m addrNTN addrNTC blk.
   (IOLike m, RunNode blk) =>
@@ -793,9 +844,11 @@ forkBlockForging ::
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
   -- | Where 'forge' looks up the certificate the node aggregated
   VoteState m blk ->
+  -- | Where the credentials' BLS keys go, for the node's voter
+  StrictTVar m [[LeiosSigningKey]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
-forkBlockForging IS{..} onForgedEb voteState (MkBlockForging blockForgingM) =
+forkBlockForging IS{..} onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
   forkLinkedWatcherAllocate
     registry
     label
@@ -825,6 +878,7 @@ forkBlockForging IS{..} onForgedEb voteState (MkBlockForging blockForgingM) =
   blockForgingMLabel = do
     bf <- blockForgingM
     labelThisThread $ Text.unpack $ forgeLabel bf
+    atomically $ modifyTVar votingKeys (getLeiosKeys (Proxy @(BlockProtocol blk)) (canBeLeader bf) :)
     pure bf
 
 -- | The certificate of the endorser block that the block at this point

@@ -75,6 +75,7 @@ import Ouroboros.Consensus.Leios.Protocol
   , defaultGetCertifiableLeiosAnnouncement
   , defaultGetContainsLeiosCert
   , defaultGetLeiosAnnouncement
+  , defaultGetLeiosKeys
   , defaultGetLeiosLedgerView
   , defaultLeiosAnnouncementToCertify
   , defaultValidateLeiosAnnouncement
@@ -133,6 +134,7 @@ instance LeiosProtocol ProtocolB where
   getCertifiableLeiosAnnouncement = defaultGetCertifiableLeiosAnnouncement
   validateLeiosAnnouncement = defaultValidateLeiosAnnouncement
   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
+  getLeiosKeys = defaultGetLeiosKeys
   getLeiosLedgerView = defaultGetLeiosLedgerView
 
 instance PerasProtocol ProtocolB where
@@ -497,6 +499,7 @@ instance BlockSupportsLeios BlockB where
   blockLeiosCert = defaultBlockLeiosCert
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
+  validateEndorserBlock = defaultValidateEndorserBlock
 
 deriving via
   SelectViewDiffusionPipelining BlockB
