@@ -65,6 +65,7 @@ import Ouroboros.Consensus.Protocol.Praos.AgentClient
   ( KESAgentClientTrace (..)
   )
 import Ouroboros.Consensus.Storage.LeiosDB.Trace (TraceLeiosDb)
+import Ouroboros.Consensus.Util.IOLike (DiffTime)
 import Ouroboros.Network.Block (Tip)
 import Ouroboros.Network.BlockFetch
   ( TraceFetchClientState
@@ -427,6 +428,20 @@ data TraceForgeEvent blk
     -- We record the the point of the state we are starting from (ie the point
     -- from 'TraceLedgerState') and point the mempool had most last synced wrt.
     TraceForgingMempoolSnapshot SlotNo (Point blk) (ChainHash blk) SlotNo
+  | -- | We start preparing the block for this slot, on this tip.
+    TraceForgePreparing SlotNo (Point blk)
+  | -- | We forge the block prepared for this slot.
+    TraceForgePrepared SlotNo
+  | -- | No block is prepared for this slot on its predecessor, so we forge one
+    -- with only the transactions it carries itself, which certifies and
+    -- announces nothing.
+    TraceForgeUnprepared SlotNo
+  | -- | Preparing the block for this slot, the builder of the endorser block
+    -- it announces tried this transaction.
+    TraceForgeEbTxTried SlotNo (Validated (GenTx blk))
+  | -- | Preparing the block for this slot, we built the endorser block it
+    -- announces with this many transactions, in this time.
+    TraceForgeEbBuilt SlotNo Int DiffTime
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block
@@ -443,7 +458,7 @@ data TraceForgeEvent blk
   | -- | The block in this slot cannot certify an endorser block, because
     -- 'leiosAnnouncementToCertify' gives this reason.
     --
-    -- The node checks this first, in each slot where it leads.
+    -- The node checks this when it prepares a block for a slot it leads.
     TraceForgeNotCertifiable SlotNo NotCertifiable
   | -- | The block in this slot can certify the endorser block that the block
     -- at this point announces. But the node did not aggregate a quorum of

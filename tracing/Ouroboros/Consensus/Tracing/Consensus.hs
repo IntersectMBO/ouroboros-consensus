@@ -1602,6 +1602,35 @@ instance
       , "slot" .= toJSON (unSlotNo slotNo)
       , "reason" .= String (showT notCertifiable)
       ]
+  forMachine _dtal (TraceForgePreparing slotNo tip) =
+    mconcat
+      [ "kind" .= String "TraceForgePreparing"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "tip" .= String (renderPoint tip)
+      ]
+  forMachine _dtal (TraceForgePrepared slotNo) =
+    mconcat
+      [ "kind" .= String "TraceForgePrepared"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      ]
+  forMachine _dtal (TraceForgeUnprepared slotNo) =
+    mconcat
+      [ "kind" .= String "TraceForgeUnprepared"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      ]
+  forMachine _dtal (TraceForgeEbTxTried slotNo tx) =
+    mconcat
+      [ "kind" .= String "TraceForgeEbTxTried"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "tx" .= String (showT (txId (txForgetValidated tx)))
+      ]
+  forMachine _dtal (TraceForgeEbBuilt slotNo numTxs duration) =
+    mconcat
+      [ "kind" .= String "TraceForgeEbBuilt"
+      , "slot" .= toJSON (unSlotNo slotNo)
+      , "txs" .= numTxs
+      , "duration" .= duration
+      ]
   forMachine _dtal (TraceForgeNoLeiosCert announcingPoint) =
     mconcat
       [ "kind" .= String "TraceForgeNoLeiosCert"
@@ -1737,6 +1766,27 @@ instance
       <> showT (unSlotNo slotNo)
       <> " cannot certify an endorser block: "
       <> showT notCertifiable
+  forHuman (TraceForgePreparing slotNo tip) =
+    "Preparing the block for slot " <> showT (unSlotNo slotNo) <> " on " <> renderPointAsPhrase tip
+  forHuman (TraceForgePrepared slotNo) =
+    "Forging the block prepared for slot " <> showT (unSlotNo slotNo)
+  forHuman (TraceForgeUnprepared slotNo) =
+    "No block prepared for slot "
+      <> showT (unSlotNo slotNo)
+      <> ", forging one that certifies and announces nothing"
+  forHuman (TraceForgeEbTxTried slotNo tx) =
+    "Tried transaction "
+      <> showT (txId (txForgetValidated tx))
+      <> " for the endorser block of slot "
+      <> showT (unSlotNo slotNo)
+  forHuman (TraceForgeEbBuilt slotNo numTxs duration) =
+    "Built the endorser block of slot "
+      <> showT (unSlotNo slotNo)
+      <> " with "
+      <> showT numTxs
+      <> " transactions in "
+      <> showT (realToFrac duration * 1000 :: Double)
+      <> " ms"
   forHuman (TraceForgeNoLeiosCert announcingPoint) =
     "Not certifying the endorser block announced by "
       <> renderRealPointAsPhrase announcingPoint
@@ -1812,6 +1862,11 @@ instance
     , CounterM "Forge.forged" Nothing
     ]
   asMetrics TraceForgeNotCertifiable{} = []
+  asMetrics TraceForgePreparing{} = []
+  asMetrics TraceForgePrepared{} = []
+  asMetrics TraceForgeUnprepared{} = []
+  asMetrics TraceForgeEbTxTried{} = []
+  asMetrics TraceForgeEbBuilt{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
@@ -1856,6 +1911,16 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgedBlock"]
   namespaceFor TraceForgeNotCertifiable{} =
     Namespace [] ["ForgeNotCertifiable"]
+  namespaceFor TraceForgePreparing{} =
+    Namespace [] ["ForgePreparing"]
+  namespaceFor TraceForgePrepared{} =
+    Namespace [] ["ForgePrepared"]
+  namespaceFor TraceForgeUnprepared{} =
+    Namespace [] ["ForgeUnprepared"]
+  namespaceFor TraceForgeEbTxTried{} =
+    Namespace [] ["ForgeEbTxTried"]
+  namespaceFor TraceForgeEbBuilt{} =
+    Namespace [] ["ForgeEbBuilt"]
   namespaceFor TraceForgeNoLeiosCert{} =
     Namespace [] ["ForgeNoLeiosCert"]
   namespaceFor TraceForgedEndorserBlock{} =
@@ -1885,6 +1950,12 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgingMempoolSnapshot"]) _ = Just Debug
   severityFor (Namespace _ ["ForgedBlock"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNotCertifiable"]) _ = Just Debug
+  severityFor (Namespace _ ["ForgePreparing"]) _ = Just Info
+  severityFor (Namespace _ ["ForgePrepared"]) _ = Just Info
+  severityFor (Namespace _ ["ForgeUnprepared"]) _ = Just Info
+  -- One per transaction of each endorser block the node builds.
+  severityFor (Namespace _ ["ForgeEbTxTried"]) _ = Just Debug
+  severityFor (Namespace _ ["ForgeEbBuilt"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
@@ -2082,12 +2153,28 @@ instance MetaTrace (TraceForgeEvent blk) where
         , "\n"
         , "  * ForgedInvalidBlock (hopefully never, this would indicate a bug)"
         ]
+  documentFor (Namespace _ ["ForgePreparing"]) =
+    Just "We start preparing the block for this slot, on this tip."
+  documentFor (Namespace _ ["ForgePrepared"]) =
+    Just "We forge the block prepared for this slot."
+  documentFor (Namespace _ ["ForgeUnprepared"]) =
+    Just $
+      mconcat
+        [ "No block is prepared for this slot on its predecessor, so we forge"
+        , " one within the mempool's time bound, which certifies and announces nothing."
+        ]
+  documentFor (Namespace _ ["ForgeEbTxTried"]) =
+    Just
+      "Preparing the block for this slot, the builder of the endorser block it announces tried this transaction."
+  documentFor (Namespace _ ["ForgeEbBuilt"]) =
+    Just
+      "Preparing the block for this slot, we built the endorser block it announces: with how many transactions, and how long that took in seconds."
   documentFor (Namespace _ ["ForgeNotCertifiable"]) =
     Just $
       mconcat
         [ "The block in this slot cannot certify an endorser block. We record"
-        , " the current slot number and the reason. The node checks this first,"
-        , " in each slot where it leads."
+        , " the slot number and the reason. The node checks this when it"
+        , " prepares a block for a slot it leads."
         ]
   documentFor (Namespace _ ["ForgeNoLeiosCert"]) =
     Just $
@@ -2155,6 +2242,11 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgingMempoolSnapshot"]
     , Namespace [] ["ForgedBlock"]
     , Namespace [] ["ForgeNotCertifiable"]
+    , Namespace [] ["ForgePreparing"]
+    , Namespace [] ["ForgePrepared"]
+    , Namespace [] ["ForgeUnprepared"]
+    , Namespace [] ["ForgeEbTxTried"]
+    , Namespace [] ["ForgeEbBuilt"]
     , Namespace [] ["ForgeNoLeiosCert"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
