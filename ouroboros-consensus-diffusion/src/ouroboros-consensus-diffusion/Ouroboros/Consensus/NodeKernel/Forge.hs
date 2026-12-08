@@ -265,7 +265,6 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
                 , rankingBlockMeasure
                 , endorserBlockTxs
                 , endorserBlockMeasure
-                , forgingMempoolSize = snapshotMempoolSize mempoolSnapshot
                 }
         let fbArgs =
               Block.ForgeBlockArgs
@@ -301,16 +300,8 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging get
       currentSlot
       forgingOnTopOf
       (Block.rankingBlock forgeRes)
-      (forgingMempoolSize selectedTxs)
       (rankingBlockMeasure selectedTxs)
-
-  whenJust certifiedBy $ \(announcingPoint, announcement) ->
-    trace $
-      TraceForgedCertifyingBlock
-        currentSlot
-        (blockHash (Block.rankingBlock forgeRes))
-        announcingPoint
-        (announcementEbHash announcement)
+      (announcementEbHash . snd <$> certifiedBy)
 
   whenJust (Block.endorserBlock forgeRes) $ \eb ->
     trace $
@@ -493,17 +484,15 @@ mkCurrentBlockContext currentSlot c = case c of
           else BlockContext (blockNo hdr) $ castPoint $ AF.headPoint c'
 
 -- | Transactions selected for one forging opportunity, with each part's
--- measure and the size of the mempool snapshot they came from.
+-- measure.
 data TransactionsToForge blk = TransactionsToForge
   { rankingBlockTxs :: [Validated (GenTx blk)]
   , rankingBlockMeasure :: MempoolMeasure blk
   , endorserBlockTxs :: [Validated (GenTx blk)]
   , endorserBlockMeasure :: MempoolMeasure blk
-  , forgingMempoolSize :: MempoolSize
   }
 
--- | The selection of a block that takes no transactions from the mempool. Its
--- 'forgingMempoolSize' is zero, because 'forge' reads no mempool snapshot.
+-- | The selection of a block that takes no transactions from the mempool.
 noTransactionsToForge :: TxLimits blk => TransactionsToForge blk
 noTransactionsToForge =
   TransactionsToForge
@@ -511,5 +500,4 @@ noTransactionsToForge =
     , rankingBlockMeasure = Measure.zero
     , endorserBlockTxs = []
     , endorserBlockMeasure = Measure.zero
-    , forgingMempoolSize = mempty
     }

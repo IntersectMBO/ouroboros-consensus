@@ -1580,7 +1580,7 @@ instance
       , "mempoolHash" .= String (renderChainHash @blk (renderHeaderHash (Proxy @blk)) mpHash)
       , "mempoolSlot" .= toJSON (unSlotNo mpSlot)
       ]
-  forMachine _dtal (TraceForgedBlock slotNo _ blk _ _) =
+  forMachine _dtal (TraceForgedBlock slotNo _ blk rbMeasure certified) =
     mconcat
       [ "kind" .= String "TraceForgedBlock"
       , "slot" .= toJSON (unSlotNo slotNo)
@@ -1593,14 +1593,8 @@ instance
                 (renderHeaderHash (Proxy @blk))
                 $ blockPrevHash blk
             )
-      ]
-  forMachine _dtal (TraceForgedCertifyingBlock slotNo rbHash announcingPoint ebHash) =
-    mconcat
-      [ "kind" .= String "TraceForgedCertifyingBlock"
-      , "slot" .= toJSON (unSlotNo slotNo)
-      , "block" .= String (renderHeaderHash (Proxy @blk) rbHash)
-      , "announcingBlock" .= String (renderRealPoint announcingPoint)
-      , "endorserBlock" .= String (Crypto.hashToTextAsHex ebHash)
+      , "measure" .= jsonTxMeasure rbMeasure
+      , foldMap (\ebHash -> "certifiedEndorserBlock" .= String (Crypto.hashToTextAsHex ebHash)) certified
       ]
   forMachine _dtal (TraceForgeNotCertifiable slotNo notCertifiable) =
     mconcat
@@ -1734,15 +1728,10 @@ instance
       <> renderChainHash @blk (renderHeaderHash (Proxy @blk)) mpHash
       <> " ticked to slot "
       <> showT (unSlotNo mpSlot)
-  forHuman (TraceForgedBlock slotNo _ _ _ _) =
-    "Forged block in slot " <> showT (unSlotNo slotNo)
-  forHuman (TraceForgedCertifyingBlock slotNo _ announcingPoint ebHash) =
-    "Forged a block in slot "
+  forHuman (TraceForgedBlock slotNo _ _ _ certified) =
+    "Forged block in slot "
       <> showT (unSlotNo slotNo)
-      <> " that certifies endorser block "
-      <> Crypto.hashToTextAsHex ebHash
-      <> ", announced by "
-      <> renderRealPointAsPhrase announcingPoint
+      <> foldMap (\ebHash -> " that certifies endorser block " <> Crypto.hashToTextAsHex ebHash) certified
   forHuman (TraceForgeNotCertifiable slotNo notCertifiable) =
     "The block in slot "
       <> showT (unSlotNo slotNo)
@@ -1822,7 +1811,6 @@ instance
     [ IntM "forgedSlotLast" (fromIntegral $ unSlotNo slot)
     , CounterM "Forge.forged" Nothing
     ]
-  asMetrics TraceForgedCertifyingBlock{} = []
   asMetrics TraceForgeNotCertifiable{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
   asMetrics TraceForgedEndorserBlock{} = []
@@ -1866,8 +1854,6 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgingMempoolSnapshot"]
   namespaceFor TraceForgedBlock{} =
     Namespace [] ["ForgedBlock"]
-  namespaceFor TraceForgedCertifyingBlock{} =
-    Namespace [] ["ForgedCertifyingBlock"]
   namespaceFor TraceForgeNotCertifiable{} =
     Namespace [] ["ForgeNotCertifiable"]
   namespaceFor TraceForgeNoLeiosCert{} =
@@ -1898,7 +1884,6 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgeTickedLedgerState"]) _ = Just Debug
   severityFor (Namespace _ ["ForgingMempoolSnapshot"]) _ = Just Debug
   severityFor (Namespace _ ["ForgedBlock"]) _ = Just Info
-  severityFor (Namespace _ ["ForgedCertifyingBlock"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNotCertifiable"]) _ = Just Debug
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
@@ -2086,9 +2071,8 @@ instance MetaTrace (TraceForgeEvent blk) where
         [ "We forged a block."
         , "\n"
         , "  We record the current slot number, the point of the predecessor, the block"
-        , "  itself, and the total size of the mempool snapshot at the time we produced"
-        , "  the block (which may be significantly larger than the block, due to"
-        , "  maximum block size)"
+        , "  itself, the measure of its transactions, and the hash of the endorser"
+        , "  block that it certifies, if it contains a Leios certificate"
         , "\n"
         , "  This will be followed by one of three messages:"
         , "\n"
@@ -2097,14 +2081,6 @@ instance MetaTrace (TraceForgeEvent blk) where
         , "  * DidntAdoptBlock (rarely)"
         , "\n"
         , "  * ForgedInvalidBlock (hopefully never, this would indicate a bug)"
-        ]
-  documentFor (Namespace _ ["ForgedCertifyingBlock"]) =
-    Just $
-      mconcat
-        [ "We forged a block that contains a Leios certificate. We record the"
-        , " current slot number, the hash of the forged block, the point of the"
-        , " block that announces the certified endorser block, and the hash of"
-        , " that endorser block."
         ]
   documentFor (Namespace _ ["ForgeNotCertifiable"]) =
     Just $
@@ -2178,7 +2154,6 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgeTickedLedgerState"]
     , Namespace [] ["ForgingMempoolSnapshot"]
     , Namespace [] ["ForgedBlock"]
-    , Namespace [] ["ForgedCertifyingBlock"]
     , Namespace [] ["ForgeNotCertifiable"]
     , Namespace [] ["ForgeNoLeiosCert"]
     , Namespace [] ["ForgedEndorserBlock"]
