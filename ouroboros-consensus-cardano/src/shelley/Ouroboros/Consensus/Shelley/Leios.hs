@@ -252,7 +252,7 @@ transactionsOf eb = toList (unEbTransactions (eb ^. transactionsEndorserBlockL))
 
 -- | A transaction of an endorser block does not apply.
 data EndorsedTxInvalid era
-  = EndorsedTxInvalid !SL.TxIx !(EbReBuilderTxError era)
+  = EndorsedTxInvalid !Int !(EbReBuilderTxError era)
 
 deriving instance Eq (EbReBuilderTxError era) => Eq (EndorsedTxInvalid era)
 deriving instance Show (EbReBuilderTxError era) => Show (EndorsedTxInvalid era)
