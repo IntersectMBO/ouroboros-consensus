@@ -80,21 +80,23 @@ class BlockSupportsLeios blk where
     m ValidationResult
 
 -- | The sizes of some transactions in each dimension of block capacity.
+--
+-- TODO Total their reference script bytes too, which the ledger no longer
+-- totals for a block outside its LEDGERS rule.
 data TxsTotals = MkTxsTotals
   { totalTxs :: !Word64
   , totalTxBytes :: !Word64
   , totalTxExUnitsMem :: !Word64
   , totalTxExUnitsSteps :: !Word64
-  , totalTxRefScriptBytes :: !Word64
   }
   deriving (Eq, Show)
 
 instance Semigroup TxsTotals where
-  MkTxsTotals a b c d e <> MkTxsTotals a' b' c' d' e' =
-    MkTxsTotals (a + a') (b + b') (c + c') (d + d') (e + e')
+  MkTxsTotals a b c d <> MkTxsTotals a' b' c' d' =
+    MkTxsTotals (a + a') (b + b') (c + c') (d + d')
 
 instance Monoid TxsTotals where
-  mempty = MkTxsTotals 0 0 0 0 0
+  mempty = MkTxsTotals 0 0 0 0
 
 -- | How validating an endorser block ended, and what it validated until then.
 data ValidationResult = MkValidationResult
