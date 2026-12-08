@@ -22,7 +22,9 @@ import Control.Concurrent.Class.MonadSTM.Strict
   )
 import Control.Exception (try)
 import Control.Monad (forM_, void)
-import Control.Monad.Class.MonadAsync (wait, withAsync)
+import Control.Monad.Class.MonadAsync (cancel, link, wait, withAsync)
+import Control.Monad.Class.MonadTest (exploreRaces)
+import Control.Monad.IOSim (IOSim, exploreSimTrace, traceResult)
 import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as BSL8
@@ -106,11 +108,14 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   , Promise (..)
   )
 import Ouroboros.Consensus.Util.IOLike (modifyMVar, modifyMVar_, readMVar, takeMVar)
+import qualified Ouroboros.Consensus.Util.IOLike as IOLike
 import Ouroboros.Consensus.Util.NormalForm.StrictMVar (uncheckedNewEmptyMVar, uncheckedNewMVar)
 import System.Random (mkStdGen)
 import qualified System.Timeout as Timeout
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.QuickCheck (Property, counterexample, once, testProperty, (===))
+import Test.Util.Orphans.IOLike ()
 
 tests :: TestTree
 tests =
@@ -160,6 +165,15 @@ tests =
         test_overlappingReplies
     , testCase "the client counts a body that arrives once its point holds it as redundant" $
         test_replyAfterSettle
+    , testProperty
+        "the client emits a body's and its closure's acquisitions once, even if the settling thread is cancelled and another peer replies"
+        (prop_cancelledAcquisition BodyReply)
+    , testProperty
+        "the client emits a closure's acquisition once, even if the transaction settling thread is cancelled and another peer replies"
+        (prop_cancelledAcquisition TransactionReply)
+    , testProperty
+        "the client emits a forged block's acquisitions once, even if the settling thread is cancelled and the block is acquired again"
+        (prop_cancelledAcquisition ForgedBlock)
     , testCase
         "of two replies with a closure's transactions whose writes overlap, the client counts the bytes as needed only for the one that settles first"
         test_overlappingTxsReplies
@@ -208,22 +222,24 @@ electee = KeyHash (UnsafeHash (SBS.pack (replicate 28 0)))
 
 -- | A client context over an in-memory LeiosDB and fresh state that is
 -- fetching the 'fixture', with its notifications collected, newest first.
-newContext :: IO (LeiosFetchClientContext IO Int, StrictTVar IO [Acquired])
+newContext :: IOLike.IOLike m => m (LeiosFetchClientContext m Int, StrictTVar m [Acquired])
 newContext = newContextHolding (pure ())
 
 -- | 'newContext', whose body writes are not done until this returns.
-newContextHolding :: IO () -> IO (LeiosFetchClientContext IO Int, StrictTVar IO [Acquired])
+newContextHolding ::
+  IOLike.IOLike m => m () -> m (LeiosFetchClientContext m Int, StrictTVar m [Acquired])
 newContextHolding = let (point, _eb, _txs) = fixture in newContextAt point
 
 -- | 'newContextHolding', fetching the endorser block at this point instead.
 newContextAt ::
-  LeiosPoint -> IO () -> IO (LeiosFetchClientContext IO Int, StrictTVar IO [Acquired])
+  IOLike.IOLike m => LeiosPoint -> m () -> m (LeiosFetchClientContext m Int, StrictTVar m [Acquired])
 newContextAt point release = newContextGated point (pure release)
 
 -- | 'newContextAt', each of whose body writes is not done until what this
 -- gives at that write returns.
 newContextGated ::
-  LeiosPoint -> IO (IO ()) -> IO (LeiosFetchClientContext IO Int, StrictTVar IO [Acquired])
+  IOLike.IOLike m =>
+  LeiosPoint -> m (m ()) -> m (LeiosFetchClientContext m Int, StrictTVar m [Acquired])
 newContextGated point gate = do
   let MkLeiosPoint slot ebHash = point
   db <- newLeiosDBInMemory
@@ -298,7 +314,8 @@ test_acquisitions = do
 
 -- | The context, but with a mempool that holds these transactions, validated
 -- under the least major protocol version.
-withMempool :: [LeiosTx] -> LeiosFetchClientContext IO Int -> LeiosFetchClientContext IO Int
+withMempool ::
+  Applicative m => [LeiosTx] -> LeiosFetchClientContext m Int -> LeiosFetchClientContext m Int
 withMempool held ctx =
   ctx
     { lfcMempoolTxs = \hashes -> pure (MkLeiosMempoolTxs (Map.restrictKeys inMempool hashes) minBound)
@@ -338,7 +355,8 @@ test_partFromMempool = do
 
 -- | The one request the decision logic makes of a peer that offers the closure
 -- of the endorser block at this point, whose body the client holds.
-closureRequest :: LeiosFetchClientContext IO Int -> LeiosPoint -> IO LeiosBlockTxsRequest
+closureRequest ::
+  IOLike.IOLike m => LeiosFetchClientContext m Int -> LeiosPoint -> m LeiosBlockTxsRequest
 closureRequest ctx point = do
   reqs <-
     modifyMVar (lfcOutstanding ctx) $ \outstanding -> do
@@ -353,7 +371,7 @@ closureRequest ctx point = do
       pure (outstanding', [r | LeiosBlockTxsRequest r <- foldMap toList decisions])
   case reqs of
     [req] -> pure req
-    _ -> assertFailure $ "expected one request, got " <> show (length reqs)
+    _ -> IOLike.throwIO $ userError $ "expected one request, got " <> show (length reqs)
 
 -- | An endorser block that misstates the sizes of its first two transactions,
 -- by amounts that cancel out, so that their job's count and total size check
@@ -654,6 +672,52 @@ test_replyAfterSettle = do
   processLeiosBlock ctx otherPeer req (serialiseEndorserBlock eb)
   awaitArrivals blockArrivals traces 2
     >>= (@?= [(peer, point, fetchArrivalGood size), (otherPeer, point, fetchArrivalExtra size)])
+
+data AcquisitionSource = BodyReply | TransactionReply | ForgedBlock
+
+-- | Race cancellation after notification with installing the acquired state.
+-- Acquiring again must leave the closure complete and emit each acquisition
+-- exactly once.
+prop_cancelledAcquisition :: AcquisitionSource -> Property
+prop_cancelledAcquisition source =
+  once $ exploreSimTrace id (cancelThenAcquireAgain source) $ \_ tr ->
+    case traceResult False tr of
+      Left e -> counterexample (show e) False
+      Right result ->
+        let (point, _eb, _txs) = fixture
+         in result === ([AcquiredBody point, AcquiredClosure point], True)
+
+cancelThenAcquireAgain :: AcquisitionSource -> IOSim s ([Acquired], Bool)
+cancelThenAcquireAgain source = do
+  let (point, eb, txs) = fixture
+      req = MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound
+      body = serialiseEndorserBlock eb
+  (ctx, notes) <- newContext
+  acquire <- case source of
+    BodyReply -> pure $ \p -> processLeiosBlock (withMempool txs ctx) p req body
+    TransactionReply -> do
+      processLeiosBlock ctx peer req body
+      txReq <- closureRequest ctx point
+      pure $ \p -> processLeiosBlockTxs ctx p txReq (V.fromList txs)
+    ForgedBlock -> pure $ \_p -> acquireForgedEb ctx (fixtureElection point) fixtureForged
+  exploreRaces
+  -- Keep the acquiring thread alive even if it finishes before cancellation.
+  -- Both actors must be forked from the thread marked by 'exploreRaces'.
+  withAsync (acquire peer >> atomically IOLike.retry) $ \settling -> do
+    link settling
+    withAsync
+      ( do
+          atomically $ readTVar notes >>= check . (AcquiredClosure point `elem`)
+          cancel settling
+      )
+      wait
+  acquire otherPeer
+  outstanding <- readMVar (lfcOutstanding ctx)
+  let completed = case Map.lookup point (ebState outstanding) of
+        Just (MkEbState _onset (BodyAcquired jobs)) -> nullJobPool jobs
+        _ -> False
+  ns <- reverse <$> readTVarIO notes
+  pure (ns, completed)
 
 -- | Two peers reply with the 'fixture''s transactions before either write
 -- settles.
