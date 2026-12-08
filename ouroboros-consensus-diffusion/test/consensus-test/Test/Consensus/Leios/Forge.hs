@@ -96,7 +96,7 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
           certInBlock outcome === expectedCert
       , counterexample "forge traces the wrong certifying block" $
           certifyingBlockTraces outcome
-            === [ (point, announcementEbHash announcement)
+            === [ (realPointToPoint point, announcementEbHash announcement)
                 | Just (point, announcement) <- [predecessorAnnouncement]
                 , nodeHasCert
                 ]
@@ -174,9 +174,9 @@ data CertOutcome = CertOutcome
   -- ^ The arguments of each call of the certificate callback, oldest first.
   , certInBlock :: Maybe LeiosCert
   -- ^ The certificate in the forged block.
-  , certifyingBlockTraces :: [(RealPoint Blk, EndorserBlockHash)]
+  , certifyingBlockTraces :: [(Point Blk, EndorserBlockHash)]
   -- ^ The announcing block and the certified endorser block of each
-  -- 'TraceForgedCertifyingBlock'.
+  -- 'TraceForgedBlock' of a block that certifies.
   , notCertifiableTraces :: [NotCertifiable]
   -- ^ The reason of each 'TraceForgeNotCertifiable'.
   }
@@ -216,7 +216,7 @@ forgeOnTopOf chain callback = withNode $ \node -> do
             [blk] -> blockLeiosCert blk
             blks -> error $ "forge forged " <> show (length blks) <> " blocks"
       , certifyingBlockTraces =
-          [(point, ebHash) | TraceForgedCertifyingBlock _ _ point ebHash <- forgeEvents]
+          [(point, ebHash) | TraceForgedBlock _ point _ _ (Just ebHash) <- forgeEvents]
       , notCertifiableTraces =
           [reason | TraceForgeNotCertifiable _ reason <- forgeEvents]
       }
