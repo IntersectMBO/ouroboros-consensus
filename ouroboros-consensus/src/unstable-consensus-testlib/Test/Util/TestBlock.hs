@@ -1147,6 +1147,7 @@ instance BlockSupportsLeios (TestBlockWith ptype) where
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
   validateEndorserBlock = defaultValidateEndorserBlock
+  buildEndorserBlock = defaultBuildEndorserBlock
 
 -----
 

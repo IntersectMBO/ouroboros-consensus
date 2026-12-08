@@ -52,6 +52,7 @@ import Cardano.Ledger.Dijkstra
   ( ApplyTxError (DijkstraApplyTxError)
   , DijkstraApplyBlock
   , DijkstraEra
+  , EraEndorserBlockBuilder
   )
 import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder (EraEndorserBlockReBuilder (..))
 import Cardano.Ledger.Dijkstra.BlockBody (DijkstraEraBlockBody)
@@ -174,6 +175,7 @@ data LeiosEraDict era where
     , DijkstraEraPParams era
     , Show (Dijkstra.EbPredFailure era)
     , Core.InjectRuleFailure "BBODY" Dijkstra.DijkstraBbodyPredFailure era
+    , EraEndorserBlockBuilder era
     , EraEndorserBlockReBuilder era
     ) =>
     LeiosEraDict era
