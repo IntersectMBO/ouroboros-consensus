@@ -1159,7 +1159,10 @@ runThreadNetwork
               chainSyncRng
               nullDebugProtocolTracers
               (customNodeToNodeCodecs pInfoConfig)
-              NTN.noByteLimits
+              -- Other protocols use identity codecs or do not inspect byte
+              -- arrivals. LeiosFetch uses the binary codec, and its receipt
+              -- driver needs encoded byte lengths even in ThreadNet.
+              NTN.noByteLimits{NTN.blLeiosFetch = NTN.blLeiosFetch NTN.byteLimits}
               -- see #1882, tests that can't cope with timeouts.
               (\_ -> ProtocolTimeLimitsWithRnd $ \_state -> (waitForever,))
               CSClient.ChainSyncLoPBucketDisabled

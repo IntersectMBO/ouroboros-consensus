@@ -19,7 +19,7 @@ module Ouroboros.Consensus.Network.NodeToNode
   , identityCodecs
 
     -- * Byte Limits
-  , ByteLimits
+  , ByteLimits (blLeiosFetch)
   , byteLimits
   , noByteLimits
   , byteLimitsPerasCertDiffusion
@@ -1044,6 +1044,7 @@ mkApps ::
   ( IOLike m
   , MonadTimer m
   , Ord addrNTN
+  , Hashable addrNTN
   , Exception e
   , NFData e
   , LedgerSupportsProtocol blk

@@ -14,7 +14,9 @@ data QueryVersion
     QueryVersion3
   deriving (Eq, Ord, Enum, Bounded, Show)
 
--- | Get the @QueryVersion@ supported by this @NodeToClientVersion@.
+-- | Get the outer @Query@ encoding for this @NodeToClientVersion@. The block's
+-- supported-version map separately determines which versions can negotiate.
 nodeToClientVersionToQueryVersion :: NodeToClientVersion -> QueryVersion
 nodeToClientVersionToQueryVersion x = case x of
   NodeToClientV_23 -> QueryVersion3
+  NodeToClientV_24 -> QueryVersion3

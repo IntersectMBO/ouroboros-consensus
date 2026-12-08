@@ -61,6 +61,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe)
 import Data.Set (Set)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Time.Clock (NominalDiffTime)
 import Data.Void (Void)
@@ -189,8 +190,10 @@ import Ouroboros.Network.BlockFetch.ClientState
 import Ouroboros.Network.BlockFetch.Decision.Trace
   ( TraceDecisionEvent (..)
   )
+import Ouroboros.Network.ConnectionId (remoteAddress)
 import Ouroboros.Network.PeerSelection.Governor.Types
   ( PublicPeerSelectionState
+  , localRootAddrs
   )
 import Ouroboros.Network.PeerSharing
   ( PeerSharingAPI
@@ -317,7 +320,9 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- separate from accepted payload work; see
   -- @docs/fetch-policy/leiosfetch-improved.md#verified-certificate-notifications@.
   , leiosFetchRng :: StdGen
-  -- ^ Root whose left split seeds the LeiosFetch decision loop.
+  -- ^ Root whose left split seeds LeiosFetch decisions and whose previously
+  -- unused right split seeds TX-submission peer tiers. Independent of the
+  -- transaction cache's secret salt.
   , leiosTxCache :: NodeLeiosTxCache m
   -- ^ Shared cache, allocated before opening ChainDB and wired to retirement
   -- before database promotion can run.
@@ -487,9 +492,14 @@ initNodeKernel
         ps_POLICY_PEER_SHARE_STICKY_TIME
         ps_POLICY_PEER_SHARE_MAX_PEERS
 
+    -- Preserve the existing LeiosFetch stream; use its unused sibling for
+    -- the TX tier coin, independently of the cache's supplied secret salt.
+    let (leiosFetchPrng, txSubmissionPrng) = splitGen leiosFetchRng
     sharedTxStateVar <- newSharedTxStateVar emptySharedTxState
     txDecisionPolicy <- either throwIO pure (mkNodeTxDecisionPolicy miniProtocolParameters)
-    peerTxRegistry <- newPeerTxRegistry
+    peerTxRegistry <- newPeerTxRegistry txSubmissionPrng $ do
+      roots <- localRootAddrs <$> StrictSTM.readTVar publicPeerSelectionStateVar
+      pure (\connection -> Set.member (remoteAddress connection) roots)
     txCountersVar <- newTxSubmissionCountersVar mempty
 
     case gnkaLoEAndGDDArgs genesisArgs of
@@ -536,8 +546,6 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.leiosDeadlinePruner" $
         leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState
 
-    -- Keep the existing decision stream independent of the cache secret.
-    let (leiosFetchPrng, _) = splitGen leiosFetchRng
     let votingEnv =
           MkVotingEnv
             { votingConfig = cfg
@@ -654,6 +662,9 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.txCountersThreadV2" $
         txCountersThreadV2
           txDecisionPolicy
+          -- Match the node-level config used by mkNodeTxDecisionPolicy;
+          -- per-connection configs still follow their negotiated version.
+          (txSubmissionConfigForVersion maxBound miniProtocolParameters)
           (txCountersTracer tracers)
           (txLogicTracer tracers)
           txCountersVar
