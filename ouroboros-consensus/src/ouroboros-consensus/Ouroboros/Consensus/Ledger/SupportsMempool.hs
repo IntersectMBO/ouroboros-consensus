@@ -557,6 +557,17 @@ class
     TxEbMeasure blk ->
     TxMeasure blk
 
+  -- | An endorser-block capacity scaled by a factor in @[0, 1]@, rounding every
+  -- component down, so that a producer endorses less than the protocol allows.
+  --
+  -- The identity for blocks without endorser blocks, which forge none anyway.
+  scaleEbCapacity ::
+    proxy blk ->
+    Rational ->
+    TxEbMeasure blk ->
+    TxEbMeasure blk
+  scaleEbCapacity _ _ = id
+
 -- | A class to get the "size" of an object to be included as part of a
 -- block body.
 --

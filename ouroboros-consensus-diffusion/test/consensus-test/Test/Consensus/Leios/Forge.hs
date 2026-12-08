@@ -118,6 +118,7 @@ preparedWithSlowTx = withNode $ \node -> do
       mempool
       (txsForging forged)
       (\_ _ -> pure Nothing)
+      (pure 1)
       1
   withEarlyExit_ $
     forge
@@ -286,6 +287,7 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       (getMempool (nodeKernel node))
       certForging
       recordingCallback
+      (pure 1)
       slotAfterTip
   withEarlyExit_ $
     forge
