@@ -31,7 +31,7 @@ import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
@@ -49,6 +49,7 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
   , PerasCertDB
   )
 import qualified Ouroboros.Consensus.Storage.PerasCertDB.Impl as PerasCertDBImpl
+import qualified Ouroboros.Consensus.Storage.PerasCertDB.RoundSet as RoundSet
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Consensus.Util.STM
@@ -70,6 +71,8 @@ tests =
   testGroup
     "PerasCertDB"
     [ adjustQuickCheckTests (* 100) $ testProperty "q-d" $ prop_qd
+    , testProperty "historical round intervals match Set" prop_roundSetMatchesSet
+    , testProperty "historical interval insertion and boundaries" $ once prop_roundSetBoundaries
     , testProperty "certificate state round invariant" $ once prop_certDbInvariant
     , testProperty "certificate state invariant is checked on writes" $
         once $
@@ -107,6 +110,43 @@ tests =
 perasTestParams :: PerasParams TestBlock
 perasTestParams = defaultPerasParams
 
+-- Compare insertion, union, membership and bounded queries with Data.Set.
+prop_roundSetMatchesSet :: [Word8] -> [Word8] -> Word8 -> NonNegative Int -> Property
+prop_roundSetMatchesSet xs ys boundary (NonNegative requested) =
+  let convert = map (PerasRoundNo . fromIntegral)
+      left = RoundSet.fromList (convert xs)
+      right = RoundSet.fromList (convert ys)
+      expected = Set.fromList (convert (xs <> ys))
+      combined = left <> right
+      start = PerasRoundNo (fromIntegral boundary)
+      limit = requested `mod` 30
+      numbers = map unPerasRoundNo (Set.toAscList expected)
+      runs = case numbers of
+        [] -> 0
+        _ -> 1 + length [() | (a, b) <- zip numbers (drop 1 numbers), a + 1 /= b]
+   in conjoin
+        [ RoundSet.toSet combined === expected
+        , RoundSet.intervalCount combined === runs
+        , RoundSet.member start combined === Set.member start expected
+        , RoundSet.takeAfter start limit combined
+            === take limit (Set.toAscList (snd $ Set.split start expected))
+        ]
+
+-- Fill gaps at the newest interval and exercise zero and maximum round values.
+prop_roundSetBoundaries :: Property
+prop_roundSetBoundaries =
+  let rounds = RoundSet.fromList (map PerasRoundNo [1, 2, 25, 27, 24, 26])
+      edges = RoundSet.fromList (map PerasRoundNo [0, maxBound - 1, maxBound])
+   in conjoin
+        [ RoundSet.intervalCount rounds === 2
+        , RoundSet.toSet rounds === Set.fromList (map PerasRoundNo [1, 2, 24, 25, 26, 27])
+        , RoundSet.intervalCount edges === 2
+        , RoundSet.takeAfter (PerasRoundNo (maxBound - 2)) 5 edges
+            === map PerasRoundNo [maxBound - 1, maxBound]
+        , RoundSet.takeAfter (PerasRoundNo maxBound) 5 edges === []
+        , RoundSet.takeAfter (PerasRoundNo 0) 0 rounds === []
+        ]
+
 certDbState ::
   [Word64] -> [Word64] -> [Word64] -> WithFingerprint (PerasCertDBImpl.PerasCertDbState TestBlock)
 certDbState volatile pending historical =
@@ -114,7 +154,7 @@ certDbState volatile pending historical =
     PerasCertDBImpl.PerasCertDbState
       { PerasCertDBImpl.pcdsCerts = certMap volatile
       , PerasCertDBImpl.pcdsPendingCerts = certMap pending
-      , PerasCertDBImpl.pcdsHistoricalRounds = Set.fromList (map PerasRoundNo historical)
+      , PerasCertDBImpl.pcdsHistoricalRounds = RoundSet.fromList (map PerasRoundNo historical)
       , PerasCertDBImpl.pcdsLatestCertSeen = SNothing
       }
     (Fingerprint 0)
@@ -148,7 +188,7 @@ prop_certDbInvariantChecked = do
     Exception.try @Exception.SomeException $
       atomically $
         writeTVar var (certDbState [1] [1] [])
-  state <- readTVarIO var
+  actualState <- readTVarIO var
   pure $
     conjoin
       [ counterexample "TVar update must report the invariant violation" $
@@ -156,7 +196,7 @@ prop_certDbInvariantChecked = do
             Left err -> "Volatile and pending certificate rounds overlap" `isInfixOf` show err
             Right () -> False
       , counterexample "the rejected update must leave the previous state intact" $
-          PerasCertDBImpl.invariantForPerasCertDbState state === Nothing
+          PerasCertDBImpl.invariantForPerasCertDbState actualState === Nothing
       ]
 
 boundedTestCert :: Word64 -> WithArrivalTime (ValidatedPerasCert TestBlock)
@@ -230,6 +270,7 @@ prop_gcRetriesFailedWrite = do
         <*> PerasCertDB.getCertsAfter db (PerasRoundNo 0) 1
         <*> (forgetFingerprint <$> PerasCertDB.getWeightSnapshot db)
   retained <- traverse id actions
+  memberPending <- atomically $ PerasCertDB.getCertIdMember db
   writeIORef failing False
   join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
   successfulAttempts <- readIORef attempts
@@ -240,6 +281,7 @@ prop_gcRetriesFailedWrite = do
     conjoin
       [ counterexample "initial write and GC retry were attempted" $ failedAttempts >= 2
       , counterexample "failed write remains indexed" $ Set.member (PerasRoundNo 1) ids
+      , counterexample "membership includes pending rounds" $ memberPending (PerasRoundNo 1)
       , counterexample "failed write remains queryable" $
           retained === Map.singleton (PerasRoundNo 1) (Just cert)
       , counterexample "GC removes its chain-selection weight" $ snapshot === mkPerasWeightSnapshot []
@@ -414,12 +456,18 @@ prop_boundedQueries = do
   two <- query 0 2
   afterTwo <- query 2 2
   huge <- query 0 maxBound
+  memberBeforeGC <- atomically $ PerasCertDB.getCertIdMember db
+  join $ atomically $ PerasCertDB.garbageCollect db (SlotNo 1)
+  memberAfterGC <- atomically $ PerasCertDB.getCertIdMember db
   pure $
     conjoin
       [ counterexample "zero bound" $ zero === []
       , counterexample "first two rounds" $ two === map PerasRoundNo [1, 2]
       , counterexample "strictly after the requested round" $ afterTwo === map PerasRoundNo [3, 4]
       , counterexample "large Word64 bound" $ huge === map PerasRoundNo [1, 2, 3, 4]
+      , counterexample "membership agrees across volatile and historical storage" $
+          map memberBeforeGC (map PerasRoundNo [0 .. 5]) === [False, True, True, True, True, False]
+            .&&. map memberAfterGC (map PerasRoundNo [0 .. 5]) === [False, True, True, True, True, False]
       ]
 
 prop_cachedCertAvoidsDiskReads :: IO Property

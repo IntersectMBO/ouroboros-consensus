@@ -26,6 +26,7 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
   , getLatestPerasCertSeen
   , getPerasCertsAfter
   , getPerasCertIds
+  , getPerasCertIdMember
   , getPerasVotesAfter
   , getPerasVoteIds
   , getLatestPerasCertOnChainRound
@@ -389,6 +390,9 @@ getPerasCertsAfter CDB{..} = PerasCertDB.getCertsAfter cdbPerasCertDB
 getPerasCertIds ::
   ChainDbEnv m blk -> STM m (Set PerasRoundNo)
 getPerasCertIds CDB{..} = PerasCertDB.getCertIds cdbPerasCertDB
+
+getPerasCertIdMember :: ChainDbEnv m blk -> STM m (PerasRoundNo -> Bool)
+getPerasCertIdMember CDB{..} = PerasCertDB.getCertIdMember cdbPerasCertDB
 
 getPerasVotesAfter ::
   ChainDbEnv m blk ->

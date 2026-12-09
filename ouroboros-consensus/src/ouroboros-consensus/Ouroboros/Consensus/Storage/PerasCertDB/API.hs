@@ -47,6 +47,8 @@ data PerasCertDB m blk = PerasCertDB
   , getCertIds ::
       STM m (Set PerasRoundNo)
   -- ^ Get the set of all cert IDs currently in the database.
+  , getCertIdMember :: STM m (PerasRoundNo -> Bool)
+  -- ^ Test membership against a snapshot without expanding historical ranges.
   , getCertsAfter ::
       PerasRoundNo ->
       Word64 ->

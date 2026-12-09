@@ -139,6 +139,7 @@ import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (WithArrivalTime (..))
 import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot, mkPerasWeightSnapshot)
 import Ouroboros.Consensus.Storage.PerasCertDB.API
+import qualified Ouroboros.Consensus.Storage.PerasCertDB.RoundSet as RoundSet
 import Ouroboros.Consensus.Storage.Serialisation (DecodeDisk (..), EncodeDisk (..))
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
@@ -167,7 +168,7 @@ data PerasCertDbState blk = PerasCertDbState
   -- ^ The certificates by 'PerasRoundNo'.
   , pcdsPendingCerts :: !(Map PerasRoundNo (WithArrivalTime (ValidatedPerasCert blk)))
   -- ^ Evicted certificates whose writes have not yet succeeded.
-  , pcdsHistoricalRounds :: !(Set PerasRoundNo)
+  , pcdsHistoricalRounds :: !RoundSet.RoundSet
   -- ^ Rounds with certificate files, including certificates evicted from memory.
   , pcdsLatestCertSeen ::
       !(StrictMaybe (WithArrivalTime (ValidatedPerasCert blk)))
@@ -193,7 +194,7 @@ invariantForPerasCertDbState ::
 invariantForPerasCertDbState st
   | not (Set.disjoint volatile pending) =
       Just "Volatile and pending certificate rounds overlap"
-  | not (Set.disjoint pending historical) =
+  | any (`RoundSet.member` historical) pending =
       Just "Pending and historical certificate rounds overlap"
   | otherwise = Nothing
  where
@@ -277,6 +278,7 @@ createDB args = do
     PerasCertDB
       { addCert = implAddCert env
       , getCertIds = implGetCertIds env
+      , getCertIdMember = implGetCertIdMember env
       , getCertsAfter = implGetCertsAfter env
       , getWeightSnapshot = implGetWeightSnapshot env
       , getLatestCertSeen = implGetLatestCertSeen env
@@ -312,7 +314,7 @@ implAddCert env@PerasCertDbEnv{pcdbTracer, pcdbState} cert = do
     WithFingerprint pcds fp <- readTVar pcdbState
     if Map.member roundNo (pcdsCerts pcds)
       || Map.member roundNo (pcdsPendingCerts pcds)
-      || Set.member roundNo (pcdsHistoricalRounds pcds)
+      || RoundSet.member roundNo (pcdsHistoricalRounds pcds)
       then pure PerasCertAlreadyInDB
       else do
         let pcdsCerts' = Map.insert roundNo cert (pcdsCerts pcds)
@@ -367,7 +369,16 @@ implGetCertIds PerasCertDbEnv{pcdbState} = do
   PerasCertDbState{pcdsCerts, pcdsPendingCerts, pcdsHistoricalRounds} <-
     forgetFingerprint <$> readTVar pcdbState
   pure $
-    Map.keysSet pcdsCerts `Set.union` Map.keysSet pcdsPendingCerts `Set.union` pcdsHistoricalRounds
+    Map.keysSet pcdsCerts
+      `Set.union` Map.keysSet pcdsPendingCerts
+      `Set.union` RoundSet.toSet pcdsHistoricalRounds
+
+implGetCertIdMember :: IOLike m => PerasCertDbEnv m blk -> STM m (PerasRoundNo -> Bool)
+implGetCertIdMember PerasCertDbEnv{pcdbState} = do
+  PerasCertDbState{pcdsCerts, pcdsPendingCerts, pcdsHistoricalRounds} <-
+    forgetFingerprint <$> readTVar pcdbState
+  pure $ \r ->
+    Map.member r pcdsCerts || Map.member r pcdsPendingCerts || RoundSet.member r pcdsHistoricalRounds
 
 implGetCertsAfter ::
   (IOLike m, IsPerasCert (PerasCert blk) blk, DecodeDisk blk (PerasCert blk)) =>
@@ -385,8 +396,8 @@ implGetCertsAfter PerasCertDbEnv{pcdbState, pcdbHasFS = someHasFS@(SomeHasFS has
             Map.union
               (Map.take bound (snd $ Map.split roundNo pcdsCerts))
               (Map.take bound (snd $ Map.split roundNo pcdsPendingCerts))
-      historicalRounds = Set.take bound (snd $ Set.split roundNo pcdsHistoricalRounds)
-      historical = Map.fromSet loadCert (historicalRounds `Set.difference` Map.keysSet cached)
+      historicalRounds = RoundSet.takeAfter roundNo bound pcdsHistoricalRounds
+      historical = Map.fromDistinctAscList [(r, loadCert r) | r <- historicalRounds, Map.notMember r cached]
       loadCert r = do
         fileResult <- readCertFilePayload hasFS r
         case fileResult >>= deserialiseCertPayload pcdbCodecConfig r of
@@ -438,7 +449,7 @@ implGarbageCollect env@PerasCertDbEnv{pcdbTracer, pcdbState} slotNo = do
             Map.partition
               (\cert -> pointSlot (getPerasCertPoint cert) >= NotOrigin slotNo)
               pcdsCerts
-          notStored = Map.withoutKeys evicted pcdsHistoricalRounds
+          notStored = Map.filterWithKey (\r _ -> not (RoundSet.member r pcdsHistoricalRounds)) evicted
        in PerasCertDbState
             { pcdsCerts = pcdsCerts'
             , pcdsPendingCerts = Map.union pcdsPendingCerts notStored
@@ -514,7 +525,7 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
         Right (CertFilePayload fileVersion payload) ->
           pure
             CertFiles
-              { cfCheckedRoundNos = Set.singleton roundNo
+              { cfCheckedRoundNos = RoundSet.singleton roundNo
               , -- Copy, so that the retained payload does not pin the (larger)
                 -- read buffer it was sliced from.
                 cfRecentPayloads =
@@ -524,7 +535,7 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
 
 -- | Certificate files gathered when opening the database.
 data CertFiles = CertFiles
-  { cfCheckedRoundNos :: !(Set PerasRoundNo)
+  { cfCheckedRoundNos :: !RoundSet.RoundSet
   -- ^ The rounds of all the certificate files with a known format version that
   -- pass the integrity check. This is /not/ a set of rounds with valid
   -- certificates, as these files might still fail to deserialise or have a
@@ -698,14 +709,15 @@ writeCertFile ::
 writeCertFile PerasCertDbEnv{pcdbTracer, pcdbState, pcdbWriteLock, pcdbHasFS = SomeHasFS hasFS, pcdbCodecConfig} roundNo cert =
   withMVar pcdbWriteLock $ \_ -> mask $ \restore -> do
     alreadyStored <-
-      atomically $ Set.member roundNo . pcdsHistoricalRounds . forgetFingerprint <$> readTVar pcdbState
+      atomically $
+        RoundSet.member roundNo . pcdsHistoricalRounds . forgetFingerprint <$> readTVar pcdbState
     unless alreadyStored $ do
       result <- try (restore write)
       case result of
         Right () -> do
           atomically $ modifyTVar pcdbState $ fmap $ \state ->
             state
-              { pcdsHistoricalRounds = Set.insert roundNo (pcdsHistoricalRounds state)
+              { pcdsHistoricalRounds = RoundSet.insert roundNo (pcdsHistoricalRounds state)
               , pcdsPendingCerts = Map.delete roundNo (pcdsPendingCerts state)
               }
           traceWith pcdbTracer (StoreCertFile (StoredCertFile roundNo))

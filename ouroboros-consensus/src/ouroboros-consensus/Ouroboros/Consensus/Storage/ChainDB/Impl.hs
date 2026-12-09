@@ -368,6 +368,7 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
             , getLatestPerasCertSeen = getEnvSTM h Query.getLatestPerasCertSeen
             , getPerasCertsAfter = \roundNo limit -> getEnvSTM h (\dbEnv -> Query.getPerasCertsAfter dbEnv roundNo limit)
             , getPerasCertIds = getEnvSTM h Query.getPerasCertIds
+            , getPerasCertIdMember = getEnvSTM h Query.getPerasCertIdMember
             , addPerasVoteWithAsyncCertHandling = getEnv1 h ChainSel.addPerasVoteWithAsyncCertHandling
             , getPerasVotesAfter = getEnvSTM1 h Query.getPerasVotesAfter
             , getPerasVoteIds = getEnvSTM h Query.getPerasVoteIds

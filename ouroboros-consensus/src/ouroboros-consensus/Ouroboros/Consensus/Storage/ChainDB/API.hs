@@ -481,6 +481,8 @@ data ChainDB m blk = ChainDB
   , getPerasCertIds :: STM m (Set PerasRoundNo)
   -- ^ Get the set of all Peras certificate round numbers currently in the
   -- database.
+  , getPerasCertIdMember :: STM m (PerasRoundNo -> Bool)
+  -- ^ Test certificate round membership against a database snapshot.
   , addPerasVoteWithAsyncCertHandling ::
       WithArrivalTime (ValidatedPerasVote blk) ->
       m (AddPerasVoteResult blk, Maybe (AddPerasCertPromise m))

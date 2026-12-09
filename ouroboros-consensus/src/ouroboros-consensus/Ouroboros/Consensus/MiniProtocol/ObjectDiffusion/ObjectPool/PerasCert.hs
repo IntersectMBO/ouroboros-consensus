@@ -16,7 +16,6 @@ module Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasCert
 import Data.Foldable (traverse_)
 import Data.Map (Map)
 import qualified Data.Map as Map
-import qualified Data.Set as Set
 import Data.Word (Word64)
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
@@ -125,8 +124,8 @@ makeTestPerasCertPoolWriterFromCertDB systemTime perasCertDB resolverHandle =
     , opwAddObjects = \certs -> do
         now <- systemTimeCurrent systemTime
         atomically $ do
-          alreadyInDb <- PerasCertDB.getCertIds perasCertDB
-          let certsNotAlreadyInDb = filter ((`Set.notMember` alreadyInDb) . getPerasCertRound) certs
+          alreadyInDb <- PerasCertDB.getCertIdMember perasCertDB
+          let certsNotAlreadyInDb = filter (not . alreadyInDb . getPerasCertRound) certs
           validatedCerts <- traverse (verifyPerasCertWithHandle resolverHandle) certsNotAlreadyInDb
           -- Some certs are invalid => reject the whole batch
           --
@@ -134,9 +133,7 @@ makeTestPerasCertPoolWriterFromCertDB systemTime perasCertDB resolverHandle =
           -- which case any validated cert would be immediately added no matter
           -- what is the validity of the other certs in the batch.
           traverse_ (PerasCertDB.addCert perasCertDB . WithArrivalTime now) validatedCerts
-    , opwHasObject = do
-        certIds <- PerasCertDB.getCertIds perasCertDB
-        pure $ \roundNo -> Set.member roundNo certIds
+    , opwHasObject = PerasCertDB.getCertIdMember perasCertDB
     }
 
 -- | Create a pool writer from the 'ChainDB'. This properly handles any needed
@@ -155,8 +152,8 @@ makePerasCertPoolWriterFromChainDB systemTime chainDB =
         , opwAddObjects = \certs -> do
             now <- systemTimeCurrent systemTime
             validatedCerts <- atomically $ do
-              alreadyInDb <- ChainDB.getPerasCertIds chainDB
-              let certsNotAlreadyInDb = filter ((`Set.notMember` alreadyInDb) . getPerasCertRound) certs
+              alreadyInDb <- ChainDB.getPerasCertIdMember chainDB
+              let certsNotAlreadyInDb = filter (not . alreadyInDb . getPerasCertRound) certs
               traverse (verifyPerasCertWithHandle resolverHandle) certsNotAlreadyInDb
             -- Some certs are invalid => reject the whole batch
             --
@@ -164,7 +161,5 @@ makePerasCertPoolWriterFromChainDB systemTime chainDB =
             -- which case any validated cert would be immediately added no
             -- matter what is the validity of the other certs in the batch.
             traverse_ (ChainDB.addPerasCertAsync chainDB . WithArrivalTime now) validatedCerts
-        , opwHasObject = do
-            certIds <- ChainDB.getPerasCertIds chainDB
-            pure $ \roundNo -> Set.member roundNo certIds
+        , opwHasObject = ChainDB.getPerasCertIdMember chainDB
         }
