@@ -26,6 +26,15 @@ extra-doc-files:
   ouroboros-consensus-diffusion/CHANGELOG.md
   ouroboros-consensus-protocol/CHANGELOG.md
   ouroboros-consensus/CHANGELOG.md
+  ouroboros-consensus/bench/leios-fetch-iteration/README.md
+  ouroboros-consensus/bench/leios-fetch-iteration/RESULTS.md
+
+extra-source-files:
+  ouroboros-consensus/bench/leios-fetch-iteration/*.py
+  ouroboros-consensus/bench/leios-fetch-iteration/*.json
+  ouroboros-consensus/bench/leios-fetch-iteration/results/**/*.csv
+  ouroboros-consensus/bench/leios-fetch-iteration/results/**/*.txt
+  ouroboros-consensus/bench/leios-fetch-iteration/results/SHA256SUMS
 
 source-repository head
   type: git
@@ -1134,6 +1143,36 @@ test-suite leios-txcache-specialization
     cardano-slotting,
     cardano-strict-containers,
     ouroboros-consensus,
+
+benchmark leios-fetch-iteration-bench
+  type: exitcode-stdio-1.0
+  default-language: Haskell2010
+  hs-source-dirs: ouroboros-consensus/bench/leios-fetch-iteration
+  main-is: Main.hs
+  other-modules:
+    Fixture
+    Comparison
+    Baseline.Decision
+    Prototype.Original
+    Prototype.Optimized
+
+  -- Match the standalone review harness. Policy copies restore full-laziness
+  -- and CSE locally; the driver-only worker-wrapper workaround is in source.
+  ghc-options: -fno-full-laziness -fno-cse -threaded -rtsopts
+  build-depends:
+    base,
+    bytestring,
+    cardano-crypto-class,
+    cardano-ledger-core,
+    cardano-slotting,
+    cardano-strict-containers,
+    containers,
+    contra-tracer,
+    nonempty-containers,
+    ouroboros-consensus,
+    ouroboros-network:api,
+    random,
+    strict,
 
 benchmark leios-txcache-bench
   import: common-bench

@@ -1,0 +1,26 @@
+{
+  "consensus_measured": "6b1098f09626e8e94c7a18f4499432cf325ed155",
+  "consensus_original_pr": "588f250d3ba436c93fe74c09a8f71688d78e0f57",
+  "consensus_original_base": "84dd45616b4c8a0fe7eb936977b87ed4037e9463",
+  "consensus_rebase_base": "89d8569de16c99bbea4d160bdd728e5c5ddd64fc",
+  "network_measured": "f547976a666f0ac80a2c5446688186fc43493deb",
+  "network_published_base": "59c641143cfcf8a1713b32877f6af813f236ff7d",
+  "network_local_fixes": [
+    "aebd8a3f889f6755bf00c593d0dc726fd501596c",
+    "f547976a666f0ac80a2c5446688186fc43493deb"
+  ],
+  "original_source_sha256": {
+    "Fixture.hs": "462a535024053c4fd75426ff0c5bfc91df6715b4329042b748acddf3a4b45a52",
+    "Comparison.hs": "e48da5d30ed69362f7cf31560afbb4d786343bcbb89a8a08b150ae5a99d48b42",
+    "Main.hs": "109479e3faaf1561a184cc1285ab2b852786cff6d8776e48468c558d075f4f36",
+    "Baseline/Decision.hs": "2c6d31c62488e2c508a2af411a36ea3ffc069aba495b621050e3cbd62280aaa4",
+    "Prototype/Original.hs": "a95bb787bbbf7b5890cba8e8da1fc2adf4b6898daae41f1f4aa74501d4cb616d",
+    "Prototype/Optimized.hs": "b235056a7218931ba403b14021390800e11b63b7a8caae4438c081ae5b2c9300"
+  },
+  "packaging": "Driver modules are renamed for Cabal; CLI, portable scripts and untimed supplemental checks are added. Timed operations, policy copies and scenario inputs are preserved. Recorded results precede packaging.",
+  "compiler": "GHC 9.12.2; O1; driver-only -fno-worker-wrapper; harness -fno-full-laziness -fno-cse; prototype modules restore full-laziness/CSE.",
+  "rts": [
+    "-T",
+    "-N1"
+  ]
+}

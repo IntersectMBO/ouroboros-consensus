@@ -1,0 +1,9 @@
+started_utc=2026-12-09T00:17:26Z
+runs=30
+samples_per_mode_scenario_run=3
+modes=BeforePR,Installed,CopiedOriginal,LookupOnly,LookupAndFilter
+execution=sequential; mode order rotates; scenario order alternates
+cpu_governor=powersave
+intel_no_turbo=0
+batch_elapsed_ms=522308
+finished_utc=2026-12-09T00:26:08Z
