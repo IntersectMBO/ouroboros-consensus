@@ -352,6 +352,7 @@ implGetWeightSnapshot ::
 implGetWeightSnapshot PerasCertDbEnv{pcdbState} = do
   WithFingerprint pcds fp <- readTVar pcdbState
   let weights =
+        {-# SCC "PerasCertDB.weightSnapshot" #-}
         mkPerasWeightSnapshot
           [ (getPerasCertPoint cert, vpcCertBoost (forgetArrivalTime cert))
           | cert <- Map.elems (pcdsCerts pcds)
