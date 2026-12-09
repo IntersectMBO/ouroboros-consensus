@@ -17,14 +17,17 @@
 module Test.Ouroboros.Storage.PerasCertDB.StateMachine (tests) where
 
 import qualified Control.Concurrent as Concurrent
+import qualified Control.Exception as Exception
 import Control.Monad (join, when)
 import Control.Monad.State
 import Control.Tracer (nullTracer)
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
@@ -45,6 +48,7 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
   ( AddPerasCertResult (..)
   , PerasCertDB
   )
+import qualified Ouroboros.Consensus.Storage.PerasCertDB.Impl as PerasCertDBImpl
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Consensus.Util.STM
@@ -66,6 +70,10 @@ tests =
   testGroup
     "PerasCertDB"
     [ adjustQuickCheckTests (* 100) $ testProperty "q-d" $ prop_qd
+    , testProperty "certificate state round invariant" $ once prop_certDbInvariant
+    , testProperty "certificate state invariant is checked on writes" $
+        once $
+          ioProperty prop_certDbInvariantChecked
     , testProperty "bounded certificate queries" $ once $ ioProperty prop_boundedQueries
     , testProperty "cached certificates do not cause disk reads" $
         once $
@@ -98,6 +106,58 @@ tests =
 
 perasTestParams :: PerasParams TestBlock
 perasTestParams = defaultPerasParams
+
+certDbState ::
+  [Word64] -> [Word64] -> [Word64] -> WithFingerprint (PerasCertDBImpl.PerasCertDbState TestBlock)
+certDbState volatile pending historical =
+  WithFingerprint
+    PerasCertDBImpl.PerasCertDbState
+      { PerasCertDBImpl.pcdsCerts = certMap volatile
+      , PerasCertDBImpl.pcdsPendingCerts = certMap pending
+      , PerasCertDBImpl.pcdsHistoricalRounds = Set.fromList (map PerasRoundNo historical)
+      , PerasCertDBImpl.pcdsLatestCertSeen = SNothing
+      }
+    (Fingerprint 0)
+ where
+  certMap = Map.fromList . map (\r -> (PerasRoundNo r, boundedTestCert r))
+
+-- Exhaust the membership combinations, including allowed cache/disk overlap.
+prop_certDbInvariant :: Property
+prop_certDbInvariant =
+  conjoin
+    [ counterexample (show (volatile, pending, historical)) $
+        PerasCertDBImpl.invariantForPerasCertDbState (certDbState volatile pending historical) === expected
+    | (volatile, pending, historical, expected) <-
+        [ ([], [], [], Nothing)
+        , ([1], [], [], Nothing)
+        , ([], [1], [], Nothing)
+        , ([], [], [1], Nothing)
+        , ([1], [], [1], Nothing)
+        , ([1], [1], [], Just "Volatile and pending certificate rounds overlap")
+        , ([], [1], [1], Just "Pending and historical certificate rounds overlap")
+        , ([1], [1], [1], Just "Volatile and pending certificate rounds overlap")
+        , ([1], [2], [1, 3], Nothing)
+        ]
+    ]
+
+-- Verify the build actually checks the installed TVar invariant on updates.
+prop_certDbInvariantChecked :: IO Property
+prop_certDbInvariantChecked = do
+  var <- newTVarWithInvariantIO PerasCertDBImpl.invariantForPerasCertDbState (certDbState [1] [] [])
+  result <-
+    Exception.try @Exception.SomeException $
+      atomically $
+        writeTVar var (certDbState [1] [1] [])
+  state <- readTVarIO var
+  pure $
+    conjoin
+      [ counterexample "TVar update must report the invariant violation" $
+          case result of
+            Left err -> "Volatile and pending certificate rounds overlap" `isInfixOf` show err
+            Right () -> False
+      , counterexample "the rejected update must leave the previous state intact" $
+          PerasCertDBImpl.invariantForPerasCertDbState state === Nothing
+      ]
 
 boundedTestCert :: Word64 -> WithArrivalTime (ValidatedPerasCert TestBlock)
 boundedTestCert r =

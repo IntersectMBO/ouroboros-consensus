@@ -61,6 +61,10 @@ module Ouroboros.Consensus.Storage.PerasCertDB.Impl
   , defaultArgs
   , createDB
 
+    -- * Internal state (for tests)
+  , PerasCertDbState (..)
+  , invariantForPerasCertDbState
+
     -- * Trace types
   , TraceEvent (..)
   , CertFileError (..)
@@ -147,6 +151,21 @@ deriving instance
 deriving instance
   Generic (PerasCertDbState blk)
 
+-- | Pending certificates have left the volatile cache and are not yet stored.
+-- Volatile and historical rounds may overlap because writes are eager.
+invariantForPerasCertDbState ::
+  WithFingerprint (PerasCertDbState blk) -> Maybe String
+invariantForPerasCertDbState st
+  | not (Set.disjoint volatile pending) =
+      Just "Volatile and pending certificate rounds overlap"
+  | not (Set.disjoint pending historical) =
+      Just "Pending and historical certificate rounds overlap"
+  | otherwise = Nothing
+ where
+  PerasCertDbState{pcdsCerts, pcdsPendingCerts, pcdsHistoricalRounds = historical} = forgetFingerprint st
+  volatile = Map.keysSet pcdsCerts
+  pending = Map.keysSet pcdsPendingCerts
+
 {-------------------------------------------------------------------------------
   Trace types
 -------------------------------------------------------------------------------}
@@ -208,7 +227,8 @@ createDB ::
   m (PerasCertDB m blk)
 createDB args = do
   pcds <- loadPerasCertDbState pcdbTracer pcdbCodecConfig pcdbHasFS
-  pcdbState <- newTVarIO (WithFingerprint pcds (Fingerprint 0))
+  pcdbState <-
+    newTVarWithInvariantIO invariantForPerasCertDbState (WithFingerprint pcds (Fingerprint 0))
   pcdbWriteLock <- newMVar ()
   let env =
         PerasCertDbEnv
