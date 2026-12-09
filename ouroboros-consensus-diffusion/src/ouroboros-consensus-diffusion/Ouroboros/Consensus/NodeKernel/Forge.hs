@@ -68,7 +68,6 @@ import Ouroboros.Consensus.Leios.Types
   , SerialisedEndorserBlock (..)
   )
 import Ouroboros.Consensus.Mempool
-import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.Protocol.Abstract
@@ -257,7 +256,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
               pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
             _ <- evaluate mempoolHashBefore
             let blockCapacity = blockCapacityTxMeasure (configLedger cfg) tickedLedgerState
-            mempoolSnapshot <-
+            preparedTxs <-
               lift $
                 getSnapshotFor
                   mempool
@@ -266,9 +265,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                   (roforkerReadTables forker)
                   (blockCapacity, Measure.zero)
                   unpreparedTimeLimit
-            let (rankingBlockTxs, rankingBlockMeasure, _, _) =
-                  snapshotPartitionWithInitialPayload mempoolSnapshot Nothing blockCapacity Measure.zero
-            _ <- evaluate (length rankingBlockTxs)
+            _ <- evaluate (length (rankingBlockTxs preparedTxs))
             trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHashBefore mempoolSlotNoBefore
 
             pure
@@ -277,7 +274,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                 , preparedPrevPoint = bcPrevPoint
                 , preparedLedgerState = forgetLedgerTables tickedLedgerState
                 , preparedCert = Nothing
-                , preparedTxs = noTransactionsToForge{rankingBlockTxs, rankingBlockMeasure}
+                , preparedTxs
                 }
         pure (proof, block)
 
@@ -490,23 +487,13 @@ prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool block
           let ebCapacity = ebCapacityTxMeasure lcfg st
           now <- systemTimeCurrent systemTime
           let timeLimit = realToFrac (onset `diffRelTime` now)
-          snapshot <-
-            getSnapshotFor
-              mempool
-              slot
-              st
-              (LedgerDB.roforkerReadTables forker)
-              (blockCapacity, ebCapacity)
-              timeLimit
-          let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
-                snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
-          pure
-            TransactionsToForge
-              { rankingBlockTxs
-              , rankingBlockMeasure
-              , endorserBlockTxs
-              , endorserBlockMeasure
-              }
+          getSnapshotFor
+            mempool
+            slot
+            st
+            (LedgerDB.roforkerReadTables forker)
+            (blockCapacity, ebCapacity)
+            timeLimit
       pure
         PreparedBlock
           { preparedSlot = slot
@@ -681,25 +668,3 @@ mkCurrentBlockContext currentSlot c = case c of
           -- If @hdr@ is not an EBB, then forge an alternative to @hdr@: same
           -- block no and same predecessor.
           else BlockContext (blockNo hdr) $ castPoint $ AF.headPoint c'
-
--- | Transactions selected for one forging opportunity, with each part's
--- measure.
---
--- TODO The measures should be the block's 'TxMeasure' and the endorser
--- block's 'TxEbMeasure', not a 'MempoolMeasure' each.
-data TransactionsToForge blk = TransactionsToForge
-  { rankingBlockTxs :: [Validated (GenTx blk)]
-  , rankingBlockMeasure :: MempoolMeasure blk
-  , endorserBlockTxs :: [Validated (GenTx blk)]
-  , endorserBlockMeasure :: MempoolMeasure blk
-  }
-
--- | The selection of a block that takes no transactions from the mempool.
-noTransactionsToForge :: TxLimits blk => TransactionsToForge blk
-noTransactionsToForge =
-  TransactionsToForge
-    { rankingBlockTxs = []
-    , rankingBlockMeasure = Measure.zero
-    , endorserBlockTxs = []
-    , endorserBlockMeasure = Measure.zero
-    }

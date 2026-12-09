@@ -38,6 +38,10 @@ module Ouroboros.Consensus.Mempool.API
   , MempoolSnapshot (..)
   , MempoolMeasure (..)
 
+    -- * Transactions to forge
+  , TransactionsToForge (..)
+  , noTransactionsToForge
+
     -- * Re-exports
   , SizeInBytes
   , TicketNo
@@ -189,15 +193,16 @@ data Mempool m blk = Mempool
       ReadLedgerTables m blk ->
       (TxMeasure blk, TxEbMeasure blk) ->
       DiffTime ->
-      m (MempoolSnapshot blk)
-  -- ^ Get a snapshot of the mempool state that is valid with respect to
-  -- the given ledger state
+      m (TransactionsToForge blk)
+  -- ^ Get the mempool's transactions that are valid with respect to the given
+  -- ledger state, partitioned into a ranking block and an endorser block as
+  -- 'snapshotPartitionWithInitialPayload' partitions them.
   --
   -- This does not update the state of the mempool.
   --
   -- NOTE: reapplying the mempool's transactions against the given ledger
   -- state happens in steps, until they fill the given capacities or the time
-  -- limit runs out, so the snapshot may contain only a /prefix/ of the
+  -- limit runs out, so the transactions may be only a /prefix/ of the
   -- mempool's transactions (see
   -- 'Ouroboros.Consensus.Mempool.Query.implGetSnapshotFor').
   --
@@ -210,7 +215,7 @@ data Mempool m blk = Mempool
   -- - A function that reads values for keys at the unticked ledger state.
   --
   -- - The capacities to fill: of the ranking block and then of the endorser
-  --   block, as 'snapshotPartitionWithInitialPayload' fills them
+  --   block
   --
   -- - The time limit
   , getCapacity :: STM m (TxMeasure blk)
@@ -552,6 +557,25 @@ instance TxMeasurePhase1Metrics (TxMeasure blk) => TxMeasurePhase1Metrics (Mempo
 
 instance TxMeasurePhase2Metrics (TxMeasure blk) => TxMeasurePhase2Metrics (MempoolMeasure blk) where
   txMeasureMetricRefScriptsSizeBytes = txMeasureMetricRefScriptsSizeBytes . mmTxMeasure
+
+-- | Transactions selected for one forging opportunity, with each part's
+-- measure.
+data TransactionsToForge blk = TransactionsToForge
+  { rankingBlockTxs :: [Validated (GenTx blk)]
+  , rankingBlockMeasure :: TxMeasure blk
+  , endorserBlockTxs :: [Validated (GenTx blk)]
+  , endorserBlockMeasure :: TxEbMeasure blk
+  }
+
+-- | The selection of a block that takes no transactions from the mempool.
+noTransactionsToForge :: TxLimits blk => TransactionsToForge blk
+noTransactionsToForge =
+  TransactionsToForge
+    { rankingBlockTxs = []
+    , rankingBlockMeasure = Data.Measure.zero
+    , endorserBlockTxs = []
+    , endorserBlockMeasure = Data.Measure.zero
+    }
 
 -- | How long it took to validate a valid tx
 data DiffTimeMeasure = FiniteDiffTimeMeasure !DiffTime | InfiniteDiffTimeMeasure

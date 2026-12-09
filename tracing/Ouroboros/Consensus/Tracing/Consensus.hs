@@ -57,6 +57,7 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
   , HasTxId
   , LedgerSupportsMempool
   , TxEbMeasureByteSize (..)
+  , TxLimits (mempoolEbReservation)
   , TxMeasurePhase1Metrics (..)
   , TxMeasurePhase2Metrics (..)
   , txForgetValidated
@@ -75,7 +76,6 @@ import Ouroboros.Consensus.Mempool
   , TraceEventMempool (..)
   , jsonMempoolRejectionDetails
   )
-import Ouroboros.Consensus.Mempool.API (MempoolMeasure (mmTxEbMeasure))
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server
   ( TraceBlockFetchServerEvent (..)
   )
@@ -1629,9 +1629,9 @@ instance
       , "slot" .= toJSON (unSlotNo slotNo)
       , "rankingBlock" .= String (renderHeaderHash (Proxy @blk) rbHash)
       , "endorserBlock" .= jsonEb eb
-      , "measure" .= jsonTxMeasure ebMeasure
+      , "measure" .= jsonTxMeasure (mempoolEbReservation (Proxy @blk) ebMeasure)
       ]
-      <> jsonTxEbMeasure (mmTxEbMeasure ebMeasure)
+      <> jsonTxEbMeasure ebMeasure
   forMachine _dtal (TraceDidntAdoptBlock slotNo _) =
     mconcat
       [ "kind" .= String "TraceDidntAdoptBlock"

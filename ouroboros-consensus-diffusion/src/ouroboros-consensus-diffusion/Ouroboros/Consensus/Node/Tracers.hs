@@ -35,7 +35,6 @@ import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
-import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server
   ( TraceBlockFetchServerEvent
   )
@@ -447,7 +446,7 @@ data TraceForgeEvent blk
     -- * TraceAdoptedBlock (normally)
     -- * TraceDidntAdoptBlock (rarely)
     -- * TraceForgedInvalidBlock (hopefully never -- this would indicate a bug)
-    TraceForgedBlock SlotNo (Point blk) blk (MempoolMeasure blk) (Maybe EndorserBlockHash)
+    TraceForgedBlock SlotNo (Point blk) blk (TxMeasure blk) (Maybe EndorserBlockHash)
   | -- | The block in this slot cannot certify an endorser block, because
     -- 'leiosAnnouncementToCertify' gives this reason.
     --
@@ -466,8 +465,8 @@ data TraceForgeEvent blk
       (HeaderHash blk)
       -- | The endorser block.
       EndorserBlock
-      -- | The total mempool measure of the transactions selected for it.
-      (MempoolMeasure blk)
+      -- | The total endorser-block measure of the transactions selected for it.
+      (TxEbMeasure blk)
   | -- | We did not adopt the block we produced, but the block was valid. We
     -- must have adopted a block that another leader of the same slot produced
     -- before we got the chance of adopting our own block. This is very rare,

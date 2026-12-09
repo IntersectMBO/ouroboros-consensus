@@ -1026,7 +1026,7 @@ reproMempoolForge numBlks env = do
             ((), durSnap, mutSnap, gcSnap) <- timed $ do
               -- As much as the block takes, in the time forging without
               -- preparation takes.
-              snap <-
+              txs <-
                 Mempool.getSnapshotFor
                   mempool
                   slot
@@ -1035,7 +1035,7 @@ reproMempoolForge numBlks env = do
                   (LedgerSupportsMempool.blockCapacityTxMeasure lCfg ticked, Measure.zero)
                   0.1
 
-              pure $ length (Mempool.snapshotTxs snap) `seq` Mempool.snapshotStateHash snap `seq` ()
+              pure $ length (Mempool.rankingBlockTxs txs) `seq` ()
 
             let sizes = HasAnalysis.blockTxSizes blk
             traceWith tracer $
