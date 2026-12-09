@@ -31,6 +31,7 @@ module Test.Consensus.Leios.NodeUnderTest
   , encodePeerAddr
   , nodeVersionData
   , nodeSystemTime
+  , slotOnset
   , defaultNodeUnderTestConfig
   , maxEbBodySize
   , withJumpingNode
@@ -75,11 +76,12 @@ import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Network.Mux as Mux
-import Ouroboros.Consensus.Block (SlotNo, WithOrigin (..), blockSlot, getHeader)
+import Ouroboros.Consensus.Block (SlotNo (..), WithOrigin (..), blockSlot, getHeader)
 import Ouroboros.Consensus.BlockchainTime
   ( BackoffDelay (..)
   , BlockchainTime
   , HardForkBlockchainTimeArgs (..)
+  , RelativeTime (..)
   , SystemTime
   , hardForkBlockchainTime
   , slotLengthFromSec
@@ -601,6 +603,10 @@ topLevelConfigOf NodeUnderTestConfig{nodeConfigSecurityParam, nodeConfigLedger} 
 mountedIn :: StrictTMVar (IOSim s) MockFS -> ChainDB.RelativeMountPoint -> SomeHasFS (IOSim s)
 mountedIn mockFS (ChainDB.RelativeMountPoint path) =
   SomeHasFS $ subdirectoryHasFS (mkFsPath [path]) (simHasFS mockFS)
+
+-- | The wall-clock onset of the slot on 'nodeSystemTime': slots last a second.
+slotOnset :: SlotNo -> RelativeTime
+slotOnset = RelativeTime . fromIntegral . unSlotNo
 
 -- | The node's wall clock, from its block's system start, as a running node's.
 nodeSystemTime :: SystemTime (IOSim s)
