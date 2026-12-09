@@ -7,6 +7,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralisedNewtypeDeriving #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE PolyKinds #-}
@@ -319,11 +320,15 @@ instance Arbitrary EraParams where
       <*> arbitrary
       <*> arbitrary
       <*> (GenesisWindow <$> arbitrary)
-      <*> mPerasRoundLength
+      <*> mEraPerasParams
    where
-    mPerasRoundLength :: Gen (PerasEnabled PerasRoundLength)
-    mPerasRoundLength = do
-      (\x -> if x == 0 then NoPerasEnabled else PerasEnabled . PerasRoundLength $ x) <$> arbitrary
+    mEraPerasParams =
+      arbitrary >>= \case
+        Nothing -> pure NoPerasEnabled
+        Just () -> do
+          perasBlockMaxSlots <- arbitrary
+          perasRoundLength <- PerasRoundLength . getNonZero <$> arbitrary
+          pure $ PerasEnabled (perasBlockMaxSlots, perasRoundLength)
 
 instance Arbitrary SafeZone where
   arbitrary =
@@ -331,6 +336,8 @@ instance Arbitrary SafeZone where
       [ StandardSafeZone <$> arbitrary
       , return UnsafeIndefiniteSafeZone
       ]
+
+deriving instance Arbitrary PerasBlockMaxSlots
 
 {-------------------------------------------------------------------------------
   Telescope & HardForkState
