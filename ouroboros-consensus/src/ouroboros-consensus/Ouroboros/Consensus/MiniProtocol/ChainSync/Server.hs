@@ -1,3 +1,6 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -34,12 +37,10 @@ import Control.Tracer
 import qualified Data.ByteString.Lazy as Lazy
 import qualified Data.Text as Text
 import Data.Typeable (Typeable)
+import GHC.Generics (Generic)
 import Ouroboros.Consensus.Block
-import Ouroboros.Consensus.Leios.Protocol
-  ( LeiosAnnouncement (..)
-  , LeiosProtocol (..)
-  )
-import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
+import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( BlockComponent (GetHeader)
   , ChainDB
@@ -49,7 +50,6 @@ import Ouroboros.Consensus.Storage.ChainDB.API
   , getSerialisedHeaderWithPoint
   )
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
-import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Util.Enclose
   ( Enclosing
@@ -119,15 +119,16 @@ chainSyncBlocksServer ::
   ChainDB m blk ->
   BlockConfig blk ->
   CodecConfig blk ->
-  ResolveEndorserBlock m ->
+  -- | Looks up the endorser block a CertRB certifies.
+  (LeiosPoint -> m (Maybe SerialisedEndorserBlock)) ->
   Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
-chainSyncBlocksServer tracer chainDB bcfg ccfg resolveEb flr = ChainSyncServer $ do
+chainSyncBlocksServer tracer chainDB bcfg ccfg lookupEb flr = ChainSyncServer $ do
   flr' <-
     inlineCertifiedEbTxsFollower
       bcfg
       ccfg
-      resolveEb
+      lookupEb
       (ChainDB.getBlockComponent chainDB GetHeader)
       flr
   runChainSyncServer $
@@ -146,9 +147,9 @@ chainSyncBlocksServer tracer chainDB bcfg ccfg resolveEb flr = ChainSyncServer $
 -- A CertRB certifies the endorser block the previous block announced, so the
 -- follower keeps the last block's announcement.
 --
--- After a rollback, it takes the announcement from the header at the rollback
--- point. An intersection needs no extra step: 'ChainDB.followerForward' is
--- always followed by a rollback.
+-- After a rollback, it reads the announcement from the header at the rollback
+-- point. An intersection is always followed by a rollback, so it needs nothing
+-- more.
 inlineCertifiedEbTxsFollower ::
   forall m blk.
   ( IOLike m
@@ -159,52 +160,64 @@ inlineCertifiedEbTxsFollower ::
   ) =>
   BlockConfig blk ->
   CodecConfig blk ->
-  ResolveEndorserBlock m ->
-  -- | Looks up the header at a rollback point. 'Nothing' means no
-  -- announcement.
+  -- | Looks up the endorser block a CertRB certifies.
+  (LeiosPoint -> m (Maybe SerialisedEndorserBlock)) ->
+  -- | Looks up the header at a rollback point. 'Nothing' means it is not found.
   (RealPoint blk -> m (Maybe (Header blk))) ->
   Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   m (Follower m blk (WithPoint blk (Serialised blk)))
-inlineCertifiedEbTxsFollower bcfg ccfg resolveEb getHeaderAt flr = do
-  announcedVar <- newTVarIO Nothing
-  let remember = atomically . writeTVar announcedVar
+inlineCertifiedEbTxsFollower bcfg ccfg lookupEb getHeaderAt flr = do
+  lastVar <- newTVarIO (Known Nothing)
+  let remember = atomically . writeTVar lastVar
       onUpdate = \case
         AddBlock (WithPoint (hdr, stored) pt) -> do
-          announced <- readTVarIO announcedVar
+          lastAnnouncement <- readTVarIO lastVar
           -- TODO: the LeiosDB uses only the slot to pick where to look for
           -- the EB. If the node switches forks just before this lookup, it
           -- can look in the wrong place, not find the EB, and disconnect the
-          -- client. Fix: make the LeiosDB also check the volatile part.
-          sent <- inlineCertifiedEbTxs bcfg ccfg resolveEb announced pt hdr stored
-          remember (announcedEb hdr)
+          -- client with 'EbNotFound'. Fix: make the LeiosDB also check the
+          -- volatile part.
+          sent <- case lastAnnouncement of
+            Known announced -> inlineCertifiedEbTxs bcfg ccfg lookupEb announced pt hdr stored
+            HeaderNotFound
+              | containsLeiosCert bcfg hdr -> throwIO $ CertRbWithoutEbTxs pt NoHeaderAtRollback
+              | otherwise -> pure stored
+          remember (Known (announcedEb bcfg hdr))
           pure $ AddBlock (WithPoint sent pt)
         RollBack pt -> do
-          mHdr <- withOrigin (pure Nothing) getHeaderAt (pointToWithOriginRealPoint pt)
-          remember (mHdr >>= announcedEb)
+          lastAnnouncement <-
+            withOrigin
+              (pure (Known Nothing))
+              (fmap (maybe HeaderNotFound (Known . announcedEb bcfg)) . getHeaderAt)
+              (pointToWithOriginRealPoint pt)
+          remember lastAnnouncement
           pure $ RollBack pt
   pure
     flr
       { ChainDB.followerInstruction = ChainDB.followerInstruction flr >>= traverse onUpdate
       , ChainDB.followerInstructionBlocking = ChainDB.followerInstructionBlocking flr >>= onUpdate
       }
- where
-  -- TODO: this copies 'announcedEb' in
-  -- "Ouroboros.Consensus.Storage.ChainDB.Impl.Background". Move it to
-  -- "Ouroboros.Consensus.Block.SupportsProtocol", taking the 'BlockConfig' as
-  -- an argument, and use it in both places.
-  announcedEb :: Header blk -> Maybe LeiosPoint
-  announcedEb hdr =
-    MkLeiosPoint (blockSlot hdr) . announcementEbHash
-      <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
+
+-- | What 'inlineCertifiedEbTxsFollower' knows of the last block's announcement.
+data LastAnnouncement
+  = -- | The endorser block the last block announced, if any.
+    Known !(Maybe LeiosPoint)
+  | -- | After a rollback, the header at the rollback point was not found.
+    HeaderNotFound
+  deriving stock Generic
+  deriving anyclass NoThunks
+
+-- | Whether the block of this header contains a Leios certificate.
+containsLeiosCert :: forall blk. BlockSupportsProtocol blk => BlockConfig blk -> Header blk -> Bool
+containsLeiosCert bcfg = getContainsLeiosCert (Proxy @(BlockProtocol blk)) . validateView bcfg
 
 -- | Prepare a stored block for the node-to-client chain sync server.
 --
 -- A block that certifies an endorser block is sent with the endorser block's
 -- transactions in its body. All other blocks are sent as stored.
 --
--- Throws 'CertRbWithoutEbTxs' if the transactions cannot be added.
--- A missing endorser block is thrown by the resolver instead,
--- as 'ChainDB.ChainDbMissingEndorserBlock'.
+-- Throws 'CertRbWithoutEbTxs' if the transactions cannot be added. This only
+-- drops the client; it does not stop the node.
 inlineCertifiedEbTxs ::
   forall m blk.
   ( MonadThrow m
@@ -215,24 +228,23 @@ inlineCertifiedEbTxs ::
   ) =>
   BlockConfig blk ->
   CodecConfig blk ->
-  ResolveEndorserBlock m ->
+  -- | Looks up the endorser block a CertRB certifies.
+  (LeiosPoint -> m (Maybe SerialisedEndorserBlock)) ->
   -- | The endorser block the block before this one announced, if any.
   Maybe LeiosPoint ->
   Point blk ->
   Header blk ->
   Serialised blk ->
   m (Serialised blk)
-inlineCertifiedEbTxs bcfg ccfg resolveEb mAnnounced pt hdr stored
-  | not containsCert = pure stored
+inlineCertifiedEbTxs bcfg ccfg lookupEb mAnnounced pt hdr stored
+  | not (containsLeiosCert bcfg hdr) = pure stored
   | otherwise = do
       announced <- maybe (failWith NoAnnouncement) pure mAnnounced
       blk <- either (failWith . Undecodable) pure (decodeStored stored)
-      eb <- resolveEb announced
+      eb <- lookupEb announced >>= maybe (failWith (EbNotFound announced)) pure
       certRb <- either (failWith . EbTxsNotInlined) pure (inlineEndorserBlockTxs eb blk)
       pure . Serialised . CBOR.toLazyByteString $ encodeDisk ccfg certRb
  where
-  containsCert = getContainsLeiosCert (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
-
   failWith :: CertRbWithoutEbTxsReason -> m a
   failWith = throwIO . CertRbWithoutEbTxs pt
 
@@ -261,6 +273,11 @@ instance (StandardHash blk, Typeable blk) => Exception (CertRbWithoutEbTxs blk)
 data CertRbWithoutEbTxsReason
   = -- | No endorser block announcement was given for the CertRB.
     NoAnnouncement
+  | -- | The header at the rollback point before the CertRB was not found.
+    NoHeaderAtRollback
+  | -- | The endorser block the CertRB certifies was not found. See the TODO in
+    -- 'inlineCertifiedEbTxsFollower'.
+    EbNotFound !LeiosPoint
   | -- | The stored CertRB does not decode.
     Undecodable !DecoderError
   | -- | The endorser block's transactions could not be added to the CertRB

@@ -118,6 +118,8 @@ toExitReason pb e
       case err of
         UndecodableEndorserBlock{} -> DatabaseCorruption
         NotSupportedApplyEndorserBlock -> Other
+        -- Only 'applyInlinedEndorserBlockTxs', for node-to-client clients,
+        -- returns this. The node never calls it, so it never throws this.
         BlockFromOtherEraApplyEndorserBlock -> Other
   | Just (e' :: VolatileDBError blk) <- fromException e =
       case e' of
