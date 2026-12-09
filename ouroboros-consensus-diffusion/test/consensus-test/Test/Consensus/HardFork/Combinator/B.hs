@@ -500,7 +500,6 @@ instance BlockSupportsLeios BlockB where
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
   validateEndorserBlock = defaultValidateEndorserBlock
-  buildEndorserBlock = defaultBuildEndorserBlock
 
 deriving via
   SelectViewDiffusionPipelining BlockB

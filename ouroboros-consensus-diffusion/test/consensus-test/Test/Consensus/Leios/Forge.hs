@@ -7,7 +7,7 @@
 -- | Tests that the node writes each endorser block that it forges to the
 -- LeiosDB, and acquires and relays it as it would one fetched from a peer,
 -- that a prepared block contains a Leios certificate exactly when it may, and
--- that 'prepareBlock' stops building the endorser block when the slot begins.
+-- that 'prepareBlock' fills the block before the endorser block.
 module Test.Consensus.Leios.Forge (tests) where
 
 import Cardano.Crypto.Leios (LeiosCert)
@@ -19,7 +19,6 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, maybeToList)
-import Data.Word (Word64)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.API (slotBegun)
 import Ouroboros.Consensus.Ledger.Abstract (GetTip (..))
@@ -77,33 +76,26 @@ tests =
         "the block contains a Leios certificate exactly when its predecessor announces and the node has a certificate"
         prop_certifiesExactlyWhenAllowed
     , testCase
-        "preparing stops building the endorser block with the transaction it tries as the slot begins"
-        unit_ebBuildingStopsAtSlot
+        "preparing fills the block, and the endorser block with the transactions after the block's"
+        unit_preparingFillsBlockThenEb
     ]
 
 -- | The node prepares a block for slot 1 from the start of slot 0, with more
--- transactions than the block holds in its mempool. Trying 'slowTx' for the
--- endorser block takes until after slot 1 begins.
+-- transactions in its mempool than the block holds.
 --
 -- * If preparing does not fill the block first, the first check fails.
--- * If preparing does not build the endorser block from the transactions
---   after the block's, or goes on after 'slowTx', or stops before it, the
---   second check fails.
-unit_ebBuildingStopsAtSlot :: Assertion
-unit_ebBuildingStopsAtSlot = do
-  let (blockTxs, ebTxs) = runSimOrThrow preparedWithSlowTx
+-- * If preparing does not fill the endorser block with the transactions after
+--   the block's, the second check fails.
+unit_preparingFillsBlockThenEb :: Assertion
+unit_preparingFillsBlockThenEb = do
+  let (blockTxs, ebTxs) = runSimOrThrow preparedFromFullMempool
   blockTxs @?= map LeiosTestTxId [1 .. 100]
-  ebTxs @?= map LeiosTestTxId [101 .. slowTx]
-
--- | The transaction of the endorser block that takes long to try.
-slowTx :: Word64
-slowTx = 150
+  ebTxs @?= map LeiosTestTxId [101 .. 180]
 
 -- | The transactions of the block and of the endorser block that 'forge' forges
--- in slot 1 with what 'prepareBlock' prepared, with 'slowTx' taking 1.5 slots
--- to try.
-preparedWithSlowTx :: IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
-preparedWithSlowTx = withNode $ \node -> do
+-- in slot 1 with what 'prepareBlock' prepared.
+preparedFromFullMempool :: IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
+preparedFromFullMempool = withNode $ \node -> do
   let kernel = nodeKernel node
       mempool = getMempool kernel
       cfg = nodeTopLevelConfig node
@@ -111,8 +103,9 @@ preparedWithSlowTx = withNode $ \node -> do
   forged <- uncheckedNewTVarM Nothing
   prepared <-
     prepareBlock
-      (Tracer (emit slowToTry))
+      nullTracer
       cfg
+      nodeSystemTime
       (getBlockchainTime kernel)
       (nodeChainDB node)
       (getLeiosDB kernel)
@@ -133,11 +126,6 @@ preparedWithSlowTx = withNode $ \node -> do
       1
       prepared
   readTVarIO forged >>= maybe (error "forge forged no block") pure
- where
-  slowToTry (TraceLabelCreds _ event) = case event of
-    TraceForgeEbTxTried _ tx
-      | txId (txForgetValidated tx) == LeiosTestTxId slowTx -> threadDelay 1.5
-    _ -> pure ()
 
 -- | A forging that leads in every slot, and records the transactions of the
 -- block and of the endorser block it forges. It announces no endorser block.
@@ -282,6 +270,7 @@ forgeOnTopOf chain callback = withNode $ \node -> do
     prepareBlock
       (Tracer (emit recordEvent))
       (nodeTopLevelConfig node)
+      nodeSystemTime
       (getBlockchainTime (nodeKernel node))
       (nodeChainDB node)
       (getLeiosDB (nodeKernel node))

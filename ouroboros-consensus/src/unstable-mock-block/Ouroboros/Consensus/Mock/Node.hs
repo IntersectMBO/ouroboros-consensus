@@ -58,7 +58,6 @@ instance BlockSupportsLeios (SimpleBlock c ext) where
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
   validateEndorserBlock = defaultValidateEndorserBlock
-  buildEndorserBlock = defaultBuildEndorserBlock
 
 deriving via
   SelectViewDiffusionPipelining (SimpleBlock c ext)

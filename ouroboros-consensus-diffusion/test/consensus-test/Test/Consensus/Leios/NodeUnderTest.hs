@@ -30,6 +30,7 @@ module Test.Consensus.Leios.NodeUnderTest
   , decodePeerAddr
   , encodePeerAddr
   , nodeVersionData
+  , nodeSystemTime
   , defaultNodeUnderTestConfig
   , maxEbBodySize
   , withJumpingNode

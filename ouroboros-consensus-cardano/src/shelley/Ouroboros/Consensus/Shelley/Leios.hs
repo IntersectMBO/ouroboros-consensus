@@ -21,12 +21,7 @@ import Cardano.Ledger.Binary
   )
 import qualified Cardano.Ledger.Block as Core
 import qualified Cardano.Ledger.Core as Core
-import Cardano.Ledger.Dijkstra
-  ( DijkstraApplyBlock
-  , EbBuilderResult (..)
-  , EraEndorserBlockBuilder (..)
-  , applyEndorserBlockNoValidation
-  )
+import Cardano.Ledger.Dijkstra (DijkstraApplyBlock, applyEndorserBlockNoValidation)
 import Cardano.Ledger.Dijkstra.Block.Endorser (EbTransactions (..), EraEndorserBlock (..))
 import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder
   ( EbReBuilderResult (..)
@@ -63,7 +58,6 @@ import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.Shelley.Eras (LeiosEraDict (..))
 import Ouroboros.Consensus.Shelley.Ledger.Block
 import Ouroboros.Consensus.Shelley.Ledger.Ledger
-import Ouroboros.Consensus.Shelley.Ledger.Mempool (GenTx, Validated (..))
 
 instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto era) where
   blockLeiosCert ShelleyBlock{shelleyBlockRaw = SL.Block _ blockBody} =
@@ -97,11 +91,6 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
           onTxValidated
           serialised
           st
-
-  buildEndorserBlock cfg onTxTried txs st =
-    case getLeiosEraDict (Proxy @era) of
-      Nothing -> pure $ MkBuildResult (Just NotSupportedBuildEndorserBlock) []
-      Just LeiosEraDict -> buildEraEndorserBlock cfg onTxTried txs st
 
 -- | Decode an endorser block of an era with endorser blocks.
 decodeEndorserBlock ::
@@ -254,37 +243,6 @@ validateEraEndorserBlock cfg readTables lookupTxCache onTxValidated serialised s
 
   invalid :: (Eq e, Show e, Typeable e) => ValidationSummary -> e -> ValidationResult
   invalid summary err = MkValidationResult (Just (InvalidEndorserBlock err)) summary
-
--- | 'buildEndorserBlock' in an era with endorser blocks, with the ledger's
--- endorser block builder.
-buildEraEndorserBlock ::
-  forall m proto era.
-  ( Monad m
-  , ShelleyCompatible proto era
-  , EraEndorserBlockBuilder era
-  ) =>
-  LedgerConfig (ShelleyBlock proto era) ->
-  (Validated (GenTx (ShelleyBlock proto era)) -> m WhetherContinue) ->
-  [Validated (GenTx (ShelleyBlock proto era))] ->
-  TickedLedgerState (ShelleyBlock proto era) ValuesMK ->
-  m (BuildResult (ShelleyBlock proto era))
-buildEraEndorserBlock cfg onTxTried txs st =
-  go (mkInitEbBuilderState (tickedShelleyLedgerState (stowLedgerTables st))) [] txs
- where
-  globals = shelleyLedgerGlobals cfg
-
-  go builder added = \case
-    [] -> pure $ MkBuildResult Nothing (reverse added)
-    tx@(ShelleyValidatedTx _ vtx) : rest ->
-      case snocValidatedTxEbBuilder globals builder vtx of
-        EbBuilderSuccess builder' -> next tx builder' (tx : added) rest
-        EbBuilderTxError _ -> next tx builder added rest
-        EbBuilderLimitExceeded _ -> pure $ MkBuildResult Nothing (reverse added)
-
-  next tx builder added rest =
-    onTxTried tx >>= \case
-      StopValidating -> pure $ MkBuildResult (Just BuildingStopped) (reverse added)
-      ContinueValidating -> go builder added rest
 
 referencesOf :: EraEndorserBlock era => EndorserBlock era -> [(SafeHash EraIndependentTx, Word32)]
 referencesOf eb = IsList.toList (eb ^. referencesEndorserBlockL . txRefsEbReferencesG)

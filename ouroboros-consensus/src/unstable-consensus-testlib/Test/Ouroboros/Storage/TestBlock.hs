@@ -932,7 +932,6 @@ instance BlockSupportsLeios TestBlock where
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
   validateEndorserBlock = defaultValidateEndorserBlock
-  buildEndorserBlock = defaultBuildEndorserBlock
 
 {-------------------------------------------------------------------------------
   Corruption

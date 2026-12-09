@@ -699,7 +699,7 @@ initNodeKernel
         atomically $ writeTVar votingKeys []
         blockForging' <-
           traverse
-            (forkBlockForging st preparedForgingLeadSlots onForgedEb voteState votingKeys)
+            (forkBlockForging st systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys)
             blockForging
         go blockForging'
 
@@ -845,6 +845,8 @@ forkBlockForging ::
   forall m addrNTN addrNTC blk.
   (IOLike m, RunNode blk) =>
   InternalState m addrNTN addrNTC blk ->
+  -- | Where preparing a block reads how long it has until the block's slot
+  SystemTime m ->
   -- | How many slots ahead the node looks for a slot it leads, to prepare the block; none if zero.
   SlotNo ->
   -- | What 'forge' does with each endorser block it produces, given the
@@ -856,7 +858,7 @@ forkBlockForging ::
   StrictTVar m [[LeiosSigningKey]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
-forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
+forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
   forkLinkedWatcherAllocate registry label setupBlockForging finalize $ \bf ->
     knownSlotWatcher btime $ \currentSlot slotOnset -> do
       forgeIn bf currentSlot slotOnset Nothing
@@ -873,6 +875,7 @@ forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys
           prepareBlock
             (forgeTracer tracers)
             cfg
+            systemTime
             btime
             chainDB
             leiosDB
