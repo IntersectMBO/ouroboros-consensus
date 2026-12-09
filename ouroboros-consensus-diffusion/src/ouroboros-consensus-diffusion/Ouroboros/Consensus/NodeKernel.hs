@@ -860,31 +860,34 @@ forkBlockForging IS{..} preparedForgingLeadSlots onForgedEb voteState votingKeys
   forkLinkedWatcherAllocate registry label setupBlockForging finalize $ \bf ->
     knownSlotWatcher btime $ \currentSlot slotOnset -> do
       forgeIn bf currentSlot slotOnset Nothing
-      -- Then, unless the node leads this slot, prepare the block for the
-      -- next slot it leads within the lead time until that slot begins,
-      -- and forge it then. Waiting for the slot to pass keeps the watcher
-      -- from forging in it again.
-      firstLeadingSlot cfg chainDB bf currentSlot (currentSlot + preparedForgingLeadSlots) >>= \case
-        Just slot | slot > currentSlot -> do
-          prepared <-
-            prepareBlock
-              (forgeTracer tracers)
-              cfg
-              btime
-              chainDB
-              leiosDB
-              mempool
-              bf
-              ( getLeiosCertToForge
-                  (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
-                  voteState
-              )
-              slot
-          onset <- atomically $ slotBegun btime slot
-          forgeIn bf slot onset prepared
-          void . atomically $ slotBegun btime (succ slot)
-        _ -> pure ()
+      prepareAfter bf currentSlot
  where
+  -- Prepare the block for the next slot the node leads after this one within
+  -- the lead time until that slot begins, forge it then, and go on after it.
+  -- Waiting for the slot after the last one to begin keeps the watcher from
+  -- forging in it again.
+  prepareAfter bf slot0 =
+    firstLeadingSlot cfg chainDB bf (succ slot0) (slot0 + preparedForgingLeadSlots) >>= \case
+      Just slot -> do
+        prepared <-
+          prepareBlock
+            (forgeTracer tracers)
+            cfg
+            btime
+            chainDB
+            leiosDB
+            mempool
+            bf
+            ( getLeiosCertToForge
+                (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
+                voteState
+            )
+            slot
+        onset <- atomically $ slotBegun btime slot
+        forgeIn bf slot onset prepared
+        prepareAfter bf slot
+      Nothing -> void . atomically $ slotBegun btime (succ slot0)
+
   label :: String
   label = "NodeKernel.blockForging"
 
