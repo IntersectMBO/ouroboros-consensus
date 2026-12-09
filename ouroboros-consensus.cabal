@@ -1218,12 +1218,37 @@ benchmark PerasCertDB-bench
   hs-source-dirs: ouroboros-consensus/bench/PerasCertDB-bench
   main-is: Main.hs
   other-modules:
+    Bench.Storage
   build-depends:
     base,
+    bytestring,
     cardano-ledger-core,
+    containers,
+    contra-tracer,
+    filepath,
+    fs-api,
+    nonempty-containers,
     ouroboros-consensus,
     ouroboros-network:api,
     tasty-bench,
+    temporary,
+    unstable-consensus-testlib,
+
+benchmark PerasCertDB-workload
+  import: common-bench
+  type: exitcode-stdio-1.0
+  hs-source-dirs: ouroboros-consensus/bench/PerasCertDB-workload
+  main-is: Main.hs
+  build-depends:
+    base,
+    containers,
+    contra-tracer,
+    directory,
+    filepath,
+    fs-api,
+    nonempty-containers,
+    ouroboros-consensus,
+    temporary,
     unstable-consensus-testlib,
 
 benchmark LeiosDB-bench

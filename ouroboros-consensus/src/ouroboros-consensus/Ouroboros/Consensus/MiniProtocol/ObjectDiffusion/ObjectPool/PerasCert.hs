@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE FlexibleContexts #-}
 
 -- | Instantiate 'ObjectPoolReader' and 'ObjectPoolWriter' using Peras
@@ -16,6 +17,7 @@ import Data.Foldable (traverse_)
 import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import Data.Word (Word64)
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
   , IsPerasCert (..)
@@ -43,10 +45,6 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
 import qualified Ouroboros.Consensus.Storage.PerasCertDB.API as PerasCertDB
 import Ouroboros.Consensus.Util.IOLike (IOLike, MonadSTM (..))
 
--- | TODO: replace by `Data.Map.take` as soon as we move to GHC 9.8
-takeAscMap :: Int -> Map k v -> Map k v
-takeAscMap n = Map.fromDistinctAscList . take n . Map.toAscList
-
 -------------------------------------------------------------------------------
 -- Readers
 -------------------------------------------------------------------------------
@@ -57,7 +55,8 @@ makePerasCertPoolReader ::
   , IsPerasCert (PerasCert blk) blk
   ) =>
   ( PerasRoundNo ->
-    STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+    Word64 ->
+    STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
   ) ->
   ObjectPoolReader PerasRoundNo (PerasCert blk) PerasRoundNo m
 makePerasCertPoolReader getCertsAfterSTM =
@@ -65,15 +64,24 @@ makePerasCertPoolReader getCertsAfterSTM =
     { oprObjectId = getPerasCertRound
     , oprZeroTicketNo = zeroPerasRoundNo
     , oprObjectsAfter = \lastKnown limit -> do
-        certsAfterLastKnownNoLimit <- getCertsAfterSTM lastKnown
-        if Map.null certsAfterLastKnownNoLimit
+        batch <- getCertsAfterSTM lastKnown limit
+        if Map.null batch
           then pure Nothing
-          else pure . Just $ do
-            let certsAfterLastKnown = takeAscMap (fromIntegral limit) certsAfterLastKnownNoLimit
-            traverse
-              (\loadCertAction -> (vpcCert . forgetArrivalTime) <$> loadCertAction)
-              certsAfterLastKnown
+          else pure . Just $ loadBatches limit Map.empty batch
     }
+ where
+  loadBatches remaining acc batch = do
+    certs <- Map.traverseMaybeWithKey (\_ action -> fmap (vpcCert . forgetArrivalTime) <$> action) batch
+    let remaining' = remaining - fromIntegral (Map.size certs)
+        !acc' = Map.union acc certs
+    case Map.lookupMax batch of
+      Just (lastRound, _)
+        | remaining' > 0 && fromIntegral (Map.size batch) == remaining -> do
+            next <- atomically $ getCertsAfterSTM lastRound remaining'
+            if Map.null next
+              then pure acc'
+              else loadBatches remaining' acc' next
+      _ -> pure acc'
 
 makeTestPerasCertPoolReaderFromCertDB ::
   ( IOLike m

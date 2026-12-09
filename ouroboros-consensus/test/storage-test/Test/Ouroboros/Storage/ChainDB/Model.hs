@@ -1265,11 +1265,9 @@ closeDB m@Model{..} =
     , iterators = Map.empty
     }
 
-reopen :: Model blk -> Model blk
-reopen m = m{isOpen = True}
+reopen :: Ord (PerasCert blk) => Model blk -> Model blk
+reopen m = m{isOpen = True, perasCertModel = PerasCertDBModel.reopenDB (perasCertModel m)}
 
--- TODO: update to account for persisted Peras certificates.
--- see https://github.com/tweag/cardano-peras/issues/122
 wipeVolatileDB ::
   forall blk.
   ( All Top (HardForkIndices blk)
@@ -1277,6 +1275,7 @@ wipeVolatileDB ::
   , LedgerTablesAreTrivial ExtLedgerState blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , Ord (PerasCert blk)
   ) =>
   TopLevelConfig blk ->
   Model blk ->
@@ -1287,7 +1286,6 @@ wipeVolatileDB cfg m =
   m' =
     (closeDB m)
       { volatileDbBlocks = Map.empty
-      , perasCertModel = PerasCertDBModel.openDB PerasCertDBModel.initModel
       , perasVoteModel = PerasVoteDBModel.openDB (PerasVoteDBModel.initModel defaultPerasParams)
       , cps = CPS.switchFork newChain (cps m)
       , currentLedger = newLedger
