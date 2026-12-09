@@ -24,10 +24,13 @@ import Control.Tracer
 import qualified Data.Foldable as Foldable
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Maybe.Strict (StrictMaybe, maybeToStrictMaybe)
 import qualified Data.Measure as Measure
 import Data.Proxy
+import qualified Data.Set as Set
+import Data.Traversable (mapAccumL)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import qualified Ouroboros.Consensus.Block as Block
 import Ouroboros.Consensus.BlockchainTime (BlockchainTime, slotBegun)
@@ -42,6 +45,7 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
+import Ouroboros.Consensus.Ledger.Tables.Diff (Delta (..), Diff (..))
 import Ouroboros.Consensus.Ledger.Tables.Utils
   ( forgetLedgerTables
   , prependDiffs
@@ -577,7 +581,8 @@ prepareBlock forgeEventTracer cfg btime chainDB leiosDb mempool blockForging get
 
 -- | The transactions of a mempool snapshot after the given one that re-apply on
 -- the ledger state, a chunk at a time, as long as they fit and the caller goes
--- on: those that re-applied, with the ledger state after them.
+-- on: those that re-applied, with the ledger state after them. Those spending
+-- an input that is gone are skipped without re-applying them.
 takeTxs ::
   forall m blk.
   (Monad m, RunNode blk) =>
@@ -594,17 +599,17 @@ takeTxs ::
   TickedLedgerState blk DiffMK ->
   m (TxSeq (MempoolMeasure blk) (ValidatedTxWithDiffs blk), TickedLedgerState blk DiffMK)
 takeTxs lcfg slot readValues fits goOn snapshot after st0 =
-  go TxSeq.Empty st0 (snapshotTxsWithDiffsAfter snapshot after)
+  go TxSeq.Empty st0 mempty (snapshotTxsWithDiffsAfter snapshot after)
  where
-  go taken st candidates = case fitting (TxSeq.toSize taken) (take chunkSize candidates) of
+  go taken st skippedOutputs candidates = case fitting (TxSeq.toSize taken) (take chunkSize candidates) of
     [] -> pure (taken, st)
     chunk -> do
       continue <- goOn
       if not continue
         then pure (taken, st)
         else do
-          (kept, st') <- reapply st chunk
-          go (Foldable.foldl' (TxSeq.:>) taken kept) st' (drop (length chunk) candidates)
+          (kept, skippedOutputs', st') <- reapply st skippedOutputs chunk
+          go (Foldable.foldl' (TxSeq.:>) taken kept) st' skippedOutputs' (drop (length chunk) candidates)
 
   -- The longest prefix that fits, as if all of it applied.
   fitting used = \case
@@ -615,18 +620,44 @@ takeTxs lcfg slot readValues fits goOn snapshot after st0 =
     _ -> []
 
   -- Re-apply the transactions on the ledger state, keeping those that apply,
-  -- with the ledger state after them.
-  reapply st txs = do
-    let inputs = [(validatedTx tx, validatedTxDiffs tx, ticket) | ticket@(TxTicket tx _ _) <- txs]
-        keys = Foldable.foldMap' (\(tx, _, _) -> getTransactionKeySets (txForgetValidated tx)) inputs
+  -- with the outputs of those skipped and the ledger state after them.
+  reapply st skippedOutputs txs = do
+    let keys = Foldable.foldMap' (\(TxTicket tx _ _) -> txKeys tx) txs
     values <- readValues keys
-    let ReapplyTxsResult _ applied st' =
-          reapplyTxs @blk @Collect lcfg slot inputs (applyMempoolDiffs values keys st)
+    let stValues = applyMempoolDiffs values keys st
+        (skippedOutputs', live) = mapAccumL (skipGone (projectLedgerTables stValues)) skippedOutputs txs
+        inputs = [(validatedTx tx, validatedTxDiffs tx, ticket) | Just ticket@(TxTicket tx _ _) <- live]
+        ReapplyTxsResult _ applied st' = reapplyTxs @blk @Collect lcfg slot inputs stValues
         diffs = Foldable.foldl' rawPrependDiffs (DiffMK mempty) [d | (_, LedgerTables d, _) <- applied]
     pure
       ( [ticket | (_, _, ticket) <- applied]
+      , skippedOutputs'
       , st' `withLedgerTables` ltliftA2 rawPrependDiffs (projectLedgerTables st) (LedgerTables diffs)
       )
+
+  -- An input is gone if it has no value on the ledger state, but had one on
+  -- the snapshot's tip or is an output of a skipped transaction, such as one
+  -- the chain holds already. A transaction spending it cannot apply.
+  -- TODO: Consider the mempool sync skipping these too, to have a snapshot on
+  -- the new tip sooner.
+  skipGone values skippedOutputs ticket@(TxTicket tx _ _)
+    | gone = (skippedOutputs <> outputs (validatedTxDiffs tx), Nothing)
+    | otherwise = (skippedOutputs, Just ticket)
+   where
+    gone =
+      ltcollapse $
+        ltliftA4
+          ( \(KeysMK ks) (ValuesMK vs) (ValuesMK onSnapshotTip) (KeysMK skipped) ->
+              K2 $ any (\k -> Map.notMember k vs && (Map.member k onSnapshotTip || Set.member k skipped)) ks
+          )
+          (txKeys tx)
+          values
+          (snapshotTxValues snapshot)
+          skippedOutputs
+
+  txKeys = getTransactionKeySets . txForgetValidated . validatedTx
+
+  outputs = ltmap $ \(DiffMK (Diff m)) -> KeysMK $ Map.keysSet $ Map.filter (\case Insert{} -> True; Delete -> False) m
 
   -- How many transactions are re-applied at a time, between asking whether
   -- to go on.
