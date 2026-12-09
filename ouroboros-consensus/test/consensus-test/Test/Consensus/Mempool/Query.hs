@@ -35,6 +35,7 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
   , LedgerSupportsMempool (applyTx, txForgetValidated)
   , TrivialTxMeasurePhase2 (TrivialTxMeasurePhase2)
   , TxId
+  , TxLimits (TxEbMeasure)
   , TxMeasure (TxMeasure)
   , WhetherToIntervene (DoNotIntervene)
   , txId
@@ -320,8 +321,8 @@ unlimitedBudget :: DiffTime
 unlimitedBudget = 1_000_000
 
 -- | A capacity that no snapshot in these tests fills.
-unboundedCapacity :: TxMeasure TestBlock
-unboundedCapacity = TxMeasure (IgnoringOverflow (ByteSize32 maxBound)) TrivialTxMeasurePhase2
+unboundedCapacity :: (TxMeasure TestBlock, TxEbMeasure TestBlock)
+unboundedCapacity = (TxMeasure (IgnoringOverflow (ByteSize32 maxBound)) TrivialTxMeasurePhase2, Measure.zero)
 
 -- | A connected lattice of dependent transactions (seed first), valid in
 -- order against the given ticked state, with the depth drawn from the given

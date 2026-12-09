@@ -39,7 +39,7 @@ import Ouroboros.Consensus.Util.TimeBoundedLoop
 -- | Get a snapshot of the mempool's transactions reapplied against the given
 -- ticked ledger state.
 --
--- NOTE: the reapplication stops once the transactions fill the given capacity
+-- NOTE: the reapplication stops once the transactions fill the given capacities
 -- or the time limit runs out, so the snapshot may contain only a /prefix/ of
 -- the mempool's transactions. Those spending an input that is gone are
 -- skipped without reapplying them (see 'skipGone').
@@ -57,12 +57,13 @@ implGetSnapshotFor ::
   -- | A function that returns values corresponding to the given keys for
   -- the unticked ledger state.
   ReadLedgerTables m blk ->
-  -- | The total 'TxMeasure' of transactions to fill at most.
-  TxMeasure blk ->
+  -- | The capacities of the ranking block and of the endorser block to fill at
+  -- most.
+  (TxMeasure blk, TxEbMeasure blk) ->
   -- | The time limit.
   DiffTime ->
   m (MempoolSnapshot blk)
-implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnvTracer, mpEnvStateVar} slot tickedLedgerSt readTables capacity timeLimit = do
+implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnvTracer, mpEnvStateVar} slot tickedLedgerSt readTables (blockCapacity, ebCapacity) timeLimit = do
   start <- getMonotonicTime
   (snapshot, cachedOrComputed) <- computeSnapshot
   end <- getMonotonicTime
@@ -120,7 +121,11 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
 
   noDiffs = ltcollapse $ ltmap (\(DiffMK d) -> K2 (Diff.null d)) (projectLedgerTables tickedLedgerSt)
 
-  filled txs = not (mmTxMeasure (TxSeq.toSize txs) Measure.<= capacity)
+  -- Filled once the endorser block cannot take all the transactions after the
+  -- ranking block, as 'snapshotPartitionWithInitialPayload' partitions them.
+  filled txs = not (mmTxEbMeasure (TxSeq.toSize afterBlock) Measure.<= ebCapacity)
+   where
+    (_, afterBlock) = TxSeq.splitAfterTxSizeOn mmTxMeasure txs blockCapacity
 
 -- | How many transactions to reapply in each step between wall-clock checks.
 --

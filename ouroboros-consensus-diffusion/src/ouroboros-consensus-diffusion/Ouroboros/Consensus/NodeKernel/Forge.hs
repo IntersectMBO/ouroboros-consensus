@@ -264,7 +264,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                   currentSlot
                   tickedLedgerState
                   (roforkerReadTables forker)
-                  blockCapacity
+                  (blockCapacity, Measure.zero)
                   unpreparedTimeLimit
             let (rankingBlockTxs, rankingBlockMeasure, _, _) =
                   snapshotPartitionWithInitialPayload mempoolSnapshot Nothing blockCapacity Measure.zero
@@ -496,7 +496,7 @@ prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool block
               slot
               st
               (LedgerDB.roforkerReadTables forker)
-              (blockCapacity `Measure.plus` mempoolEbReservation (Proxy @blk) ebCapacity)
+              (blockCapacity, ebCapacity)
               timeLimit
           let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
                 snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity

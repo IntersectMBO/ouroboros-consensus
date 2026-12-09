@@ -43,6 +43,7 @@ import qualified Data.IORef as IORef
 import Data.Int (Int64)
 import Data.List (intercalate)
 import qualified Data.Map.Strict as Map
+import qualified Data.Measure as Measure
 import Data.Singletons
 import Data.Word (Word16, Word32, Word64)
 import qualified Debug.Trace as Debug
@@ -1031,7 +1032,7 @@ reproMempoolForge numBlks env = do
                   slot
                   ticked
                   (LedgerDB.forkerReadTables forker)
-                  (LedgerSupportsMempool.blockCapacityTxMeasure lCfg ticked)
+                  (LedgerSupportsMempool.blockCapacityTxMeasure lCfg ticked, Measure.zero)
                   0.1
 
               pure $ length (Mempool.snapshotTxs snap) `seq` Mempool.snapshotStateHash snap `seq` ()

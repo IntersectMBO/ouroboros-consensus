@@ -187,7 +187,7 @@ data Mempool m blk = Mempool
       SlotNo ->
       TickedLedgerState blk DiffMK ->
       ReadLedgerTables m blk ->
-      TxMeasure blk ->
+      (TxMeasure blk, TxEbMeasure blk) ->
       DiffTime ->
       m (MempoolSnapshot blk)
   -- ^ Get a snapshot of the mempool state that is valid with respect to
@@ -196,7 +196,7 @@ data Mempool m blk = Mempool
   -- This does not update the state of the mempool.
   --
   -- NOTE: reapplying the mempool's transactions against the given ledger
-  -- state happens in steps, until they fill the given capacity or the time
+  -- state happens in steps, until they fill the given capacities or the time
   -- limit runs out, so the snapshot may contain only a /prefix/ of the
   -- mempool's transactions (see
   -- 'Ouroboros.Consensus.Mempool.Query.implGetSnapshotFor').
@@ -209,8 +209,8 @@ data Mempool m blk = Mempool
   --
   -- - A function that reads values for keys at the unticked ledger state.
   --
-  -- - The capacity to fill: the total 'TxMeasure' of transactions the caller
-  --   needs at most
+  -- - The capacities to fill: of the ranking block and then of the endorser
+  --   block, as 'snapshotPartitionWithInitialPayload' fills them
   --
   -- - The time limit
   , getCapacity :: STM m (TxMeasure blk)
