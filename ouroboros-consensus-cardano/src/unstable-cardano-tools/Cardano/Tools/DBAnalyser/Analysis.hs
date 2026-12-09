@@ -1023,9 +1023,16 @@ reproMempoolForge numBlks env = do
                 IOLike.evaluate $
                   applyChainTick OmitLedgerEvents lCfg slot (ledgerState st)
             ((), durSnap, mutSnap, gcSnap) <- timed $ do
+              -- As much as the block takes, in the time forging without
+              -- preparation takes.
               snap <-
-                Mempool.getSnapshotFor mempool slot ticked $
-                  LedgerDB.forkerReadTables forker
+                Mempool.getSnapshotFor
+                  mempool
+                  slot
+                  ticked
+                  (LedgerDB.forkerReadTables forker)
+                  (LedgerSupportsMempool.blockCapacityTxMeasure lCfg ticked)
+                  0.1
 
               pure $ length (Mempool.snapshotTxs snap) `seq` Mempool.snapshotStateHash snap `seq` ()
 
