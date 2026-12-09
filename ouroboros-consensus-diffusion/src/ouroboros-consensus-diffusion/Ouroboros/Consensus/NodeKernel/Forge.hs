@@ -250,12 +250,10 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
 
             -- Get a snapshot of the mempool that is consistent with the ledger
             -- state, as much as fits the block.
-            (mempoolHash, mempoolSlotNo) <- lift $ atomically $ do
+            (mempoolHashBefore, mempoolSlotNoBefore) <- lift $ atomically $ do
               snap <- getSnapshot mempool -- only used for its tip-like information
               pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
-            _ <- evaluate mempoolHash
-            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHash mempoolSlotNo
-
+            _ <- evaluate mempoolHashBefore
             let blockCapacity = blockCapacityTxMeasure (configLedger cfg) tickedLedgerState
             mempoolSnapshot <-
               lift $
@@ -269,6 +267,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
             let (rankingBlockTxs, rankingBlockMeasure, _, _) =
                   snapshotPartitionWithInitialPayload mempoolSnapshot Nothing blockCapacity Measure.zero
             _ <- evaluate (length rankingBlockTxs)
+            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHash mempoolSlotNoBefore
 
             pure
               PreparedBlock
