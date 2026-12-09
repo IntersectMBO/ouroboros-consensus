@@ -55,6 +55,26 @@
 -- cannot be read, written or removed) are never fatal. Instead, they
 -- are traced, and the affected certificate is just not loaded from (or stored
 -- on) disk.
+--
+-- = On-disk file format and versioning
+--
+-- Each certificate is stored in its own file, one per round. A file is a CBOR
+-- sequence @version · rest@. Only the version is common to all formats: it
+-- comes first so that readers can dispatch on it, and what follows is free to
+-- change (e.g. the stored fields). Each version is expected to include a
+-- checksum, so that corrupt files are cheaply detected when opening.
+--
+-- Files that cannot be loaded are kept when they might still be valid for
+-- another node version or the failure might be transient (unreadable, unknown
+-- version, undecodable payload), and removed when they are certainly corrupt
+-- or misplaced (malformed, checksum or round mismatch). See
+-- 'handleCertFileError'.
+--
+-- A newer node can read the files of older versions, as their integrity checks
+-- and decoders are kept. An older node keeps files with an unknown version,
+-- but it does not serve them (they are excluded from 'cfCheckedRoundNos'), and
+-- overwrites them if it stores a certificate for the same round
+-- ('writeCertFile' truncates the file).
 module Ouroboros.Consensus.Storage.PerasCertDB.Impl
   ( -- * Opening
     PerasCertDbArgs (..)
@@ -68,12 +88,25 @@ module Ouroboros.Consensus.Storage.PerasCertDB.Impl
   , ReadFailureAction (..)
   , DiscardCertFileEvent (..)
   , StoreCertFileEvent (..)
+
+    -- * Certificate serialisation (exported for testing)
+  , CertFilePayload
+  , CertFileVersion (..)
+  , certFilePath
+  , certFileVersionNumber
+  , currentCertFileVersion
+  , deserialiseCertFile
+  , deserialiseCertPayload
+  , frameCertFile
+  , serialiseCertFile
+  , certFileVersionFromNumber
   )
 where
 
 import Cardano.Binary
   ( Decoder
   , DecoderError (..)
+  , Encoding
   , FromCBOR (..)
   , ToCBOR (..)
   , decodeFullDecoder
@@ -88,12 +121,13 @@ import Data.Bifunctor
 import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isDigit)
 import Data.Kind (Type)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word8)
 import GHC.Generics (Generic, Generically (..))
 import NoThunks.Class
 import Ouroboros.Consensus.Block
@@ -420,22 +454,25 @@ loadPerasCertDbState tracer ccfg someHasFS@(SomeHasFS hasFS) = do
     Just roundNo ->
       readCertFilePayload hasFS roundNo >>= \case
         Left err -> mempty <$ handleErr err
-        Right payload ->
+        Right (CertFilePayload fileVersion payload) ->
           pure
             CertFiles
               { cfCheckedRoundNos = Set.singleton roundNo
               , -- Copy, so that the retained payload does not pin the (larger)
                 -- read buffer it was sliced from.
-                cfRecentPayloads = RecentPayloads $ Map.singleton roundNo (BSL.copy payload)
+                cfRecentPayloads =
+                  RecentPayloads $
+                    Map.singleton roundNo (CertFilePayload fileVersion (BSL.copy payload))
               }
 
 -- | Certificate files gathered when opening the database.
 data CertFiles = CertFiles
   { cfCheckedRoundNos :: !(Set PerasRoundNo)
-  -- ^ The rounds of all the certificate files passing the CRC check. This is
-  -- /not/ a set of rounds with valid certificates, as these files might still
-  -- fail to deserialise or have a round mismatch (and thus be removed or
-  -- removed), which is only checked for the most recent ones.
+  -- ^ The rounds of all the certificate files with a known format version that
+  -- pass the integrity check. This is /not/ a set of rounds with valid
+  -- certificates, as these files might still fail to deserialise or have a
+  -- round mismatch (and thus be kept or removed), which is only checked for
+  -- the most recent ones.
   , cfRecentPayloads :: !RecentPayloads
   -- ^ The payloads of the most recent ones.
   }
@@ -443,8 +480,8 @@ data CertFiles = CertFiles
   deriving (Semigroup, Monoid) via Generically CertFiles
 
 -- | The serialised payloads of the (at most) 'maxVolatileCertCount' most
--- recent rounds.
-newtype RecentPayloads = RecentPayloads (Map PerasRoundNo BSL.ByteString)
+-- recent rounds, along with the version of their format.
+newtype RecentPayloads = RecentPayloads (Map PerasRoundNo CertFilePayload)
   deriving newtype Monoid
 
 instance Semigroup RecentPayloads where
@@ -477,15 +514,24 @@ data CertFileError
   = -- | The file could not be opened or read (e.g. it is missing). Any
     -- 'FsError' is reported this way, see 'readCertFilePayload'.
     CertFileReadError PerasRoundNo FsError
-  | -- | The leading CRC could not be deserialised, i.e. the file is corrupt
-    -- (e.g. truncated or overwritten with garbage).
+  | -- | The leading version or what the version requires to check the file
+    -- (e.g. the CRC in version 1) could not be deserialised, or the version is
+    -- the reserved @0@, i.e. the file is corrupt (e.g. truncated, zeroed or
+    -- overwritten with garbage).
     CertFileMalformed PerasRoundNo DecoderError
-  | -- | The payload passed the CRC check, but could not be deserialised into a
-    -- certificate. As the file is intact, this is most likely due to a change
-    -- in the serialisation format (e.g. after a node upgrade or downgrade).
+  | -- | The version of the file format is unknown to this node, i.e. the file
+    -- was most likely written by a newer node version (e.g. before a node
+    -- downgrade). Nothing after the version is checked in this case.
+    CertFileUnknownVersion PerasRoundNo Word8
+  | -- | The file passed the integrity check and its version is known, but its
+    -- payload could not be deserialised into a certificate. As the file is
+    -- intact, this is most likely due to an incompatible change in the on-disk
+    -- encoding of the certificate that came without a version bump (see
+    -- 'CertFileVersion').
     CertFileUndecodable PerasRoundNo DecoderError
-  | -- | The payload's CRC does not match the one stored in the file,
-    -- i.e. the file is corrupt (bit rot, a partial write, etc).
+  | -- | The checksum stored in the file does not match its contents (which
+    -- include the version), i.e. the file is corrupt (bit rot, a partial
+    -- write, etc).
     CertFileChecksumMismatch PerasRoundNo
   | -- | The round of the certificate does not match the one in the file name,
     -- e.g. because the file was renamed externally. Carries the certificate's
@@ -497,6 +543,7 @@ data CertFileError
 instance Eq CertFileError where
   CertFileReadError r e == CertFileReadError r' e' = r == r' && sameFsError e e'
   CertFileMalformed r e == CertFileMalformed r' e' = r == r' && e == e'
+  CertFileUnknownVersion r v == CertFileUnknownVersion r' v' = r == r' && v == v'
   CertFileUndecodable r e == CertFileUndecodable r' e' = r == r' && e == e'
   CertFileChecksumMismatch r == CertFileChecksumMismatch r' = r == r'
   CertFileRoundMismatch c f == CertFileRoundMismatch c' f' = c == c' && f == f'
@@ -547,6 +594,7 @@ handleCertFileError ::
 handleCertFileError tracer (SomeHasFS hasFS) e = case e of
   CertFileReadError _ _ -> traceAction KeepCertFile
   CertFileUndecodable _ _ -> traceAction KeepCertFile
+  CertFileUnknownVersion _ _ -> traceAction KeepCertFile
   CertFileMalformed roundNo _ -> remove roundNo
   CertFileChecksumMismatch roundNo -> remove roundNo
   CertFileRoundMismatch _certRoundNo fileRoundNo -> remove fileRoundNo
@@ -581,7 +629,7 @@ instance Eq StoreCertFileEvent where
   _ == _ = False
 
 -- | Write a certificate with its arrival time to an independent file on disk.
--- The file is ovewritten if it already exists.
+-- The file is overwritten if it already exists.
 --
 -- The outcome is traced. Failures are not fatal, as storing certificates on
 -- disk is best-effort (see the module documentation).
@@ -604,10 +652,11 @@ writeCertFile PerasCertDbEnv{pcdbTracer, pcdbHasFS = SomeHasFS hasFS, pcdbCodecC
  where
   write = withFile hasFS (certFilePath roundNo) (AppendMode AllowExisting) $ \h -> do
     hTruncate hasFS h 0
-    void $ hPutAll hasFS h $ serialiseCertFile pcdbCodecConfig cert
+    void $ hPutAll hasFS h $ serialiseCertFile pcdbCodecConfig currentCertFileVersion cert
 
 -- | Read the certificate file corresponding to the given `PerasRoundNo` and
--- check its integrity, returning the (still serialised) certificate payload.
+-- check its integrity, returning the (still serialised) certificate payload
+-- along with the version of its format.
 -- NOTE: The certificate is not deserialised here, as this operation runs on all
 -- certificate files when creating the historical certificate index, so this
 -- operation must remain cheap to compute.
@@ -622,7 +671,7 @@ readCertFilePayload ::
   IOLike m =>
   HasFS m h ->
   PerasRoundNo ->
-  m (Either CertFileError BSL.ByteString)
+  m (Either CertFileError CertFilePayload)
 readCertFilePayload hasFS roundNo = do
   readResult <- try $ withFile hasFS (certFilePath roundNo) ReadMode (hGetAll hasFS)
   pure $ case readResult of
@@ -633,68 +682,248 @@ readCertFilePayload hasFS roundNo = do
   On-disk storage: file format
 -------------------------------------------------------------------------------}
 
--- | Serialise a certificate along with the CRC of its payload.
+-- | The versions of the certificate file format known to this node, i.e. those
+-- it can read. Files with any other version are reported as
+-- 'CertFileUnknownVersion' (and kept).
 --
--- The payload is the CBOR list @[arrivalTime, boost, cert]@.
+-- The version is the only part of a file that is common to all versions of the
+-- format: it comes first, and everything after it is defined by the version.
+-- See the module documentation for the rationale.
 --
--- Postcondition: The head of the byte string corresponds to the CRC.
+-- /Any/ change to the bytes written by 'serialiseCertFile' requires a new
+-- version. Otherwise, files written by other node versions would be removed
+-- as corrupt or misinterpreted.
+--
+-- To add a version:
+--
+-- 1. Add a constructor, with its number in 'certFileVersionNumber' (flagged by
+-- the compiler).
+-- 2. Make it the 'currentCertFileVersion'.
+-- 3. Add its framing and payload encoder, and its integrity check and payload
+--    decoder, next to those of the other versions, and dispatch to them from
+--    'frameCertFile', 'encodeCertPayload', 'certFileBytesIntegrityCheck' and
+--    'deserialiseCertPayload' (the compiler flags all of them).
+--
+-- The integrity check and decoder of older versions /must/ be kept unchanged, so
+-- that files written by older node versions can still be read. Likewise for
+-- their framing and encoder, so that tests keep exercising those files.
+--
+-- Note that 'writeCertFile' only ever writes the 'currentCertFileVersion'.
+-- 'serialiseCertFile' can serialise any version, which is meant for tests (e.g.
+-- to check that older versions can still be read).
+--
+-- TODO: The compiler cannot detect a change to the encodings defined
+-- elsewhere that comes without a new version. Add a golden test of the bytes
+-- written by 'serialiseCertFile' (and a CDDL spec of the file under
+-- @ouroboros-consensus-cardano/cddl/disk@), so that such changes are caught.
+data CertFileVersion
+  = -- | The file is the concatenation of three CBOR data items: the version,
+    -- the CRC (of the version followed by the payload), and the payload, which
+    -- is the CBOR list @[arrivalTime, boost, cert]@.
+    --
+    -- The CRC covers the version so that a corrupted version that lands on
+    -- another known version is detected as a checksum mismatch (and the file
+    -- removed), rather than kept as undecodable. It comes before the payload
+    -- so that the payload is the unconsumed suffix when reading it.
+    CertFileV1
+  deriving stock (Show, Eq, Enum, Bounded)
+
+-- | The version of the certificate file format written by this node.
+currentCertFileVersion :: CertFileVersion
+currentCertFileVersion = CertFileV1
+
+-- | The number identifying a version of the certificate file format on disk.
+--
+-- It must be injective, and must never return the reserved @0@, so that a
+-- zeroed file is detected as malformed (and removed) rather than as having an
+-- unknown version (and kept). These invariants are not checked.
+certFileVersionNumber :: CertFileVersion -> Word8
+certFileVersionNumber = \case
+  CertFileV1 -> 1
+
+-- | Inverse of 'certFileVersionNumber', returning 'Nothing' for unknown
+-- versions.
+certFileVersionFromNumber :: Word8 -> Maybe CertFileVersion
+certFileVersionFromNumber n =
+  find ((== n) . certFileVersionNumber) [minBound .. maxBound]
+
+-- | The (still serialised) payload of a certificate file, along with the
+-- version of its format, which determines how to deserialise it.
+data CertFilePayload = CertFilePayload !CertFileVersion !BSL.ByteString
+
+-- | Serialise a certificate as the contents of its file, in the given
+-- 'CertFileVersion' of the format. See 'CertFileVersion' for the rationale of
+-- the format.
+--
+-- In practice, 'writeCertFile' always passes the 'currentCertFileVersion'; other
+-- versions are meant for tests.
+--
+-- Any change to the bytes written here, or in the encodings it depends on,
+-- requires a new 'CertFileVersion' that becomes the 'currentCertFileVersion'.
 serialiseCertFile ::
   EncodeDisk blk (PerasCert blk) =>
   CodecConfig blk ->
+  CertFileVersion ->
   WithArrivalTime (ValidatedPerasCert blk) ->
   BSL.ByteString
-serialiseCertFile ccfg (WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)) =
-  -- The @payload@ is /last/ so that we get it as the inconsumed suffix
-  -- when deserialising the leading CRC.
-  crc <> payload
- where
-  payload =
-    serialize $
-      encodeListLen 3
-        <> toCBOR arrivalTime
-        <> toCBOR boost
-        <> encodeDisk ccfg cert
-  crc = serialize $ toCBOR (getCRC (computeCRC payload))
+serialiseCertFile ccfg version = frameCertFile version . serialiseCertPayload ccfg version
 
--- | Deserialise the (integrity checked) payload of a certificate file.
-deserialiseCertPayload ::
+-- | Wrap the (serialised) payload of a certificate file in the given
+-- 'CertFileVersion' of the format, i.e. add the leading version and whatever
+-- that version requires for its integrity check.
+--
+-- The payload is not checked, so tests can use this to write intact files with
+-- arbitrary payloads.
+frameCertFile :: CertFileVersion -> BSL.ByteString -> BSL.ByteString
+frameCertFile version payload =
+  -- NOTE: The version must come first: readers dispatch on it before anything
+  -- else.
+  versionBytes <> case version of
+    CertFileV1 -> frameCertFileV1 versionBytes payload
+ where
+  versionBytes = serialize $ certFileVersionNumber version
+
+-- | Serialise the payload of a certificate file, according to the given
+-- 'CertFileVersion' of the format.
+serialiseCertPayload ::
+  EncodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  CertFileVersion ->
+  WithArrivalTime (ValidatedPerasCert blk) ->
+  BSL.ByteString
+serialiseCertPayload ccfg = \case
+  CertFileV1 -> serialize . encodeCertPayloadV1 ccfg
+
+-- | Deserialisation of a certificate file in a single pass, including integrity check.
+-- Inverse of 'serialiseCertFile' (for any known version).
+deserialiseCertFile ::
   DecodeDisk blk (PerasCert blk) =>
   CodecConfig blk ->
   PerasRoundNo ->
   BSL.ByteString ->
   Either CertFileError (WithArrivalTime (ValidatedPerasCert blk))
-deserialiseCertPayload ccfg roundNo payload = do
+deserialiseCertFile ccfg roundNo fileBytes = do
+  payload <- certFileBytesIntegrityCheck roundNo fileBytes
+  cert <- deserialiseCertPayload ccfg roundNo payload
+  pure cert
+
+-- | Deserialise the (integrity checked) payload of a certificate file,
+-- according to the version of its format.
+deserialiseCertPayload ::
+  DecodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  PerasRoundNo ->
+  CertFilePayload ->
+  Either CertFileError (WithArrivalTime (ValidatedPerasCert blk))
+deserialiseCertPayload ccfg roundNo (CertFilePayload fileVersion payload) =
   first (CertFileUndecodable roundNo) $
-    decodeFullDecoder "PerasCertDB certificate file" fileDecoder payload
+    decodeFullDecoder "PerasCertDB certificate file" decodePayload payload
  where
-  fileDecoder = do
-    decodeListLenOf 3
-    arrivalTime <- fromCBOR
-    boost <- fromCBOR
-    cert <- decodeDisk ccfg
-    pure $ WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)
+  decodePayload = case fileVersion of
+    CertFileV1 -> decodeCertPayloadV1 ccfg
 
 -- | Check the integrity of the contents of a certificate file, i.e. that its
--- leading CRC matches the payload, and return the (still serialised) payload.
+-- leading version is known and that what follows it is intact according to
+-- that version, and return the (still serialised) payload along with its
+-- version.
 --
 -- The round identifies the file the bytes were read from, and is only used for
 -- error reporting.
-certFileBytesIntegrityCheck :: PerasRoundNo -> BSL.ByteString -> Either CertFileError BSL.ByteString
+certFileBytesIntegrityCheck ::
+  PerasRoundNo -> BSL.ByteString -> Either CertFileError CertFilePayload
 certFileBytesIntegrityCheck roundNo fileBytes = do
-  -- Deserialising only the leading CRC leaves the inline payload as the unconsumed
-  -- suffix, which is exactly the byte range the CRC was computed over on write.
-  (payload, expectedCRC) <-
-    first (CertFileMalformed roundNo . asDeserialiseFailure) $
-      CBOR.deserialiseFromBytes decodeCRC fileBytes
-  unless (getCRC (computeCRC payload) == expectedCRC) $
+  (afterVersion, fileVersionNumber) <- decodeLeading roundNo decodeVersionNumber fileBytes
+  -- Everything after the version might differ in other versions, so files with
+  -- an unknown version are not checked any further, not even for corruption of
+  -- the version itself. They are kept.
+  fileVersion <- case certFileVersionFromNumber fileVersionNumber of
+    Just fileVersion -> Right fileVersion
+    Nothing
+      -- A zeroed file would otherwise be taken for an unknown version, and kept.
+      | fileVersionNumber == 0 ->
+          Left $
+            CertFileMalformed roundNo $
+              DecoderErrorCustom "PerasCertDB certificate file" "reserved version 0"
+      | otherwise ->
+          Left $ CertFileUnknownVersion roundNo fileVersionNumber
+  let versionBytes = BSL.take (BSL.length fileBytes - BSL.length afterVersion) fileBytes
+  case fileVersion of
+    CertFileV1 -> checkCertFileV1 roundNo versionBytes afterVersion
+ where
+  decodeVersionNumber = fromCBOR
+
+-- | Deserialise a leading CBOR data item, also returning the unconsumed suffix.
+decodeLeading ::
+  PerasRoundNo ->
+  (forall s. Decoder s a) ->
+  BSL.ByteString ->
+  Either CertFileError (BSL.ByteString, a)
+decodeLeading roundNo dec =
+  first (CertFileMalformed roundNo . DecoderErrorDeserialiseFailure "PerasCertDB certificate file")
+    . CBOR.deserialiseFromBytes dec
+
+{- Version 1 -}
+
+-- | Framing of a 'CertFileV1' file after the version, given the bytes of the
+-- version and the payload. Inverse of 'checkCertFileV1'.
+frameCertFileV1 ::
+  -- | File version bytes
+  BSL.ByteString ->
+  -- | Payload bytes
+  BSL.ByteString ->
+  BSL.ByteString
+frameCertFileV1 versionBytes payload =
+  -- The @payload@ is /last/ so that we get it as the unconsumed suffix
+  -- when deserialising the leading version and CRC.
+  crc <> payload
+ where
+  crc = serialize $ getCRC (computeCRC (versionBytes <> payload))
+
+-- | Payload encoder of 'CertFileV1'. Inverse of 'decodeCertPayloadV1'.
+encodeCertPayloadV1 ::
+  EncodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  WithArrivalTime (ValidatedPerasCert blk) ->
+  Encoding
+encodeCertPayloadV1 ccfg (WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)) =
+  encodeListLen 3
+    <> toCBOR arrivalTime
+    <> toCBOR boost
+    <> encodeDisk ccfg cert
+
+-- | Integrity check of what follows the version in a 'CertFileV1' file, given
+-- the bytes of the version and the remainder of the file.
+checkCertFileV1 ::
+  PerasRoundNo ->
+  -- | File version bytes
+  BSL.ByteString ->
+  -- | Rest of the file bytes
+  BSL.ByteString ->
+  Either CertFileError CertFilePayload
+checkCertFileV1 roundNo versionBytes afterVersion = do
+  -- Deserialising only the CRC leaves the inline payload as the unconsumed
+  -- suffix. Together with the leading version bytes, this is exactly the
+  -- byte range the CRC was computed over on write.
+  (payload, expectedCRC) <- decodeLeading roundNo decodeCRC afterVersion
+  unless (getCRC (computeCRC (versionBytes <> payload)) == expectedCRC) $
     Left $
       CertFileChecksumMismatch roundNo
-  Right payload
+  Right (CertFilePayload CertFileV1 payload)
  where
   decodeCRC :: Decoder s Word32
   decodeCRC = fromCBOR
-  asDeserialiseFailure =
-    DecoderErrorDeserialiseFailure "PerasCertDB certificate file"
+
+-- | Payload decoder of 'CertFileV1'.
+decodeCertPayloadV1 ::
+  DecodeDisk blk (PerasCert blk) =>
+  CodecConfig blk ->
+  Decoder s (WithArrivalTime (ValidatedPerasCert blk))
+decodeCertPayloadV1 ccfg = do
+  decodeListLenOf 3
+  arrivalTime <- fromCBOR
+  boost <- fromCBOR
+  cert <- decodeDisk ccfg
+  pure $ WithArrivalTime arrivalTime (ValidatedPerasCert cert boost)
 
 {-------------------------------------------------------------------------------
   On-disk storage: file layout
