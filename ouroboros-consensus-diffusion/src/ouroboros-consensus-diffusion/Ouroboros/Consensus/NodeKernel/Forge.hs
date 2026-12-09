@@ -461,6 +461,7 @@ prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool block
       let tip = castPoint (ledgerTipPoint (ledgerState unticked))
           ticked = applyChainTick OmitLedgerEvents lcfg slot (ledgerState unticked)
       lift $ trace $ TraceForgePreparing slot tip
+      _ <- lift $ evaluate ticked
       ledgerView <- case runExcept $ forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot of
         Left _ -> exitEarly
         Right ledgerView -> pure ledgerView
@@ -539,8 +540,10 @@ prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool block
       Just closure ->
         applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure (ledgerState unticked) >>= \case
           Left _ -> pure Nothing
+          -- Applying the closure is lazy, so force it here for the slot
+          -- beginning to cut it short.
           Right st ->
-            pure . Just . prependDiffs st $
+            fmap Just . evaluate . prependDiffs st $
               applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
 
 -- | How long forging without preparation re-applies the mempool's

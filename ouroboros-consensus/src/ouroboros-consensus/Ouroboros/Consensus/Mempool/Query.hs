@@ -185,15 +185,17 @@ revalidateUntilTimeout MempoolEnv{mpEnvLedgerCfg, mpEnvCapacityOverride} budget 
     values <- readTables keys
     let onState = projectLedgerTables (applyMempoolDiffs values keys isLedgerState)
         (live, skippedOutputs') = skipGone onMempoolTip onState skippedOutputs txsForStep
+    -- Force the reapplication, so the step does the work it is timed for.
     rtrEnd' <-
-      revalidateTxsFor'
-        (pure . restrictValues' values)
-        mpEnvCapacityOverride
-        mpEnvLedgerCfg
-        isSlotNo
-        rtrBefore
-        isLastTicketNo
-        live
+      evaluate
+        =<< revalidateTxsFor'
+          (pure . restrictValues' values)
+          mpEnvCapacityOverride
+          mpEnvLedgerCfg
+          isSlotNo
+          rtrBefore
+          isLastTicketNo
+          live
     pure (rtrEnd', skippedOutputs', remaining')
 
 -- | The transactions that spend no input that is gone, with the outputs of
