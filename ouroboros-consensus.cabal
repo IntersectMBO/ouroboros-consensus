@@ -1232,6 +1232,7 @@ benchmark PerasCertDB-bench
   hs-source-dirs: ouroboros-consensus/bench/PerasCertDB-bench
   main-is: Main.hs
   other-modules:
+    Bench.RoundSet
     Bench.Storage
   build-depends:
     base,

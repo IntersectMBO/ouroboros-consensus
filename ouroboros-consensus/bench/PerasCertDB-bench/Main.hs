@@ -13,6 +13,7 @@
 --   with weight 'boostWeight'. All parameters are set in 'benchmarkParams'.
 module Main (main) where
 
+import Bench.RoundSet (roundSetBenchmarks)
 import Bench.Storage (withStorageBenchmarks)
 import Cardano.Ledger.BaseTypes.NonZero (knownNonZeroBounded)
 import Data.List (iterate')
@@ -73,6 +74,7 @@ main =
   withStorageBenchmarks $ \storageBenchmarks ->
     Test.Tasty.Bench.defaultMain $
       storageBenchmarks
+        <> roundSetBenchmarks
         <> concat
           [ map benchWeightBoostOfFragment inputs
           , map benchTakeVolatileSuffix inputs

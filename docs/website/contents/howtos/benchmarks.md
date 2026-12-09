@@ -48,6 +48,22 @@ certificate cryptography. Set `TMPDIR` to a directory on the filesystem you
 want to measure. Compare cache and historical measurements on the same machine
 and filesystem; their difference is an estimate, not a direct disk timer.
 
+To compare the interval index with the previous `Data.Set` representation:
+
+```sh
+cabal run ouroboros-consensus:PerasCertDB-bench -- --pattern round-index +RTS -T -A32m -RTS
+```
+
+The cases build 10,000 consecutive rounds in ascending and descending order,
+build 10,000 fragmented rounds, insert just below the newest fragmented round,
+and retrieve 128 rounds from the middle. Tasty-bench reports time and allocation;
+the retention workload below measures whole-process live heap, not the retained
+size of either index in isolation.
+The database's `getCertIds` API still expands all historical rounds into a
+`Set`; the certificate inclusion view uses that API. Diffusion membership
+checks use the compressed index directly. Neither these microbenchmarks nor the
+retention graph measure the temporary allocation from `getCertIds`.
+
 For frequency under an actual workload, build the node and consensus library
 with GHC profiling enabled and run the node with `+RTS -p -RTS`. The resulting
 `.prof` file reports entries and time for the `PerasCertDB.weightSnapshot`
@@ -80,6 +96,15 @@ rounds. Override all four values after the output path, for example `3000 256
 100 25`. Temporary failures are injected after the first third of the run until
 two thirds; persistent failures start at the same point and continue to the end.
 Files are created in a temporary directory under `TMPDIR`, then removed.
+
+To compare whole-process heap before and after a change, save all three scenario
+CSVs in separate directories on each revision, using the same workload options,
+and run:
+
+```sh
+python3 ouroboros-consensus/bench/PerasCertDB-workload/compare-indexes.py \
+  peras-workload-before peras-workload-after --output comparison.png
+```
 
 `live_heap_bytes` is the entire process's live **Haskell** heap after a major
 GC; it is not the exact size of the cache, process RSS, or operating-system
