@@ -988,16 +988,6 @@ instance BlockSupportsLeios LeiosTestBlock where
   -- whatever transactions it references.
   applyEndorserBlock _cfg _readTables _serialised = pure . Right . convertMapKind
 
-  -- An endorser block holds all transactions, asking after each one.
-  buildEndorserBlock _cfg onTxTried txs _st = go [] txs
-   where
-    go added = \case
-      [] -> pure $ MkBuildResult Nothing (reverse added)
-      tx : rest ->
-        onTxTried tx >>= \case
-          StopValidating -> pure $ MkBuildResult (Just BuildingStopped) (reverse (tx : added))
-          ContinueValidating -> go (tx : added) rest
-
   -- A transaction applies, bar 'inapplicableEbTx', and changes nothing. An
   -- endorser block holds up to 1000 bytes of them.
   validateEndorserBlock _cfg _readTables lookupTxCache onTxValidated eb _st =

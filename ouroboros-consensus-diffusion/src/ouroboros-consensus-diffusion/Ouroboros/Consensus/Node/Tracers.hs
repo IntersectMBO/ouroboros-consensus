@@ -65,7 +65,6 @@ import Ouroboros.Consensus.Protocol.Praos.AgentClient
   ( KESAgentClientTrace (..)
   )
 import Ouroboros.Consensus.Storage.LeiosDB.Trace (TraceLeiosDb)
-import Ouroboros.Consensus.Util.IOLike (DiffTime)
 import Ouroboros.Network.Block (Tip)
 import Ouroboros.Network.BlockFetch
   ( TraceFetchClientState
@@ -436,12 +435,6 @@ data TraceForgeEvent blk
     -- with only the transactions it carries itself, which certifies and
     -- announces nothing.
     TraceForgeUnprepared SlotNo
-  | -- | Preparing the block for this slot, the builder of the endorser block
-    -- it announces tried this transaction.
-    TraceForgeEbTxTried SlotNo (Validated (GenTx blk))
-  | -- | Preparing the block for this slot, we built the endorser block it
-    -- announces with this many transactions, in this time.
-    TraceForgeEbBuilt SlotNo Int DiffTime
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block

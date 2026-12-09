@@ -106,6 +106,7 @@ import Ouroboros.Consensus.Ledger.Inspect
 import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras (..))
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
+import Ouroboros.Consensus.Leios.Types (SerialisedEndorserBlock)
 import Ouroboros.Consensus.Peras.Context (StateSupportsPerasEpochContext (..))
 import Ouroboros.Consensus.TypeFamilyWrappers
 import Ouroboros.Consensus.Util.Condense
@@ -312,6 +313,102 @@ apply doValidate opts index (WrapLedgerConfig cfg) (Pair (I block) (FlipTickedLe
     withExcept (injectLedgerError index) $
       fmap (Comp . fmap Flip . embedLedgerResult (injectLedgerEvent index)) $
         applyBlockLedgerResultWithValidation doValidate opts cfg block st
+
+{-------------------------------------------------------------------------------
+  BlockSupportsLeios
+-------------------------------------------------------------------------------}
+
+instance
+  ( CanHardFork xs
+  , HasCanonicalTxIn xs
+  , HasHardForkTxOut xs
+  ) =>
+  BlockSupportsLeios (HardForkBlock xs)
+  where
+  blockLeiosCert =
+    hcollapse
+      . hcmap proxySingle (K . blockLeiosCert . unI)
+      . getOneEraBlock
+      . getHardForkBlock
+
+  ledgerAnnouncedLeiosPoint =
+    hcollapse
+      . hcmap proxySingle (K . ledgerAnnouncedLeiosPoint . unFlip)
+      . State.tip
+      . hardForkLedgerStatePerEra
+
+  applyEndorserBlock ::
+    forall m.
+    Monad m =>
+    LedgerConfig (HardForkBlock xs) ->
+    ReadLedgerTables m (HardForkBlock xs) ->
+    SerialisedEndorserBlock ->
+    LedgerState (HardForkBlock xs) EmptyMK ->
+    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK))
+  applyEndorserBlock cfg readTables serialised (HardForkLedgerState st) =
+    unComp . fmap HardForkLedgerState . sequenceHardForkState $
+      hcizipWith proxySingle applyIn cfgs st
+   where
+    cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
+
+    applyIn ::
+      SingleEraBlock x =>
+      Index xs x ->
+      WrapLedgerConfig x ->
+      Flip LedgerState EmptyMK x ->
+      ((m :.: Either ApplyEndorserBlockError) :.: Flip LedgerState DiffMK) x
+    applyIn idx (WrapLedgerConfig cfg') (Flip st') =
+      Comp . Comp . fmap (fmap Flip) $
+        applyEndorserBlock
+          cfg'
+          (readTablesOfEra idx readTables)
+          serialised
+          st'
+
+  validateEndorserBlock ::
+    forall m.
+    Monad m =>
+    LedgerConfig (HardForkBlock xs) ->
+    ReadLedgerTables m (HardForkBlock xs) ->
+    LookupTxCache m ->
+    OnTxValidated m ->
+    SerialisedEndorserBlock ->
+    LedgerState (HardForkBlock xs) EmptyMK ->
+    m ValidationResult
+  validateEndorserBlock
+    cfg
+    readTables
+    lookupTxCache
+    onTxValidated
+    serialised
+    (HardForkLedgerState st) =
+      hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
+     where
+      cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
+
+      validateIn ::
+        SingleEraBlock x =>
+        Index xs x ->
+        WrapLedgerConfig x ->
+        Flip LedgerState EmptyMK x ->
+        K (m ValidationResult) x
+      validateIn idx (WrapLedgerConfig cfg') (Flip st') =
+        K $
+          validateEndorserBlock
+            cfg'
+            (readTablesOfEra idx readTables)
+            lookupTxCache
+            onTxValidated
+            serialised
+            st'
+
+-- | 'ReadLedgerTables' of one era, through those of the hard fork combinator.
+readTablesOfEra ::
+  (Functor m, HasCanonicalTxIn xs, HasHardForkTxOut xs, SingleEraBlock x) =>
+  Index xs x ->
+  ReadLedgerTables m (HardForkBlock xs) ->
+  ReadLedgerTables m x
+readTablesOfEra idx readTables = fmap (ejectLedgerTables idx) . readTables . injectLedgerTables idx
 
 {-------------------------------------------------------------------------------
   UpdateLedger

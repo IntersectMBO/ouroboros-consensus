@@ -37,7 +37,6 @@ module Ouroboros.Consensus.Mempool.API
   , DiffTimeMeasure (..)
   , MempoolSnapshot (..)
   , MempoolMeasure (..)
-  , ValidatedTxWithDiffs (..)
 
     -- * Re-exports
   , SizeInBytes
@@ -57,7 +56,7 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Leios.Types (LeiosMempoolTxs)
 import qualified Ouroboros.Consensus.Mempool.Capacity as Cap
-import Ouroboros.Consensus.Mempool.TxSeq (TicketNo, TxTicket, zeroTicketNo)
+import Ouroboros.Consensus.Mempool.TxSeq (TicketNo, zeroTicketNo)
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Network.Protocol.TxSubmission2.Type (SizeInBytes)
 
@@ -436,25 +435,6 @@ data ForgeLedgerState blk
     -- they will end up in the slot after the slot at the tip of the ledger.
     ForgeInUnknownSlot (LedgerState blk EmptyMK)
 
--- | We cache the differences produced by validating each transaction, as the
--- current differences in UTxO-HD do not depend on which block the transaction
--- was validated. This means that these differences cannot be "stale", as long
--- as the transaction is considered, the differences will be the same. If we
--- extend UTxO-HD to consider more differences, this might be violated and we
--- will have to reconsider what we can cache and what we can't.
-data ValidatedTxWithDiffs blk = ValidatedTxWithDiffs
-  { validatedTx :: !(Validated (GenTx blk))
-  , validatedTxDiffs :: !(LedgerTables blk DiffMK)
-  }
-  deriving Generic
-
-deriving instance
-  ( NoThunks (Validated (GenTx blk))
-  , NoThunks (TxIn blk)
-  , NoThunks (TxOut blk)
-  ) =>
-  NoThunks (ValidatedTxWithDiffs blk)
-
 {-------------------------------------------------------------------------------
   Snapshot of the mempool
 -------------------------------------------------------------------------------}
@@ -480,13 +460,6 @@ data MempoolSnapshot blk = MempoolSnapshot
   -- ^ Get all transactions (oldest to newest) in the mempool snapshot,
   -- along with their ticket number, which are associated with a ticket
   -- number greater than the one provided.
-  , snapshotTxsWithDiffsAfter :: TicketNo -> [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)]
-  -- ^ Like 'snapshotTxsAfter', with what re-applying them needs.
-  --
-  -- NOTE 'snapshotTxs' and 'snapshotTxsAfter' could be projections of this
-  -- one: their readers need only the transactions and their tickets.
-  , snapshotTxValues :: LedgerTables blk ValuesMK
-  -- ^ The values of the inputs of the transactions at 'snapshotPoint'.
   , snapshotPartitionWithInitialPayload ::
       Maybe (MempoolMeasure blk) ->
       TxMeasure blk ->

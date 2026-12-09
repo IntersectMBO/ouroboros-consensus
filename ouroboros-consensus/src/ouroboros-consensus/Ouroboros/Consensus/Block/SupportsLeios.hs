@@ -4,12 +4,9 @@
 module Ouroboros.Consensus.Block.SupportsLeios
   ( ApplyEndorserBlockError (..)
   , BlockSupportsLeios (..)
-  , BuildEndorserBlockError (..)
-  , BuildResult (..)
   , LookupTxCache
   , defaultApplyEndorserBlock
   , defaultBlockLeiosCert
-  , defaultBuildEndorserBlock
   , defaultLedgerAnnouncedLeiosPoint
   , defaultValidateEndorserBlock
   , ValidateEndorserBlockError (..)
@@ -25,10 +22,10 @@ import Cardano.Ledger.Binary (DecoderError)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Typeable (Typeable, cast)
-import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState, TickedLedgerState)
-import Ouroboros.Consensus.Ledger.SupportsMempool (GenTx, Validated, VersionWord16)
+import Ouroboros.Consensus.Ledger.Basics (LedgerConfig, LedgerState)
+import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
 import Ouroboros.Consensus.Ledger.Tables (ReadLedgerTables)
-import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK, ValuesMK)
+import Ouroboros.Consensus.Ledger.Tables.MapKind (DiffMK, EmptyMK)
 import Ouroboros.Consensus.Leios.Types
   ( LeiosPoint
   , SerialisedEndorserBlock
@@ -74,41 +71,6 @@ class BlockSupportsLeios blk where
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
     m ValidationResult
-
-  -- | Build the endorser block that a block announces, on the ledger state
-  -- after the block's own transactions: add the given transactions one after
-  -- the other, leaving out those that no longer apply, until one would exceed
-  -- a limit of the endorser block. Tells of each transaction once tried, and
-  -- goes on only if told so. Yields what it added however it ends.
-  --
-  -- TODO The state must hold the inputs of all the given transactions, as the
-  -- ledger's builder takes no more once started, so that transactions arriving
-  -- later miss this endorser block. Take them in as they arrive once the
-  -- builder can add to its UTxO.
-  buildEndorserBlock ::
-    Monad m =>
-    LedgerConfig blk ->
-    (Validated (GenTx blk) -> m WhetherContinue) ->
-    [Validated (GenTx blk)] ->
-    TickedLedgerState blk ValuesMK ->
-    m (BuildResult blk)
-
--- | How building an endorser block ended, and what it added until then.
-data BuildResult blk = MkBuildResult
-  { buildError :: !(Maybe BuildEndorserBlockError)
-  -- ^ Why building ended before the transactions or the limits did.
-  , buildTxs :: ![Validated (GenTx blk)]
-  -- ^ The transactions added, in order. When building ended with an error,
-  -- these are the ones added up to that point.
-  }
-
--- | Why building an endorser block ended early.
-data BuildEndorserBlockError
-  = -- | The block type, or the era of the ledger state, has no endorser blocks.
-    NotSupportedBuildEndorserBlock
-  | -- | The caller stopped building before the end.
-    BuildingStopped
-  deriving (Eq, Show)
 
 -- | How validating an endorser block ended, and what it validated until then.
 data ValidationResult = MkValidationResult
@@ -200,17 +162,6 @@ defaultApplyEndorserBlock ::
   m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 defaultApplyEndorserBlock _cfg _readTables _serialised _st =
   pure $ Left NotSupportedApplyEndorserBlock
-
--- | 'buildEndorserBlock' for a block type without endorser blocks.
-defaultBuildEndorserBlock ::
-  Monad m =>
-  LedgerConfig blk ->
-  (Validated (GenTx blk) -> m WhetherContinue) ->
-  [Validated (GenTx blk)] ->
-  TickedLedgerState blk ValuesMK ->
-  m (BuildResult blk)
-defaultBuildEndorserBlock _cfg _onTxTried _txs _st =
-  pure $ MkBuildResult (Just NotSupportedBuildEndorserBlock) []
 
 -- | 'validateEndorserBlock' for a block type without endorser blocks.
 defaultValidateEndorserBlock ::

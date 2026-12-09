@@ -31,7 +31,6 @@ import Data.Functor.Identity
 import Data.Functor.Product
 import Data.SOP.BasicFunctors
 import Data.SOP.Constraint
-import Data.SOP.Functors (Flip (..))
 import qualified Data.SOP.InPairs as InPairs
 import Data.SOP.Index
 import Data.SOP.Strict
@@ -50,7 +49,6 @@ import qualified Ouroboros.Consensus.HardFork.Combinator.State as State
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.Tables.Utils (applyDiffs, forgetLedgerTables)
-import Ouroboros.Consensus.Leios.Types (SerialisedEndorserBlock)
 import Ouroboros.Consensus.TypeFamilyWrappers
 import Ouroboros.Consensus.Util
 import Ouroboros.Network.Tx (HasRawTxId (..))
@@ -590,148 +588,6 @@ instance CanHardFork xs => HasTxId (GenTx (HardForkBlock xs)) where
 instance CanHardFork xs => HasRawTxId (TxId (GenTx (HardForkBlock xs))) where
   type RawTxId (TxId (GenTx (HardForkBlock xs))) = ShortByteString
   getRawTxId = rawHashNS . getOneEraGenTxId . getHardForkGenTxId
-
-{-------------------------------------------------------------------------------
-  BlockSupportsLeios
--------------------------------------------------------------------------------}
-
-instance
-  ( CanHardFork xs
-  , HasCanonicalTxIn xs
-  , HasHardForkTxOut xs
-  ) =>
-  BlockSupportsLeios (HardForkBlock xs)
-  where
-  blockLeiosCert =
-    hcollapse
-      . hcmap proxySingle (K . blockLeiosCert . unI)
-      . getOneEraBlock
-      . getHardForkBlock
-
-  ledgerAnnouncedLeiosPoint =
-    hcollapse
-      . hcmap proxySingle (K . ledgerAnnouncedLeiosPoint . unFlip)
-      . State.tip
-      . hardForkLedgerStatePerEra
-
-  applyEndorserBlock ::
-    forall m.
-    Monad m =>
-    LedgerConfig (HardForkBlock xs) ->
-    ReadLedgerTables m (HardForkBlock xs) ->
-    SerialisedEndorserBlock ->
-    LedgerState (HardForkBlock xs) EmptyMK ->
-    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK))
-  applyEndorserBlock cfg readTables serialised (HardForkLedgerState st) =
-    unComp . fmap HardForkLedgerState . State.sequenceHardForkState $
-      hcizipWith proxySingle applyIn cfgs st
-   where
-    cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
-
-    applyIn ::
-      SingleEraBlock x =>
-      Index xs x ->
-      WrapLedgerConfig x ->
-      Flip LedgerState EmptyMK x ->
-      ((m :.: Either ApplyEndorserBlockError) :.: Flip LedgerState DiffMK) x
-    applyIn idx (WrapLedgerConfig cfg') (Flip st') =
-      Comp . Comp . fmap (fmap Flip) $
-        applyEndorserBlock
-          cfg'
-          (readTablesOfEra idx readTables)
-          serialised
-          st'
-
-  validateEndorserBlock ::
-    forall m.
-    Monad m =>
-    LedgerConfig (HardForkBlock xs) ->
-    ReadLedgerTables m (HardForkBlock xs) ->
-    LookupTxCache m ->
-    OnTxValidated m ->
-    SerialisedEndorserBlock ->
-    LedgerState (HardForkBlock xs) EmptyMK ->
-    m ValidationResult
-  validateEndorserBlock
-    cfg
-    readTables
-    lookupTxCache
-    onTxValidated
-    serialised
-    (HardForkLedgerState st) =
-      hcollapse $ hcizipWith proxySingle validateIn cfgs (State.tip st)
-     where
-      cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
-
-      validateIn ::
-        SingleEraBlock x =>
-        Index xs x ->
-        WrapLedgerConfig x ->
-        Flip LedgerState EmptyMK x ->
-        K (m ValidationResult) x
-      validateIn idx (WrapLedgerConfig cfg') (Flip st') =
-        K $
-          validateEndorserBlock
-            cfg'
-            (readTablesOfEra idx readTables)
-            lookupTxCache
-            onTxValidated
-            serialised
-            st'
-
-  -- The transactions of other eras than the ledger state's are left out.
-  buildEndorserBlock ::
-    forall m.
-    Monad m =>
-    LedgerConfig (HardForkBlock xs) ->
-    (Validated (GenTx (HardForkBlock xs)) -> m WhetherContinue) ->
-    [Validated (GenTx (HardForkBlock xs))] ->
-    Ticked LedgerState (HardForkBlock xs) ValuesMK ->
-    m (BuildResult (HardForkBlock xs))
-  buildEndorserBlock cfg onTxTried txs (TickedHardForkLedgerState transition st) =
-    hcollapse $
-      hcizipWith proxySingle buildIn (hzipWith Pair cfgs txsPerEra) (State.tip st)
-   where
-    cfgs = distribLedgerConfig ei cfg
-    ei =
-      State.epochInfoPrecomputedTransitionInfo
-        (hardForkLedgerConfigShape cfg)
-        transition
-        st
-
-    txsPerEra :: NP ([] :.: WrapValidatedGenTx) xs
-    txsPerEra =
-      foldr
-        (consAt . getOneEraValidatedGenTx . getHardForkValidatedGenTx)
-        (hpure (Comp []))
-        txs
-
-    consAt :: NS f ys -> NP ([] :.: f) ys -> NP ([] :.: f) ys
-    consAt (Z tx) (Comp txs' :* rest) = Comp (tx : txs') :* rest
-    consAt (S tx) (txs' :* rest) = txs' :* consAt tx rest
-
-    buildIn ::
-      SingleEraBlock x =>
-      Index xs x ->
-      Product WrapLedgerConfig ([] :.: WrapValidatedGenTx) x ->
-      FlipTickedLedgerState ValuesMK x ->
-      K (m (BuildResult (HardForkBlock xs))) x
-    buildIn idx (Pair (WrapLedgerConfig cfg') (Comp txs')) (FlipTickedLedgerState st') =
-      K $
-        (\(MkBuildResult err built) -> MkBuildResult err (map (injectValidatedGenTx idx) built))
-          <$> buildEndorserBlock
-            cfg'
-            (onTxTried . injectValidatedGenTx idx)
-            (map unwrapValidatedGenTx txs')
-            st'
-
--- | 'ReadLedgerTables' of one era, through those of the hard fork combinator.
-readTablesOfEra ::
-  (Functor m, HasCanonicalTxIn xs, HasHardForkTxOut xs, SingleEraBlock x) =>
-  Index xs x ->
-  ReadLedgerTables m (HardForkBlock xs) ->
-  ReadLedgerTables m x
-readTablesOfEra idx readTables = fmap (ejectLedgerTables idx) . readTables . injectLedgerTables idx
 
 {-------------------------------------------------------------------------------
   Auxiliary

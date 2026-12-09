@@ -280,7 +280,6 @@ instance BlockSupportsLeios DualByronBlock where
   ledgerAnnouncedLeiosPoint = defaultLedgerAnnouncedLeiosPoint
   applyEndorserBlock = defaultApplyEndorserBlock
   validateEndorserBlock = defaultValidateEndorserBlock
-  buildEndorserBlock = defaultBuildEndorserBlock
 
 instance BlockSupportsSanityCheck DualByronBlock where
   configAllSecurityParams = pure . configSecurityParam
