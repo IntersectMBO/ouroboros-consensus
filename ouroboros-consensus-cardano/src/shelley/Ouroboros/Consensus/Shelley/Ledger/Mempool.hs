@@ -84,7 +84,7 @@ import Cardano.Ledger.Binary
 import Cardano.Ledger.Conway (ApplyTxError (ConwayApplyTxError))
 import qualified Cardano.Ledger.Conway.PParams as SL
 import qualified Cardano.Ledger.Conway.Rules as ConwayEra
-import qualified Cardano.Ledger.Conway.UTxO as SL
+import qualified Cardano.Ledger.Conway.UTxO as Conway
 import Cardano.Ledger.Dijkstra (ApplyTxError (DijkstraApplyTxError))
 import Cardano.Ledger.Dijkstra.PParams
   ( ppLeiosQuorumStakeThresholdL
@@ -94,6 +94,7 @@ import Cardano.Ledger.Dijkstra.PParams
   , ppMaxRefScriptSizePerEndorserBlockL
   )
 import qualified Cardano.Ledger.Dijkstra.Rules as DijkstraEra
+import Cardano.Ledger.Dijkstra.UTxO as Dijkstra
 import qualified Cardano.Ledger.Hashes as SL
 import Cardano.Ledger.Mary (ApplyTxError (MaryApplyTxError))
 import Cardano.Ledger.Plutus.ExUnits (OrdExUnits (..))
@@ -773,18 +774,19 @@ blockCapacityConwayMeasure st =
 txMeasureRefScripts ::
   forall proto era.
   ( ShelleyCompatible proto era
-  , L.BabbageEraTxBody era
   , TxRefScriptsSizeTooBig era
   , SL.ConwayEraPParams era
   ) =>
+  -- | The size of the reference scripts, as the era's ledger counts them.
+  (SL.UTxO era -> Tx TopTx era -> Int) ->
   TickedLedgerState (ShelleyBlock proto era) ValuesMK ->
   GenTx (ShelleyBlock proto era) ->
   V.Validation (TxErrorSG era) RefScriptSize
-txMeasureRefScripts st (ShelleyTx _txid (SL.unwrapMempoolTx -> tx')) =
+txMeasureRefScripts refScriptsSize st (ShelleyTx _txid (SL.unwrapMempoolTx -> tx')) =
   RefScriptSize <$> refScriptBytes
  where
   ValuesMK utxo = getLedgerTables $ projectLedgerTables st
-  txsz = SL.txNonDistinctRefScriptsSize (SL.UTxO $ coerceMapKeys utxo) tx' :: Int
+  txsz = refScriptsSize (SL.UTxO $ coerceMapKeys utxo) tx'
 
   pparams = getPParams $ tickedShelleyLedgerState st
 
@@ -926,7 +928,7 @@ instance
   type TxMeasurePhase2 (ShelleyBlock p ConwayEra) = RefScriptSize
   txWireSize (ShelleyTx _ tx) = wrapCBORinCBOROverhead (tx ^. wireSizeTxF)
   txMeasurePhase1 _cfg st tx = runValidation $ txMeasureAlonzo st tx
-  txMeasurePhase2 _cfg st tx = runValidation $ txMeasureRefScripts st tx
+  txMeasurePhase2 _cfg st tx = runValidation $ txMeasureRefScripts Conway.txNonDistinctRefScriptsSize st tx
   blockCapacityTxMeasure _cfg = uncurry TxMeasure . blockCapacityConwayMeasure
 
   type TxEbMeasure (ShelleyBlock p ConwayEra) = TxMeasure (ShelleyBlock p ConwayEra)
@@ -944,7 +946,7 @@ instance
   type TxMeasurePhase2 (ShelleyBlock p DijkstraEra) = RefScriptSize
   blockCapacityTxMeasure _cfg = uncurry TxMeasure . blockCapacityConwayMeasure
   txMeasurePhase1 _cfg st tx = runValidation $ txMeasureAlonzo st tx
-  txMeasurePhase2 _cfg st tx = runValidation $ txMeasureRefScripts st tx
+  txMeasurePhase2 _cfg st tx = runValidation $ txMeasureRefScripts Dijkstra.batchNonDistinctRefScriptsSize st tx
   txWireSize (ShelleyTx _ tx) = wrapCBORinCBOROverhead (tx ^. wireSizeTxF)
 
   type TxEbMeasure (ShelleyBlock p DijkstraEra) = DijkstraEbMeasure
