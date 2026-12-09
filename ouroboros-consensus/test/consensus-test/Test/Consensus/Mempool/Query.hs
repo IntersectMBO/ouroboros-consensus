@@ -30,9 +30,12 @@ import Ouroboros.Consensus.Ledger.Abstract
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool
   ( ByteSize32 (ByteSize32)
+  , IgnoringOverflow (IgnoringOverflow)
   , Invalidated (getInvalidated)
   , LedgerSupportsMempool (applyTx, txForgetValidated)
+  , TrivialTxMeasurePhase2 (TrivialTxMeasurePhase2)
   , TxId
+  , TxMeasure (TxMeasure)
   , WhetherToIntervene (DoNotIntervene)
   , txId
   )
@@ -203,9 +206,16 @@ prop_getSnapshotForCachedPaths =
               countingReads keys = do
                 atomically $ modifyTVar varReads (+ 1)
                 resolverFromTables (projectLedgerTables baseSt) keys
-          snapSame <- getSnapshotFor mempool snapSlot (tickTo snapSlot baseSt) countingReads
+          snapSame <-
+            getSnapshotFor mempool snapSlot (tickTo snapSlot baseSt) countingReads unboundedCapacity 0.1
           snapNext <-
-            getSnapshotFor mempool (succ snapSlot) (tickTo (succ snapSlot) baseSt) countingReads
+            getSnapshotFor
+              mempool
+              (succ snapSlot)
+              (tickTo (succ snapSlot) baseSt)
+              countingReads
+              unboundedCapacity
+              0.1
           outcomes <- snapshotOutcomes <$> getEvents
           nReads <- atomically $ readTVar varReads
           pure $
@@ -258,6 +268,8 @@ prop_getSnapshotForNewTip =
                 snapSlot
                 (tickTo snapSlot newTipSt)
                 (resolverFromTables (projectLedgerTables newTipSt))
+                unboundedCapacity
+                0.1
             outcomes <- snapshotOutcomes <$> getEvents
             pure $ case outcomes of
               [Just (nSteps, EndReached)] ->
@@ -269,9 +281,9 @@ prop_getSnapshotForNewTip =
                   ("expected exactly one snapshot computed to completion, got: " <> show other)
                   False
 
--- | With a LedgerDB read that takes 0.06s (simulated) per step and the 0.1s
--- default time limit, 'getSnapshotFor' deterministically performs exactly two
--- steps and returns the corresponding prefix of the mempool.
+-- | With a LedgerDB read that takes 0.06s (simulated) per step and a 0.1s
+-- time limit, 'getSnapshotFor' deterministically performs exactly two steps
+-- and returns the corresponding prefix of the mempool.
 prop_getSnapshotForTimeout :: Property
 prop_getSnapshotForTimeout =
   forAll genBaseState $ \baseSt ->
@@ -283,7 +295,7 @@ prop_getSnapshotForTimeout =
               slowReads keys = do
                 threadDelay 0.06
                 resolverFromTables (projectLedgerTables newTipSt) keys
-          snap <- getSnapshotFor mempool snapSlot (tickTo snapSlot newTipSt) slowReads
+          snap <- getSnapshotFor mempool snapSlot (tickTo snapSlot newTipSt) slowReads unboundedCapacity 0.1
           outcomes <- snapshotOutcomes <$> getEvents
           pure $
             conjoin
@@ -306,6 +318,10 @@ testCfg = testLedgerConfigNoSizeLimits
 -- advances on explicit delays, so the loop is effectively unbounded).
 unlimitedBudget :: DiffTime
 unlimitedBudget = 1_000_000
+
+-- | A capacity that no snapshot in these tests fills.
+unboundedCapacity :: TxMeasure TestBlock
+unboundedCapacity = TxMeasure (IgnoringOverflow (ByteSize32 maxBound)) TrivialTxMeasurePhase2
 
 -- | A connected lattice of dependent transactions (seed first), valid in
 -- order against the given ticked state, with the depth drawn from the given
@@ -417,6 +433,8 @@ runRevalidate stepSize baseSt slot tickets =
         unlimitedBudget
         stepSize
         (resolverFromState baseSt)
+        emptyLedgerTables
+        (const False)
         seedCandidate
         tickets
     pure (result, done)
