@@ -106,7 +106,6 @@ preparedFromFullMempool = withNode $ \node -> do
       nullTracer
       cfg
       nodeSystemTime
-      (getBlockchainTime kernel)
       (nodeChainDB node)
       (getLeiosDB kernel)
       mempool
@@ -272,7 +271,6 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       (Tracer (emit recordEvent))
       (nodeTopLevelConfig node)
       nodeSystemTime
-      (getBlockchainTime (nodeKernel node))
       (nodeChainDB node)
       (getLeiosDB (nodeKernel node))
       (getMempool (nodeKernel node))

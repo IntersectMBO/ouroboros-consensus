@@ -19,6 +19,7 @@ module Ouroboros.Consensus.NodeKernel.Forge
 
 import Cardano.Crypto.Leios (LeiosCert)
 import Control.Monad
+import Control.Monad.Class.MonadTimer.SI (MonadTimer, timeout)
 import Control.Monad.Except
 import Control.Tracer
 import Data.Functor ((<&>))
@@ -31,11 +32,9 @@ import Data.Proxy
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import qualified Ouroboros.Consensus.Block as Block
 import Ouroboros.Consensus.BlockchainTime
-  ( BlockchainTime
-  , RelativeTime
+  ( RelativeTime
   , SystemTime (..)
   , diffRelTime
-  , slotBegun
   )
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Forecast
@@ -434,11 +433,10 @@ data PreparedBlock blk = PreparedBlock
 -- the certified closure.
 prepareBlock ::
   forall m blk.
-  (IOLike m, RunNode blk) =>
+  (IOLike m, MonadTimer m, RunNode blk) =>
   Tracer m (TraceLabelCreds (TraceForgeEvent blk)) ->
   TopLevelConfig blk ->
   SystemTime m ->
-  BlockchainTime m ->
   ChainDB m blk ->
   LeiosDbHandle m ->
   Mempool m blk ->
@@ -450,7 +448,7 @@ prepareBlock ::
   SlotNo ->
   RelativeTime ->
   m (Maybe (PreparedBlock blk))
-prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
+prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
   withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
     Left _ -> exitEarly
     Right forker -> do
@@ -469,15 +467,16 @@ prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool block
       -- capacity of the block for them.
       start <- lift $ case cert of
         Nothing -> pure $ Just (ticked, blockCapacityTxMeasure lcfg ticked)
-        Just (_, RealPoint announcingSlot _, announcement) ->
+        Just (_, RealPoint announcingSlot _, announcement) -> do
           -- Applying the closure is one step, which the slot beginning cuts
           -- short. Without the closure, the block announces no endorser
-          -- block.
-          race
-            (atomically $ slotBegun btime slot)
+          -- block. A negative time would not time out.
+          now <- systemTimeCurrent systemTime
+          timeout
+            (max 0 $ realToFrac (onset `diffRelTime` now))
             (withClosure forker unticked (MkLeiosPoint announcingSlot (announcementEbHash announcement)))
             <&> \case
-              Right (Just st) -> Just (st, Measure.zero)
+              Just (Just st) -> Just (st, Measure.zero)
               _ -> Nothing
       preparedTxs <- lift $ case start of
         Nothing -> pure noTransactionsToForge

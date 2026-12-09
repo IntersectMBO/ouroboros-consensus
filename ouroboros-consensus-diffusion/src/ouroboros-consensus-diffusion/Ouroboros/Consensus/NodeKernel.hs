@@ -843,7 +843,7 @@ subscribeAcquiredEbTxs acquisitions = do
 
 forkBlockForging ::
   forall m addrNTN addrNTC blk.
-  (IOLike m, RunNode blk) =>
+  (IOLike m, SI.MonadTimer m, RunNode blk) =>
   InternalState m addrNTN addrNTC blk ->
   -- | Where preparing a block reads how long it has until the block's slot
   SystemTime m ->
@@ -876,7 +876,6 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
             (forgeTracer tracers)
             cfg
             systemTime
-            btime
             chainDB
             leiosDB
             mempool
