@@ -48,7 +48,7 @@ import Ouroboros.Consensus.Ledger.Tables.Utils
   )
 import Ouroboros.Consensus.Mempool
   ( Mempool (getSnapshotFor)
-  , MempoolSnapshot (snapshotTxs)
+  , TransactionsToForge (rankingBlockTxs)
   , addTxs
   , isMempoolTxAdded
   , openMempoolWithoutSyncThread
@@ -470,8 +470,8 @@ tipSuccSlot st = case ledgerTipSlot st of
 tickTo :: SlotNo -> LedgerState TestBlock ValuesMK -> TickedLedgerState TestBlock DiffMK
 tickTo slot st = applyChainTick OmitLedgerEvents testCfg slot (forgetLedgerTables st)
 
-snapshotTxIds :: MempoolSnapshot TestBlock -> [TxId TestTx]
-snapshotTxIds snap = [txId (txForgetValidated vtx) | (vtx, _, _) <- snapshotTxs snap]
+snapshotTxIds :: TransactionsToForge TestBlock -> [TxId TestTx]
+snapshotTxIds = map (txId . txForgetValidated) . rankingBlockTxs
 
 -- | The @Maybe (StepCount, DoneType)@ of each 'TraceGetSnapshotFor' event, in
 -- emission order.

@@ -36,13 +36,13 @@ import Ouroboros.Consensus.Util.TimeBoundedLoop
   , iterateUntilOrTimeout
   )
 
--- | Get a snapshot of the mempool's transactions reapplied against the given
--- ticked ledger state.
+-- | Get the mempool's transactions reapplied against the given ticked ledger
+-- state, partitioned into a ranking block and an endorser block.
 --
 -- NOTE: the reapplication stops once the transactions fill the given capacities
--- or the time limit runs out, so the snapshot may contain only a /prefix/ of
--- the mempool's transactions. Those spending an input that is gone are
--- skipped without reapplying them (see 'skipGone').
+-- or the time limit runs out, so they may be only a /prefix/ of the mempool's
+-- transactions. Those spending an input that is gone are skipped without
+-- reapplying them (see 'skipGone').
 implGetSnapshotFor ::
   ( IOLike m
   , LedgerSupportsMempool blk
@@ -62,7 +62,7 @@ implGetSnapshotFor ::
   (TxMeasure blk, TxEbMeasure blk) ->
   -- | The time limit.
   DiffTime ->
-  m (MempoolSnapshot blk)
+  m (TransactionsToForge blk)
 implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnvTracer, mpEnvStateVar} slot tickedLedgerSt readTables (blockCapacity, ebCapacity) timeLimit = do
   start <- getMonotonicTime
   (snapshot, cachedOrComputed) <- computeSnapshot
@@ -76,7 +76,15 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
       (end `diffTime` start)
       cachedOrComputed
 
-  return snapshot
+  let (rankingBlockTxs, rbMeasure, endorserBlockTxs, ebMeasure) =
+        snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
+  pure
+    TransactionsToForge
+      { rankingBlockTxs
+      , rankingBlockMeasure = mmTxMeasure rbMeasure
+      , endorserBlockTxs
+      , endorserBlockMeasure = mmTxEbMeasure ebMeasure
+      }
  where
   computeSnapshot = do
     is@IS{isTip, isSlotNo, isTxValues, isLastTicketNo} <-
