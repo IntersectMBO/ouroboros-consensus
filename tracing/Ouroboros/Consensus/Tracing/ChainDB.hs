@@ -2138,10 +2138,15 @@ renderCertFileError = \case
       <> ": "
       <> Text.pack (displayException err)
   PerasCertDB.CertFileMalformed roundNo err ->
-    "the CRC of the file for round "
+    "the version or CRC of the file for round "
       <> showRoundNo roundNo
       <> " is malformed: "
       <> showT err
+  PerasCertDB.CertFileUnknownVersion roundNo fileVersion ->
+    "the file for round "
+      <> showRoundNo roundNo
+      <> " has an unknown format version: "
+      <> showT fileVersion
   PerasCertDB.CertFileUndecodable roundNo err ->
     "the payload of the file for round "
       <> showRoundNo roundNo
