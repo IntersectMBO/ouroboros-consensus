@@ -1,12 +1,20 @@
 {-# LANGUAGE DefaultSignatures #-}
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeOperators #-}
 
-module Ouroboros.Consensus.Block.SupportsProtocol (BlockSupportsProtocol (..), selectView) where
+module Ouroboros.Consensus.Block.SupportsProtocol
+  ( BlockSupportsProtocol (..)
+  , announcedEb
+  , selectView
+  ) where
 
+import Data.Proxy (Proxy (..))
 import NoThunks.Class (NoThunks)
 import Ouroboros.Consensus.Block.Abstract
-import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol)
+import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Protocol.Abstract
 
 {-------------------------------------------------------------------------------
@@ -62,3 +70,14 @@ selectView bcfg hdr =
     { svBlockNo = blockNo hdr
     , svTiebreakerView = tiebreakerView bcfg hdr
     }
+
+-- | The endorser block a header announces, if any.
+announcedEb ::
+  forall blk.
+  BlockSupportsProtocol blk =>
+  BlockConfig blk ->
+  Header blk ->
+  Maybe LeiosPoint
+announcedEb bcfg hdr =
+  MkLeiosPoint (blockSlot hdr) . announcementEbHash
+    <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)

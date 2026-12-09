@@ -68,7 +68,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (isFocusedPoint)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
-import Ouroboros.Consensus.Storage.ChainDB.Impl.Query (getKnownEndorserBlock)
+import Ouroboros.Consensus.Storage.ChainDB.Impl.Query (lookupEndorserBlock)
 import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBInMemory)
 import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbHandle (..)
@@ -234,7 +234,7 @@ connect node registry = do
         chainDB
         (configBlock cfg)
         (configCodec cfg)
-        (getKnownEndorserBlock (Proxy @LeiosTestBlock) reader)
+        (lookupEndorserBlock reader)
         follower
   pure
     Conn
