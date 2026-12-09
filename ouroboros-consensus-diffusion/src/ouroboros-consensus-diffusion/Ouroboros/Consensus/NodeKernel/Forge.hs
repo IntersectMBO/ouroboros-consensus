@@ -21,6 +21,7 @@ import Cardano.Crypto.Leios (LeiosCert)
 import Control.Monad
 import Control.Monad.Except
 import Control.Tracer
+import Data.Functor ((<&>))
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isJust)
@@ -31,6 +32,7 @@ import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import qualified Ouroboros.Consensus.Block as Block
 import Ouroboros.Consensus.BlockchainTime
   ( BlockchainTime
+  , RelativeTime
   , SystemTime (..)
   , diffRelTime
   , slotBegun
@@ -267,7 +269,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
             let (rankingBlockTxs, rankingBlockMeasure, _, _) =
                   snapshotPartitionWithInitialPayload mempoolSnapshot Nothing blockCapacity Measure.zero
             _ <- evaluate (length rankingBlockTxs)
-            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHash mempoolSlotNoBefore
+            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHashBefore mempoolSlotNoBefore
 
             pure
               PreparedBlock
@@ -378,7 +380,8 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
     trace $ TraceAdoptedBlock currentSlot newBlock txs
 
 -- | The first slot from the first to the last given one that the node leads,
--- by the ledger view forecast from the current ledger state.
+-- by the ledger view forecast from the current ledger state, with the slot's
+-- wall-clock onset.
 firstLeadingSlot ::
   (IOLike m, RunNode blk) =>
   TopLevelConfig blk ->
@@ -386,10 +389,15 @@ firstLeadingSlot ::
   BlockForging m blk ->
   SlotNo ->
   SlotNo ->
-  m (Maybe SlotNo)
+  m (Maybe (SlotNo, RelativeTime))
 firstLeadingSlot cfg chainDB blockForging from to = do
   st <- atomically $ ChainDB.getCurrentLedger chainDB
   let forecast = ledgerViewForecastAt (configLedger cfg) (ledgerState st)
+      onset slot =
+        either (const Nothing) (Just . fst) $
+          HardFork.runQuery
+            (HardFork.slotToWallclock slot)
+            (hardForkSummary (configLedger cfg) (ledgerState st))
       leads slot = case runExcept $ forecastFor forecast slot of
         Left _ -> False
         Right ledgerView ->
@@ -399,7 +407,7 @@ firstLeadingSlot cfg chainDB blockForging from to = do
               (canBeLeader blockForging)
               slot
               (tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState st)))
-  pure $ find leads [from .. to]
+  pure $ find leads [from .. to] >>= \slot -> (,) slot <$> onset slot
 
 -- | A block prepared for a slot that the node leads: what forging in that slot
 -- takes from preparation.
@@ -441,78 +449,75 @@ prepareBlock ::
   -- | The Leios certificate that the block contains, if any. The arguments are
   -- the point of the tip and the announcement in its header.
   (RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)) ->
+  -- | The slot to prepare the block for, and its wall-clock onset.
   SlotNo ->
+  RelativeTime ->
   m (Maybe (PreparedBlock blk))
-prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool blockForging getLeiosCert slot =
-  fmap join . withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
+prepareBlock forgeEventTracer cfg systemTime btime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
+  withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
     Left _ -> exitEarly
-    Right forker -> lift $ prepareOn forker
+    Right forker -> do
+      unticked <- lift $ atomically $ LedgerDB.roforkerGetLedgerState forker
+      let tip = castPoint (ledgerTipPoint (ledgerState unticked))
+          ticked = applyChainTick OmitLedgerEvents lcfg slot (ledgerState unticked)
+      lift $ trace $ TraceForgePreparing slot tip
+      ledgerView <- case runExcept $ forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot of
+        Left _ -> exitEarly
+        Right ledgerView -> pure ledgerView
+      cert <-
+        lift . certificate tip $
+          tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
+      -- The ledger state that the block's transactions re-apply on, with the
+      -- capacity of the block for them.
+      start <- lift $ case cert of
+        Nothing -> pure $ Just (ticked, blockCapacityTxMeasure lcfg ticked)
+        Just (_, RealPoint announcingSlot _, announcement) ->
+          -- Applying the closure is one step, which the slot beginning cuts
+          -- short. Without the closure, the block announces no endorser
+          -- block.
+          race
+            (atomically $ slotBegun btime slot)
+            (withClosure forker unticked (MkLeiosPoint announcingSlot (announcementEbHash announcement)))
+            <&> \case
+              Right (Just st) -> Just (st, Measure.zero)
+              _ -> Nothing
+      preparedTxs <- lift $ case start of
+        Nothing -> pure noTransactionsToForge
+        Just (st, blockCapacity) -> do
+          -- TODO: Taking a snapshot with appropriate capacity is a stop-gap
+          -- until we switch to a ledger-guided EbBuilder (and RbBuilder).
+          let ebCapacity = ebCapacityTxMeasure lcfg st
+          now <- systemTimeCurrent systemTime
+          let timeLimit = realToFrac (onset `diffRelTime` now)
+          snapshot <-
+            getSnapshotFor
+              mempool
+              slot
+              st
+              (LedgerDB.roforkerReadTables forker)
+              (blockCapacity `Measure.plus` mempoolEbReservation (Proxy @blk) ebCapacity)
+              timeLimit
+          let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
+                snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
+          pure
+            TransactionsToForge
+              { rankingBlockTxs
+              , rankingBlockMeasure
+              , endorserBlockTxs
+              , endorserBlockMeasure
+              }
+      pure
+        PreparedBlock
+          { preparedSlot = slot
+          , preparedPrevPoint = tip
+          , preparedLedgerState = forgetLedgerTables ticked
+          , preparedCert = (\(c, _, announcement) -> (c, announcement)) <$> cert
+          , preparedTxs
+          }
  where
-  -- Prepare on the tip of the forker.
-  prepareOn forker = do
-    unticked <- atomically $ LedgerDB.roforkerGetLedgerState forker
-    let tip = castPoint (ledgerTipPoint (ledgerState unticked))
-        ticked = applyChainTick OmitLedgerEvents lcfg slot (ledgerState unticked)
-    trace $ TraceForgePreparing slot tip
-    case runExcept $ forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot of
-      Left _ -> pure Nothing
-      Right ledgerView -> do
-        cert <-
-          certificate tip $
-            tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
-        -- The ledger state that the block's transactions re-apply on, with
-        -- the capacity of the block for them.
-        start <- case cert of
-          Nothing -> pure $ Just (ticked, blockCapacityTxMeasure lcfg ticked)
-          Just (_, RealPoint announcingSlot _, announcement) ->
-            -- Applying the closure is one step, which the slot beginning
-            -- cuts short. Without the closure, the block announces no
-            -- endorser block.
-            fmap (\st -> (st, Measure.zero)) . either (const Nothing) id
-              <$> race
-                (atomically $ slotBegun btime slot)
-                (withClosure forker unticked (MkLeiosPoint announcingSlot (announcementEbHash announcement)))
-        preparedTxs <- case start of
-          Nothing -> pure noTransactionsToForge
-          Just (st, blockCapacity) -> do
-            let ebCapacity = ebCapacityTxMeasure lcfg st
-            timeLimit <- untilSlot unticked
-            snapshot <-
-              getSnapshotFor
-                mempool
-                slot
-                st
-                (LedgerDB.roforkerReadTables forker)
-                (blockCapacity `Measure.plus` mempoolEbReservation (Proxy @blk) ebCapacity)
-                timeLimit
-            let (rankingBlockTxs, rankingBlockMeasure, endorserBlockTxs, endorserBlockMeasure) =
-                  snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
-            pure
-              TransactionsToForge
-                { rankingBlockTxs
-                , rankingBlockMeasure
-                , endorserBlockTxs
-                , endorserBlockMeasure
-                }
-        pure . Just $
-          PreparedBlock
-            { preparedSlot = slot
-            , preparedPrevPoint = tip
-            , preparedLedgerState = forgetLedgerTables ticked
-            , preparedCert = (\(c, _, announcement) -> (c, announcement)) <$> cert
-            , preparedTxs
-            }
-
   lcfg = configLedger cfg
 
   trace = traceWith forgeEventTracer . TraceLabelCreds (forgeLabel blockForging)
-
-  -- The time until the slot begins.
-  untilSlot unticked = do
-    now <- systemTimeCurrent systemTime
-    pure $ case HardFork.runQuery (HardFork.slotToWallclock slot) (hardForkSummary lcfg (ledgerState unticked)) of
-      Left _ -> 0
-      Right (onset, _slotLength) -> max 0 (realToFrac (onset `diffRelTime` now))
 
   -- The certificate that the block contains, if it may contain one and the
   -- node aggregated it, with the point of the block that announced the
