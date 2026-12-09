@@ -38,7 +38,6 @@ import Ouroboros.Consensus.Shelley.HFEras (StandardDijkstraBlock)
 import Ouroboros.Consensus.Shelley.Ledger
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 import Ouroboros.Consensus.Storage.ChainDB.API (Follower (..), WithPoint (..), withoutPoint)
-import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.Serialisation (EncodeDisk (..))
 import Ouroboros.Network.Block (ChainUpdate (..), Serialised (..))
 import Test.Cardano.Ledger.Core.Arbitrary ()
@@ -83,6 +82,9 @@ tests_inlineCertifiedEbTxs =
         "a CertRB with no known announcement throws NoAnnouncement"
         test_noAnnouncement
     , testCase
+        "a CertRB whose endorser block is not stored throws EbNotFound"
+        test_ebNotFound
+    , testCase
         "a CertRB that does not decode throws Undecodable"
         test_undecodable
     , testCase
@@ -117,6 +119,14 @@ test_noAnnouncement = do
   let certRb = fixed genDijkstraCertRb
   expectReason isNoAnnouncement $
     send noResolver Nothing certRb (encode codecConfig certRb)
+
+-- | A missing endorser block only drops the client: it is not reported as a
+-- corrupt database.
+test_ebNotFound :: IO ()
+test_ebNotFound = do
+  let certRb = fixed genDijkstraCertRb
+  expectReason (== EbNotFound announcement) $
+    send (resolveFrom []) (Just announcement) certRb (encode codecConfig certRb)
 
 test_undecodable :: IO ()
 test_undecodable = do
@@ -216,6 +226,13 @@ tests_inlineCertifiedEbTxsFollower =
              , ("after a rollback to genesis", [AddBlock announcer, RollBack GenesisPoint, AddBlock certRb])
              ]
          ]
+      <> [ testCase "a CertRB after a rollback to a point whose header is not found throws NoHeaderAtRollback" $
+             expectReason (== NoHeaderAtRollback) $
+               follow [] [RollBack (blockPoint announcer), AddBlock certRb]
+         , testCase "a block without a certificate after such a rollback is sent as stored" $
+             follow [] [RollBack (blockPoint announcer), AddBlock plain]
+               >>= (@?= [RollBack (blockPoint announcer), AddBlock (stored plain)])
+         ]
  where
   ann = fixed arbitrary
   ann' = fixed (arbitrary `suchThat` (/= ann))
@@ -268,7 +285,7 @@ tests_inlineCertifiedEbTxsFollower =
 
 -- | What 'inlineCertifiedEbTxs' sends for this block, stored as these bytes.
 send ::
-  ResolveEndorserBlock IO ->
+  (LeiosPoint -> IO (Maybe SerialisedEndorserBlock)) ->
   Maybe LeiosPoint ->
   StandardDijkstraBlock ->
   Serialised StandardDijkstraBlock ->
@@ -314,18 +331,18 @@ shelleyBlockConfig =
 announcement :: LeiosPoint
 announcement = MkLeiosPoint (SlotNo 0) (Hash.castHash (Hash.hashWith (const mempty) ()))
 
--- | A resolver that has this endorser block at 'announcement', and no other.
-resolveTo :: SerialisedEndorserBlock -> ResolveEndorserBlock IO
+-- | A lookup that has this endorser block at 'announcement', and no other.
+resolveTo :: SerialisedEndorserBlock -> LeiosPoint -> IO (Maybe SerialisedEndorserBlock)
 resolveTo eb = resolveFrom [(announcement, eb)]
 
--- | A resolver that has these endorser blocks at these points, and no others.
-resolveFrom :: [(LeiosPoint, SerialisedEndorserBlock)] -> ResolveEndorserBlock IO
-resolveFrom ebs requested =
-  maybe (throwIO $ userError "resolved the wrong endorser block") pure $ lookup requested ebs
+-- | A lookup that has these endorser blocks at these points, and no others.
+resolveFrom ::
+  [(LeiosPoint, SerialisedEndorserBlock)] -> LeiosPoint -> IO (Maybe SerialisedEndorserBlock)
+resolveFrom ebs requested = pure $ lookup requested ebs
 
--- | A resolver the test does not expect to be called.
-noResolver :: ResolveEndorserBlock IO
-noResolver _ = throwIO $ userError "the resolver was called"
+-- | A lookup the test does not expect to be called.
+noResolver :: LeiosPoint -> IO (Maybe SerialisedEndorserBlock)
+noResolver _ = throwIO $ userError "the lookup was called"
 
 -- | Bytes that are not a block.
 notBytes :: Serialised StandardDijkstraBlock

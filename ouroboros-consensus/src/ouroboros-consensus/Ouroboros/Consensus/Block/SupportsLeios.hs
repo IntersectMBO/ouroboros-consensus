@@ -72,6 +72,9 @@ class BlockSupportsLeios blk where
   -- would, reapplying those validated before. Tells of each transaction once
   -- it validated, and goes on only if told so. Yields what it validated however
   -- it ends.
+  --
+  -- Unlike 'applyEndorserBlock', this takes no 'ComputeLedgerEvents': a vote
+  -- needs only whether the endorser block is valid, not its ledger events.
   validateEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->
@@ -91,7 +94,12 @@ class BlockSupportsLeios blk where
   -- The header stays the same, so its body hash and body size don't match the
   -- body.
   -- The transactions are decoded in the era of the block: an endorser block
-  -- is always certified in the same era it was announced in.
+  -- is always certified in the same era it was announced in. The protocol
+  -- makes sure of it: crossing an era boundary marks a pending announcement
+  -- as @AnnouncedInPreviousEra@ (the @TranslateProto@ instance of @Praos2@),
+  -- and a header that then sets its certificate bit is invalid
+  -- (@LeiosCertWithoutAnnouncement@). The @Praos2@ tests in @protocol-test@
+  -- check both.
   --
   -- By default this returns 'Left', which suits block types that have no
   -- endorser blocks.
