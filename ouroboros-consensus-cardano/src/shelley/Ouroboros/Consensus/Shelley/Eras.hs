@@ -40,7 +40,7 @@ import qualified Cardano.Ledger.Api as L
 import Cardano.Ledger.Babbage (ApplyTxError (BabbageApplyTxError), BabbageEra)
 import qualified Cardano.Ledger.Babbage.Rules as Babbage
 import Cardano.Ledger.BaseTypes
-import Cardano.Ledger.Binary (Annotator, DecCBOR, EncCBOR)
+import Cardano.Ledger.Binary (Annotator, DecCBOR, EncCBOR (encCBOR), Encoding)
 import Cardano.Ledger.Conway (ApplyTxError (ConwayApplyTxError), ConwayEra)
 import qualified Cardano.Ledger.Conway.Governance as CG
 import qualified Cardano.Ledger.Conway.Rules as Conway
@@ -60,6 +60,7 @@ import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
 import qualified Cardano.Ledger.Dijkstra.Rules as SL
   ( DijkstraLedgerPredFailure (..)
   )
+import Cardano.Ledger.Dijkstra.Tx (toCBORForBlockInclusion)
 import Cardano.Ledger.Mary (MaryEra)
 import Cardano.Ledger.Shelley (ShelleyEra)
 import qualified Cardano.Ledger.Shelley.API as SL
@@ -158,6 +159,11 @@ class
   -- Defaults to 'NoPerasEnabled' for eras that don't explictily support Peras.
   getShelleyEraPerasRoundLength :: proxy era -> PerasEnabled PerasRoundLength
   getShelleyEraPerasRoundLength _ = NoPerasEnabled
+
+  -- | Encode a mempool transaction as a block carries it. From Dijkstra on
+  -- (CIP-0167) only that form has the node's phase-2 verdict.
+  encodeMempoolTxInBlockForm :: SL.MempoolTx era -> Encoding
+  encodeMempoolTxInBlockForm = encCBOR
 
 data ConwayEraGovDict era where
   ConwayEraGovDict :: (CG.ConwayEraGov era, CG.ConwayEraCertState era) => ConwayEraGovDict era
@@ -279,6 +285,8 @@ instance ShelleyBasedEra DijkstraEra where
   mkEraMkMempoolApplyTxError _prx = Nothing
 
   getShelleyEraPerasRoundLength _ = dijkstraPerasRoundLength
+
+  encodeMempoolTxInBlockForm = toCBORForBlockInclusion . SL.unwrapMempoolTx
 
 applyAlonzoBasedTx ::
   forall era.

@@ -13,6 +13,7 @@ module Ouroboros.Consensus.Shelley.Node.Serialisation () where
 
 import Cardano.Binary
 import Cardano.Ledger.BaseTypes
+import Cardano.Ledger.Binary (toPlainEncoding)
 import qualified Cardano.Ledger.Binary.Plain as Plain
 import Cardano.Ledger.Core (fromEraCBOR, toEraCBOR)
 import qualified Cardano.Ledger.Core as SL
@@ -388,11 +389,14 @@ instance SerialiseNodeToClient (ShelleyBlock proto era) (Serialised (ShelleyBloc
 -- Default instance
 
 -- | Uses CBOR-in-CBOR in the @To/FromCBOR@ instances to get the annotation.
+-- A transaction is sent as a block carries it: from Dijkstra on (CIP-0167) only
+-- that form has the node's phase-2 verdict.
 instance
   ShelleyCompatible proto era =>
   SerialiseNodeToClient (ShelleyBlock proto era) (GenTx (ShelleyBlock proto era))
   where
-  encodeNodeToClient _ _ = toCBOR
+  encodeNodeToClient _ _ (ShelleyTx _txid tx) =
+    wrapCBORinCBOR (toPlainEncoding (SL.eraProtVerLow @era) . encodeMempoolTxInBlockForm) tx
   decodeNodeToClient _ _ = fromCBOR
 
 instance
