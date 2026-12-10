@@ -870,7 +870,7 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
   -- forging in it again.
   prepareAfter bf slot0 =
     firstLeadingSlot cfg chainDB bf (succ slot0) (slot0 + preparedForgingLeadSlots) >>= \case
-      Just (slot, slotOnset) -> do
+      Just (slot, slotOnset, proof) -> do
         prepared <-
           prepareBlock
             (forgeTracer tracers)
@@ -886,6 +886,7 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
             )
             slot
             slotOnset
+            proof
         onset <- atomically $ slotBegun btime slot
         forgeIn bf slot onset prepared
         prepareAfter bf slot

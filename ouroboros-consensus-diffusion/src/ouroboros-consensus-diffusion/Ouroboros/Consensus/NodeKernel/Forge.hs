@@ -23,9 +23,8 @@ import Control.Monad.Class.MonadTimer.SI (MonadTimer, timeout)
 import Control.Monad.Except
 import Control.Tracer
 import Data.Functor ((<&>))
-import Data.List (find)
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Maybe.Strict (StrictMaybe, maybeToStrictMaybe)
 import qualified Data.Measure as Measure
 import Data.Proxy
@@ -140,100 +139,102 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
 
   trace $ TraceBlockContext currentSlot bcBlockNo bcPrevPoint
 
-  -- Get forker corresponding to bcPrevPoint
-  --
-  -- This might fail if, in between choosing 'bcPrevPoint' and this call to
-  -- 'ChainDB.withReadOnlyForkerAtPoint', we switched to a fork where 'bcPrevPoint'
-  -- is no longer on our chain. When that happens, we simply give up on the
-  -- chance to produce a block.
-  (proof, PreparedBlock{preparedLedgerState, preparedCert, preparedTxs}) <-
-    ChainDB.withReadOnlyForkerAtPoint chainDB (SpecificPoint bcPrevPoint) $ \case
-      Left _ -> do
-        trace $ TraceNoLedgerState currentSlot bcPrevPoint
-        exitEarly
-      Right forker -> do
-        unticked <- lift $ atomically $ LedgerDB.roforkerGetLedgerState forker
+  let stateInfoTracer =
+        contramap (TraceLabelCreds (forgeLabel blockForging)) forgeStateInfoTracer
 
-        trace $ TraceLedgerState currentSlot bcPrevPoint
+      -- Interpret a 'ShouldForge' verdict: trace and exit early unless we
+      -- should indeed forge, in which case return the leadership proof.
+      handleShouldForge :: ShouldForge blk -> WithEarlyExit m (IsLeader (BlockProtocol blk))
+      handleShouldForge = \case
+        ForgeStateUpdateError err -> do
+          trace $ TraceForgeStateUpdateError currentSlot err
+          exitEarly
+        CannotForge cannotForge -> do
+          trace $ TraceNodeCannotForge currentSlot cannotForge
+          exitEarly
+        NotLeader -> do
+          trace $ TraceNodeNotLeader currentSlot
+          exitEarly
+        ShouldForge p -> pure p
 
-        -- We require the ticked ledger view in order to construct the ticked
-        -- 'ChainDepState'.
-        ledgerView <-
-          case runExcept $
-            forecastFor
-              ( ledgerViewForecastAt
-                  (configLedger cfg)
-                  (ledgerState unticked)
-              )
-              currentSlot of
-            Left err -> do
-              -- There are so many empty slots between the tip of our chain and the
-              -- current slot that we cannot get a ledger view anymore. In
-              -- principle, this is no problem; we can still produce a block (we use
-              -- the ticked ledger state). However, we probably don't /want/ to
-              -- produce a block in this case; we are most likely missing blocks
-              -- on our chain.
-              trace $ TraceNoLedgerView currentSlot err
-              exitEarly
-            Right lv ->
-              return lv
+  PreparedBlock{preparedProof, preparedLedgerState, preparedCert, preparedTxs} <-
+    case mPrepared of
+      -- Prepared for this slot on the block's predecessor: the ledger state
+      -- and the election proof it was checked against haven't changed, so
+      -- the block is forged as it stands, nothing is re-applied, and
+      -- neither the ledger view nor the leader check need redoing, only the
+      -- forge state's.
+      Just prepared
+        | preparedSlot prepared == currentSlot
+        , preparedPrevPoint prepared == bcPrevPoint -> do
+            void $
+              handleShouldForge
+                =<< lift (checkShouldForgePrepared blockForging stateInfoTracer cfg prepared)
+            trace $ TraceNodeIsLeader currentSlot
+            trace $ TraceForgePrepared currentSlot
+            pure prepared
 
-        trace $ TraceLedgerView currentSlot
+      -- Unprepared, due to new blocks adopted after preparation.
+      -- prepareBlock should avoid this as much as possible, but it is
+      -- always possible no matter how reactive the preparation logic is. We
+      -- fall back to producing a normal block that fits onto the ledger
+      -- still, but forego any endorser block certification or announcement.
+      _ ->
+        -- Get forker corresponding to bcPrevPoint
+        --
+        -- This might fail if, in between choosing 'bcPrevPoint' and this call to
+        -- 'ChainDB.withReadOnlyForkerAtPoint', we switched to a fork where 'bcPrevPoint'
+        -- is no longer on our chain. When that happens, we simply give up on the
+        -- chance to produce a block.
+        ChainDB.withReadOnlyForkerAtPoint chainDB (SpecificPoint bcPrevPoint) $ \case
+          Left _ -> do
+            trace $ TraceNoLedgerState currentSlot bcPrevPoint
+            exitEarly
+          Right forker -> do
+            unticked <- lift $ atomically $ LedgerDB.roforkerGetLedgerState forker
 
-        -- Tick the 'ChainDepState' for the 'SlotNo' we're producing a block for. We
-        -- only need the ticked 'ChainDepState' to check whether we're a leader.
-        -- This is much cheaper than ticking the entire 'ExtLedgerState'.
-        let tickedChainDepState :: Ticked (ChainDepState (BlockProtocol blk))
-            tickedChainDepState =
-              tickChainDepState
-                (configConsensus cfg)
-                ledgerView
-                currentSlot
-                (headerStateChainDep (headerState unticked))
+            trace $ TraceLedgerState currentSlot bcPrevPoint
 
-        -- Check if we are the leader
-        proof <- do
-          shouldForge <-
-            lift $
-              checkShouldForge
-                blockForging
-                ( contramap
-                    (TraceLabelCreds (forgeLabel blockForging))
-                    forgeStateInfoTracer
-                )
-                cfg
-                currentSlot
-                tickedChainDepState
-          case shouldForge of
-            ForgeStateUpdateError err -> do
-              trace $ TraceForgeStateUpdateError currentSlot err
-              exitEarly
-            CannotForge cannotForge -> do
-              trace $ TraceNodeCannotForge currentSlot cannotForge
-              exitEarly
-            NotLeader -> do
-              trace $ TraceNodeNotLeader currentSlot
-              exitEarly
-            ShouldForge p -> return p
+            -- We require the ticked ledger view in order to construct the ticked
+            -- 'ChainDepState'.
+            ledgerView <-
+              case runExcept $
+                forecastFor
+                  ( ledgerViewForecastAt
+                      (configLedger cfg)
+                      (ledgerState unticked)
+                  )
+                  currentSlot of
+                Left err -> do
+                  -- There are so many empty slots between the tip of our chain and the
+                  -- current slot that we cannot get a ledger view anymore. In
+                  -- principle, this is no problem; we can still produce a block (we use
+                  -- the ticked ledger state). However, we probably don't /want/ to
+                  -- produce a block in this case; we are most likely missing blocks
+                  -- on our chain.
+                  trace $ TraceNoLedgerView currentSlot err
+                  exitEarly
+                Right lv ->
+                  return lv
 
-        -- At this point we have established that we are indeed slot leader
-        trace $ TraceNodeIsLeader currentSlot
+            trace $ TraceLedgerView currentSlot
 
-        block <- case mPrepared of
-          -- Prepared for this slot on the block's predecessor, the block is
-          -- forged as it stands: nothing is re-applied.
-          Just prepared
-            | preparedSlot prepared == currentSlot
-            , preparedPrevPoint prepared == bcPrevPoint -> do
-                trace $ TraceForgePrepared currentSlot
-                pure prepared
+            -- Tick the 'ChainDepState' for the 'SlotNo' we're producing a block for. We
+            -- only need the ticked 'ChainDepState' to check whether we're a leader.
+            -- This is much cheaper than ticking the entire 'ExtLedgerState'.
+            let tickedChainDepState :: Ticked (ChainDepState (BlockProtocol blk))
+                tickedChainDepState =
+                  tickChainDepState
+                    (configConsensus cfg)
+                    ledgerView
+                    currentSlot
+                    (headerStateChainDep (headerState unticked))
 
-          -- Unprepared, due to new blocks adopted after preparation.
-          -- prepareBlock should avoid this as much as possible, but it is
-          -- always possible no matter how reactive the preparation logic is. We
-          -- fall back to producing a normal block that fits onto the ledger
-          -- still, but forego any endorser block certification or announcement.
-          _ -> do
+            preparedProof <-
+              handleShouldForge
+                =<< lift (checkShouldForge blockForging stateInfoTracer cfg currentSlot tickedChainDepState)
+
+            trace $ TraceNodeIsLeader currentSlot
             trace $ TraceForgeUnprepared currentSlot
 
             -- Tick the ledger state for the 'SlotNo' we're producing a block for
@@ -272,10 +273,11 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                 { preparedSlot = currentSlot
                 , preparedPrevPoint = bcPrevPoint
                 , preparedLedgerState = forgetLedgerTables tickedLedgerState
+                , preparedProof
+                , preparedTickedChainDepState = tickedChainDepState
                 , preparedCert = Nothing
                 , preparedTxs
                 }
-        pure (proof, block)
 
   let leiosView =
         maybeToStrictMaybe . getLeiosLedgerView (Proxy @(BlockProtocol blk)) $
@@ -291,7 +293,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
           , Block.fbCurrentTickedLedgerState = preparedLedgerState
           , Block.fbTxs = rankingBlockTxs preparedTxs
           , Block.fbEbTxs = endorserBlockTxs preparedTxs
-          , Block.fbIsLeader = proof
+          , Block.fbIsLeader = preparedProof
           , Block.fbLeiosCert = fst <$> preparedCert
           }
   forgeRes <- lift $ Block.forgeBlock blockForging fbArgs
@@ -375,9 +377,34 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
     -- block is not implementable by all blocks, e.g., @DualBlock@.
     trace $ TraceAdoptedBlock currentSlot newBlock txs
 
+-- | Like 'checkShouldForge', but for a slot already prepared for, so the
+-- leader check needs no redoing: it reuses 'preparedProof' instead of
+-- rechecking 'checkIsLeader'. 'updateForgeState' and 'checkCanForge' still
+-- run as normal, against 'preparedTickedChainDepState'.
+checkShouldForgePrepared ::
+  Monad m =>
+  BlockForging m blk ->
+  Tracer m (ForgeStateInfo blk) ->
+  TopLevelConfig blk ->
+  PreparedBlock blk ->
+  m (ShouldForge blk)
+checkShouldForgePrepared
+  BlockForging{updateForgeState, checkCanForge}
+  forgeStateInfoTracer
+  cfg
+  PreparedBlock{preparedSlot, preparedTickedChainDepState, preparedProof} =
+    updateForgeState cfg preparedSlot preparedTickedChainDepState >>= \case
+      ForgeStateUpdateFailed err -> pure $ ForgeStateUpdateError err
+      ForgeStateUpdateSuppressed -> pure NotLeader
+      ForgeStateUpdated info -> do
+        traceWith forgeStateInfoTracer info
+        pure $ case checkCanForge cfg preparedSlot preparedTickedChainDepState preparedProof info of
+          Left cannotForge -> CannotForge cannotForge
+          Right () -> ShouldForge preparedProof
+
 -- | The first slot from the first to the last given one that the node leads,
 -- by the ledger view forecast from the current ledger state, with the slot's
--- wall-clock onset.
+-- wall-clock onset and the proof that the node leads it.
 firstLeadingSlot ::
   (IOLike m, RunNode blk) =>
   TopLevelConfig blk ->
@@ -385,7 +412,7 @@ firstLeadingSlot ::
   BlockForging m blk ->
   SlotNo ->
   SlotNo ->
-  m (Maybe (SlotNo, RelativeTime))
+  m (Maybe (SlotNo, RelativeTime, IsLeader (BlockProtocol blk)))
 firstLeadingSlot cfg chainDB blockForging from to = do
   st <- atomically $ ChainDB.getCurrentLedger chainDB
   let forecast = ledgerViewForecastAt (configLedger cfg) (ledgerState st)
@@ -395,15 +422,19 @@ firstLeadingSlot cfg chainDB blockForging from to = do
             (HardFork.slotToWallclock slot)
             (hardForkSummary (configLedger cfg) (ledgerState st))
       leads slot = case runExcept $ forecastFor forecast slot of
-        Left _ -> False
+        Left _ -> Nothing
         Right ledgerView ->
-          isJust $
-            checkIsLeader
-              (configConsensus cfg)
-              (canBeLeader blockForging)
-              slot
-              (tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState st)))
-  pure $ find leads [from .. to] >>= \slot -> (,) slot <$> onset slot
+          checkIsLeader
+            (configConsensus cfg)
+            (canBeLeader blockForging)
+            slot
+            (tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState st)))
+  pure $ do
+    (slot, proof) <-
+      listToMaybe $
+        mapMaybe (\slot -> (,) slot <$> leads slot) [from .. to]
+    slotOnset <- onset slot
+    pure (slot, slotOnset, proof)
 
 -- | A block prepared for a slot that the node leads: what forging in that slot
 -- takes from preparation.
@@ -415,6 +446,11 @@ data PreparedBlock blk = PreparedBlock
   -- ^ The tip that the block extends.
   , preparedLedgerState :: !(TickedLedgerState blk EmptyMK)
   -- ^ The tip ticked to the slot.
+  , preparedProof :: !(IsLeader (BlockProtocol blk))
+  -- ^ The proof that the node leads 'preparedSlot', from 'firstLeadingSlot'.
+  , preparedTickedChainDepState :: !(Ticked (ChainDepState (BlockProtocol blk)))
+  -- ^ The tip's 'ChainDepState' ticked to the slot, as checked against for
+  -- 'preparedProof' and 'preparedCert'.
   , preparedCert :: !(Maybe (LeiosCert, LeiosAnnouncement))
   -- ^ The certificate that the block contains, with the announcement of the
   -- endorser block it certifies, which the block's predecessor made.
@@ -447,8 +483,10 @@ prepareBlock ::
   -- | The slot to prepare the block for, and its wall-clock onset.
   SlotNo ->
   RelativeTime ->
+  -- | The proof that the node leads the slot, from 'firstLeadingSlot'.
+  IsLeader (BlockProtocol blk) ->
   m (Maybe (PreparedBlock blk))
-prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
+prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert slot onset proof =
   withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
     Left _ -> exitEarly
     Right forker -> do
@@ -460,9 +498,9 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
       ledgerView <- case runExcept $ forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot of
         Left _ -> exitEarly
         Right ledgerView -> pure ledgerView
-      cert <-
-        lift . certificate tip $
-          tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
+      let tickedChainDepState =
+            tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
+      cert <- lift $ certificate tip tickedChainDepState
       -- The ledger state that the block's transactions re-apply on, with the
       -- capacity of the block for them.
       start <- lift $ case cert of
@@ -498,6 +536,8 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
           { preparedSlot = slot
           , preparedPrevPoint = tip
           , preparedLedgerState = forgetLedgerTables ticked
+          , preparedProof = proof
+          , preparedTickedChainDepState = tickedChainDepState
           , preparedCert = (\(c, _, announcement) -> (c, announcement)) <$> cert
           , preparedTxs
           }

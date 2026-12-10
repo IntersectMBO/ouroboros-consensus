@@ -113,6 +113,7 @@ preparedFromFullMempool = withNode $ \node -> do
       (\_ _ -> pure Nothing)
       1
       (slotOnset 1)
+      ()
   _ <- atomically $ slotBegun (getBlockchainTime kernel) 1
   withEarlyExit_ $
     forge
@@ -278,6 +279,7 @@ forgeOnTopOf chain callback = withNode $ \node -> do
       recordingCallback
       slotAfterTip
       (slotOnset slotAfterTip)
+      ()
   _ <- atomically $ slotBegun (getBlockchainTime (nodeKernel node)) slotAfterTip
   withEarlyExit_ $
     forge
