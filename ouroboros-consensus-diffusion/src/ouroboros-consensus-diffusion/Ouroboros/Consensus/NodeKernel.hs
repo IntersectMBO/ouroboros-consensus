@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
@@ -46,8 +47,6 @@ import qualified Control.Concurrent.Class.MonadSTM.Strict as StrictSTM
 import Control.DeepSeq (force)
 import Control.Monad
 import qualified Control.Monad.Class.MonadTimer.SI as SI
-import Control.Monad.Trans.Maybe (MaybeT (..), hoistMaybe)
-import Control.Monad.Writer (WriterT (..), tell)
 import Control.ResourceRegistry
 import Control.Tracer
 import Data.Bifunctor (second)
@@ -157,16 +156,12 @@ import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.NodeKernel.Forge (forge)
 import Ouroboros.Consensus.Peras.Cert.Inclusion (PerasCertInclusionRulesDecision (..))
-import Ouroboros.Consensus.Peras.Context
-  ( forgePerasVoteIfEligibleWithHandle
-  , runQueryWithContextHandle
-  )
+import Ouroboros.Consensus.Peras.Context (runQueryWithContextHandle)
+import Ouroboros.Consensus.Peras.Vote.Forging (PerasVoteForging (..))
 import Ouroboros.Consensus.Peras.Voting.Rules (PerasVotingRulesDecision (..))
 import Ouroboros.Consensus.Peras.Weight (weightBoostOfFragment)
 import Ouroboros.Consensus.Protocol.Abstract
-import Ouroboros.Consensus.Storage.ChainDB.API
-  ( ChainDB
-  )
+import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import Ouroboros.Consensus.Storage.ChainDB.Init (InitChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.Init as InitChainDB
@@ -266,6 +261,10 @@ data NodeKernel m addrNTN addrNTC blk = NodeKernel
   -- ^ Set block forging
   --
   -- When set with the empty list '[]' block forging will be disabled.
+  , setPerasVoteForging :: Maybe (PerasVoteForging m blk) -> m ()
+  -- ^ Set Peras vote forging.
+  --
+  -- When set with 'Nothing', Peras vote forging will be disabled.
   , getPeerSharingAPI :: PeerSharingAPI addrNTN StdGen m
   , getOutboundConnectionsState ::
       StrictTVar m OutboundConnectionsState
@@ -421,8 +420,13 @@ initNodeKernel
     } = do
     debugLog (testnetTracer tracers) "Initialized the Node Kernal"
 
-    -- using a lazy 'TVar', 'BlockForging' does not have a 'NoThunks' instance.
-    blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <- LazySTM.newTMVarIO []
+    -- These 'TVar's are lazy because both forging wrappers contain closures
+    -- that prevent them from implementing the required 'NoThunks' instances.
+    blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <-
+      LazySTM.newTMVarIO []
+    perasVoteForgingVar :: LazySTM.TVar m (Maybe (PerasVoteForging m blk)) <-
+      LazySTM.newTVarIO Nothing
+
     initChainDB (configStorage cfg) (InitChainDB.fromFull chainDB)
 
     st <- initInternalState args
@@ -698,12 +702,12 @@ initNodeKernel
                   currentSlot
                   (traceWith (perasVoteForgingTracer tracers) (TracePerasVotingPerasNotEnabledInEraAtSlot currentSlot))
                   ( \roundInfo ->
-                      withEarlyExit_ $
-                        perasVoteForgingController
-                          (perasVoteForgingTracer tracers)
-                          chainDB
-                          systemTime
-                          roundInfo
+                      perasVoteForgingController
+                        (perasVoteForgingTracer tracers)
+                        chainDB
+                        systemTime
+                        (LazySTM.readTVar perasVoteForgingVar)
+                        roundInfo
                   )
         )
 
@@ -721,6 +725,7 @@ initNodeKernel
         , getPeerSharingRegistry = peerSharingRegistry
         , getTracers = tracers
         , setBlockForging = \a -> atomically . LazySTM.putTMVar blockForgingVar $! a
+        , setPerasVoteForging = \a -> atomically . LazySTM.writeTVar perasVoteForgingVar $! a
         , getPeerSharingAPI = peerSharingAPI
         , getOutboundConnectionsState =
             varOutboundConnectionsState
@@ -1254,81 +1259,73 @@ perasVoteForgingController ::
   Tracer m (TracePerasVoteForgingEvent blk) ->
   ChainDB m blk ->
   SystemTime m ->
+  STM m (Maybe (PerasVoteForging m blk)) ->
   (PerasRoundNo, Word64) ->
-  WithEarlyExit m ()
+  m ()
 perasVoteForgingController
   perasVoteForgingTracer
   chainDB
   systemTime
-  (roundNo, slotInRound) = do
-    -- Get crypto data from environment variables
-    -- TODO: move the code outside of the vote forging controller once
-    -- they are properly obtained from the ledger/context.
-    poolId <- case readPerasPoolIdFromEnv (Proxy @blk) of
-      Left err -> do
-        lift $ traceWith perasVoteForgingTracer $ TracePerasVotingCantReadEnv err
-        exitEarly
-      Right poolId -> pure poolId
+  mbPerasVoteForgingM
+  (roundNo, slotInRound)
+    | slotInRound /= 0 =
+        -- The controller is only active in the first slot of each round.
+        traceVoteForging $ TracePerasVotingNoVoteAfterFirstSlotInRound roundNo slotInRound
+    | otherwise = do
+        -- Run all STM computations in the same transaction.
+        (mbPerasVote, perasVoteForgingEvents) <-
+          atomically $
+            -- 1) Check if we have the credentials to forge a Peras vote.
+            mbPerasVoteForgingM >>= \case
+              Nothing -> do
+                pure
+                  ( Nothing
+                  , [TracePerasVotingNoForgingCredentials roundNo]
+                  )
+              Just perasVoteForging -> do
+                -- 2) Check if the voting rules state that we should vote, and if so, for which block.
+                let perasVotingViewHandle = ChainDB.getPerasVotingViewHandle chainDB
+                ChainDB.isPerasVotingAllowedWithHandle perasVotingViewHandle roundNo >>= \case
+                  Left err ->
+                    pure
+                      ( Nothing
+                      , [TracePerasVotingViewError roundNo err]
+                      )
+                  Right decision@(NoVote _evidence) ->
+                    pure
+                      ( Nothing
+                      , [TracePerasVotingRulesDecision roundNo decision]
+                      )
+                  Right decision@(Vote _evidence candidateBlock) -> do
+                    -- 3) Forge the vote if we are eligible w.r.t. the voting committee in this round.
+                    let resolverHandle = ChainDB.getPerasEpochContextResolverHandle chainDB
+                    forgeVoteIfEligible perasVoteForging resolverHandle roundNo candidateBlock >>= \case
+                      Nothing ->
+                        pure
+                          ( Nothing
+                          ,
+                            [ TracePerasVotingRulesDecision roundNo decision
+                            , TracePerasVotingNotAVoterInRound roundNo
+                            ]
+                          )
+                      Just vote ->
+                        pure
+                          ( Just vote
+                          ,
+                            [ TracePerasVotingRulesDecision roundNo decision
+                            , TracePerasVotingForgedVote roundNo vote
+                            ]
+                          )
 
-    privateKey <- case readPerasPrivateKeyFromEnv (Proxy @blk) of
-      Left err -> do
-        lift $ traceWith perasVoteForgingTracer $ TracePerasVotingCantReadEnv err
-        exitEarly
-      Right privateKey -> pure privateKey
+        -- Trace the event computed within the STM transaction
+        traverse_ traceVoteForging perasVoteForgingEvents
 
-    -- We run all 3 STM computations in a WriterT monad so that we can have proper logging,
-    -- while keeping everything in the same transaction. We also use MaybeT because there is
-    -- a natural abort/continue logic within the transaction. Unfortunately, we can't leverage
-    -- the outer WithEarlyExit monad, because we _always_ want to get the trace.
-    (mbPerasVote, traceEvents) <-
-      lift $ atomically $ runWriterT $ runMaybeT $ do
-        -- Is this the first slot in the round? If not, we don't forge a vote.
-        when (slotInRound /= 0) $ do
-          tell [TracePerasVotingNoVoteAfterFirstSlotInRound roundNo slotInRound]
-          hoistMaybe Nothing
-        -- Do the voting rules state that we should vote? And if so, for which block?
-        votingDecision <-
-          lift . lift $
-            ChainDB.isPerasVotingAllowedWithHandle
-              (ChainDB.getPerasVotingViewHandle chainDB)
-              roundNo
-        case votingDecision of
-          Left err -> do
-            tell [TracePerasVotingViewError roundNo err]
-            hoistMaybe Nothing
-          Right decision -> do
-            tell [TracePerasVotingRulesDecision roundNo decision]
-            case decision of
-              NoVote _evidence -> do
-                hoistMaybe Nothing
-              Vote _evidence candidateBlock -> do
-                -- Forge the vote if eligible in this round.
-                mbVote <-
-                  lift . lift $
-                    forgePerasVoteIfEligibleWithHandle
-                      (ChainDB.getPerasEpochContextResolverHandle chainDB)
-                      poolId
-                      privateKey
-                      roundNo
-                      candidateBlock
-                case mbVote of
-                  Nothing -> do
-                    tell [TracePerasVotingNotAVoterInRound roundNo]
-                    hoistMaybe Nothing
-                  Just vote ->
-                    pure vote
-
-    lift $ traverse_ (traceWith perasVoteForgingTracer) traceEvents
-
-    -- Forge a vote if we are eligible to do so in this round. If not, exit.
-    vote <- maybe exitEarly pure mbPerasVote
-    tickedVote <- lift $ addArrivalTime systemTime vote
-    lift . traceWith perasVoteForgingTracer $ TracePerasVotingForgedVote roundNo tickedVote
-
-    -- Add the vote (and potential certificate) to their DBs.
-    (addVoteResult, mbAddCertChainSelOutcome) <- lift $ ChainDB.addPerasVoteSync chainDB tickedVote
-    lift $ do
-      traceWith perasVoteForgingTracer $ TracePerasVotingAddVoteResult roundNo addVoteResult
-      traverse_
-        (traceWith perasVoteForgingTracer . TracePerasVotingAddCertChainSelOutcome roundNo)
-        mbAddCertChainSelOutcome
+        -- If we forged a vote in this round, then we need to add it to the vote DB
+        forM_ mbPerasVote $ \vote -> do
+          tickedVote <- addArrivalTime systemTime vote
+          (addVoteResult, mbChainSelOutcome) <- ChainDB.addPerasVoteSync chainDB tickedVote
+          traceVoteForging $ TracePerasVotingAddVoteResult roundNo addVoteResult
+          traverse_ traceVoteForging (TracePerasVotingAddCertChainSelOutcome roundNo <$> mbChainSelOutcome)
+   where
+    traceVoteForging :: TracePerasVoteForgingEvent blk -> m ()
+    traceVoteForging = traceWith perasVoteForgingTracer
