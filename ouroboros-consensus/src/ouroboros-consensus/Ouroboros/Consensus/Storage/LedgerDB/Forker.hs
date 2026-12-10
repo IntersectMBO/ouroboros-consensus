@@ -539,15 +539,9 @@ applyEndorserBlockIfCertified cfg doResolveEb readTables blk st =
       pure (st `withLedgerTables` values, Nothing)
     Just point -> do
       serialised <- doResolveEb point
-      -- Like a block's, the endorser block's ledger events are not kept here.
       ebDiffs <-
-        applyEndorserBlock
-          OmitLedgerEvents
-          (configLedger (getExtLedgerCfg cfg))
-          readTables
-          serialised
-          (ledgerState st)
-          >>= either (throwIO . ExnCannotApplyEndorserBlock point) (pure . lrResult)
+        applyEndorserBlock (configLedger (getExtLedgerCfg cfg)) readTables serialised (ledgerState st)
+          >>= either (throwIO . ExnCannotApplyEndorserBlock point) pure
       let ebSt = st{ledgerState = ebDiffs}
       pure (forgetLedgerTables ebSt `withLedgerTables` emptyLedgerTables, Just ebSt)
  where

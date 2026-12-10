@@ -54,17 +54,13 @@ class BlockSupportsLeios blk where
   --
   -- The endorser block decodes in the era of the state, which is at the slot
   -- of the block that announced it.
-  --
-  -- With 'ComputeLedgerEvents', the result carries the ledger events of the
-  -- endorser block's transactions, such as deposits.
   applyEndorserBlock ::
     Monad m =>
-    ComputeLedgerEvents ->
     LedgerConfig blk ->
     ReadLedgerTables m blk ->
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
-    m (Either ApplyEndorserBlockError (LedgerResult blk (LedgerState blk DiffMK)))
+    m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
 
   -- | Validate the endorser block the tip of the ledger state
   -- announced, to vote for it: check the block against what one may hold,
@@ -219,13 +215,12 @@ defaultLedgerAnnouncedLeiosPoint _st = Nothing
 -- | 'applyEndorserBlock' for a block type without endorser blocks.
 defaultApplyEndorserBlock ::
   Monad m =>
-  ComputeLedgerEvents ->
   LedgerConfig blk ->
   ReadLedgerTables m blk ->
   SerialisedEndorserBlock ->
   LedgerState blk EmptyMK ->
-  m (Either ApplyEndorserBlockError (LedgerResult blk (LedgerState blk DiffMK)))
-defaultApplyEndorserBlock _evs _cfg _readTables _serialised _st =
+  m (Either ApplyEndorserBlockError (LedgerState blk DiffMK))
+defaultApplyEndorserBlock _cfg _readTables _serialised _st =
   pure $ Left NotSupportedApplyEndorserBlock
 
 -- | 'validateEndorserBlock' for a block type without endorser blocks.

@@ -341,21 +341,14 @@ instance
   applyEndorserBlock ::
     forall m.
     Monad m =>
-    ComputeLedgerEvents ->
     LedgerConfig (HardForkBlock xs) ->
     ReadLedgerTables m (HardForkBlock xs) ->
     SerialisedEndorserBlock ->
     LedgerState (HardForkBlock xs) EmptyMK ->
-    m
-      ( Either
-          ApplyEndorserBlockError
-          (LedgerResult (HardForkBlock xs) (LedgerState (HardForkBlock xs) DiffMK))
-      )
-  applyEndorserBlock evs cfg readTables serialised (HardForkLedgerState st) =
-    unComp
-      . fmap (fmap HardForkLedgerState . sequenceHardForkState)
-      . sequenceHardForkState
-      $ hcizipWith proxySingle applyIn cfgs st
+    m (Either ApplyEndorserBlockError (LedgerState (HardForkBlock xs) DiffMK))
+  applyEndorserBlock cfg readTables serialised (HardForkLedgerState st) =
+    unComp . fmap HardForkLedgerState . sequenceHardForkState $
+      hcizipWith proxySingle applyIn cfgs st
    where
     cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
 
@@ -364,15 +357,10 @@ instance
       Index xs x ->
       WrapLedgerConfig x ->
       Flip LedgerState EmptyMK x ->
-      ( (m :.: Either ApplyEndorserBlockError)
-          :.: LedgerResult (HardForkBlock xs)
-          :.: Flip LedgerState DiffMK
-      )
-        x
+      ((m :.: Either ApplyEndorserBlockError) :.: Flip LedgerState DiffMK) x
     applyIn idx (WrapLedgerConfig cfg') (Flip st') =
-      Comp . Comp . fmap (fmap (Comp . fmap Flip . embedLedgerResult (injectLedgerEvent idx))) $
+      Comp . Comp . fmap (fmap Flip) $
         applyEndorserBlock
-          evs
           cfg'
           (readTablesOfEra idx readTables)
           serialised
