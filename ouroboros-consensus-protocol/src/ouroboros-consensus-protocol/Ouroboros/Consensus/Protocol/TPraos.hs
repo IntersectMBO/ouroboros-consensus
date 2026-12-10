@@ -566,7 +566,12 @@ instance SL.PraosCrypto c => PraosProtocolSupportsNode (TPraos c) where
 
   getPraosNonces _prx cdst =
     PraosNonces
-      { candidateNonce
+      { candidateNonce =
+          -- [TODO peras/improve-perasepochcontextresolver]:
+          -- depending on when this function can be called, the right value may
+          -- be 'CandidateNonceStillEvolving' or
+          -- 'CandidateNonceStabilized candidateNonce'
+          CandidateNonceStillEvolving
       , epochNonce = ticknStateEpochNonce
       , evolvingNonce
       , labNonce = csLabNonce
@@ -582,7 +587,7 @@ instance SL.PraosCrypto c => PraosProtocolSupportsNode (TPraos c) where
     SL.PrtclState
       _opcertCounters
       evolvingNonce
-      candidateNonce =
+      _candidateNonce =
         csProtocol
     SL.TicknState
       { ticknStateEpochNonce
