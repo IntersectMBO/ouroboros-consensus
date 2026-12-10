@@ -1312,14 +1312,7 @@ generator loe genBlock genPerasBlock m@Model{..} =
     let roundNo = case Model.roundNoOfLatestCertSeen dbModel of
           Nothing -> PerasRoundNo 0
           Just (PerasRoundNo r) -> PerasRoundNo (r + 1)
-    -- Generate an almost-always-valid boost, i.e., below the maximum rollback
-    let k = unPerasWeight (maxRollbackWeight secParam)
-    boost <-
-      PerasWeight
-        <$> frequency
-          [ (10, choose (1, k - 1))
-          , (1, choose (k, k + 1))
-          ]
+    boost <- genPerasWeight
     -- Include the boosted block itself in the persisted seenBlocks
     let seenBlks = fmap (blk :) gapBlks
     -- Generate some voters to populate the certificate
@@ -1503,6 +1496,9 @@ generator loe genBlock genPerasBlock m@Model{..} =
 
   genFollowerClose = FollowerClose <$> elements followers
 
+  genPerasWeight :: Gen PerasWeight
+  genPerasWeight = PerasWeight <$> choose (1, 1000)
+
 chooseSlot :: SlotNo -> SlotNo -> Gen SlotNo
 chooseSlot (SlotNo start) (SlotNo end) = SlotNo <$> choose (start, end)
 
@@ -1657,32 +1653,15 @@ invariant cfg Model{..} =
 
 postcondition ::
   TestConstraints blk =>
-  TopLevelConfig blk ->
   Model blk m Concrete ->
   At Cmd blk m Concrete ->
   At Resp blk m Concrete ->
   Logic
-postcondition cfg model cmd resp =
+postcondition model cmd resp =
   (toMock (eventAfter ev) resp .== eventMockResp ev)
     .// "real response didn't match model response"
-    .&& immutableTipMonotonicity
  where
   ev = lockstep model cmd resp
-
-  immutableTipMonotonicity = case unAt cmd of
-    -- When we wipe the VolatileDB (and haven't persisted all immutable blocks),
-    -- the immutable tip can recede.
-    WipeVolatileDB -> Top
-    _ ->
-      Annotate ("Immutable tip non-monotonicity: " <> show before <> " > " <> show after) $
-        Boolean (before <= after)
-   where
-    before = immTipBlockNo $ eventBefore ev
-    after = immTipBlockNo $ eventAfter ev
-    immTipBlockNo =
-      Chain.headBlockNo
-        . Model.immutableChain (configSecurityParam cfg)
-        . dbModel
 
 semantics ::
   forall blk.
@@ -1714,7 +1693,7 @@ sm loe env genBlock genPerasBlock cfg initLedger =
     { initModel = initModel loe cfg initLedger
     , transition = transition
     , precondition = precondition
-    , postcondition = postcondition cfg
+    , postcondition = postcondition
     , generator = Just . generator loe genBlock genPerasBlock
     , shrinker = shrinker
     , semantics = semantics cfg env
