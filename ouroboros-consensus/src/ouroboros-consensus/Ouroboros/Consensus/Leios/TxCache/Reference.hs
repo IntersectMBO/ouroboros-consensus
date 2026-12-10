@@ -39,7 +39,7 @@ module Ouroboros.Consensus.Leios.TxCache.Reference
   ) where
 
 import Cardano.Slotting.Slot (SlotNo (..))
-import Data.List (foldl')
+import qualified Data.List as List
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
@@ -138,7 +138,7 @@ releasePoint ::
   [TxHash] ->
   Map TxHash (TrackedTx a v) ->
   Map TxHash (TrackedTx a v)
-releasePoint point body ts0 = foldl' step ts0 body
+releasePoint point body ts0 = List.foldl' step ts0 body
  where
   step !ts txh = case Map.lookup txh ts of
     Nothing -> ts
@@ -176,7 +176,7 @@ insertBody capacity point eb idx
   | otherwise =
       ( idx1
           { pointState = Map.insert point body (pointState idx1)
-          , txState = foldl' (\ts txh -> Map.adjust younger txh ts) (txState idx1) body
+          , txState = List.foldl' (\ts txh -> Map.adjust younger txh ts) (txState idx1) body
           }
       , (Just (summarise capacity body idx1), locateTxs body idx1)
       )
@@ -201,7 +201,7 @@ summarise capacity body idx =
     , ibsCacheCapacity = capacity
     }
  where
-  (n, acquired, validated) = foldl' count (0, 0, 0) body
+  (n, acquired, validated) = List.foldl' count (0, 0, 0) body
   count (!nn, !aa, !vv) txh = case ttState <$> Map.lookup txh (txState idx) of
     Nothing -> (nn + 1, aa, vv)
     Just TxInserted{} -> (nn + 1, aa + 1, vv)
