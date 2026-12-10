@@ -68,9 +68,6 @@ class BlockSupportsLeios blk where
   -- would, reapplying those validated before. Tells of each transaction once
   -- it validated, and goes on only if told so. Yields what it validated however
   -- it ends.
-  --
-  -- Unlike 'applyEndorserBlock', this takes no 'ComputeLedgerEvents': a vote
-  -- needs only whether the endorser block is valid, not its ledger events.
   validateEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->
