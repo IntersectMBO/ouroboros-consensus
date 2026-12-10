@@ -30,7 +30,7 @@ tpraosState = [withOrigin<slotno>, sl.chainDepState]
 praosState = [withOrigin<slotno>,
               {* keyhash => word64},
               nonce,
-              nonce,
+              candidateNonce,
               nonce,
               nonce,
               nonce,
@@ -40,12 +40,15 @@ praosState = [withOrigin<slotno>,
 praos2State = [withOrigin<slotno>,
                {* keyhash => word64},
                nonce,
-               nonce,
+               candidateNonce,
                nonce,
                nonce,
                nonce,
                nonce,
                certifiable]
+
+; The candidate nonce: 0 while it is still evolving, 1 once it has stabilized.
+candidateNonce = [0] / [1, nonce]
 
 ; The announcement carried by the most recently applied header, or why the next
 ; header may certify none: 0 if nothing was announced, 1 if it was announced in

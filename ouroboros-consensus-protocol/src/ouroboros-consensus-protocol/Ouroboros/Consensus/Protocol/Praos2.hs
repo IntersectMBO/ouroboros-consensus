@@ -182,12 +182,14 @@ instance LeiosCrypto c => ConsensusProtocol (Praos2 c) where
 
   checkIsLeader = checkIsLeaderPolyPraos . praosParams . leiosPraosConfig
 
-  tickChainDepState = tickChainDepStatePolyPraos . praosEpochInfo . leiosPraosConfig
+  tickChainDepState consensusConfig =
+    let consensusConfig' = leiosPraosConfig consensusConfig
+     in tickChainDepStatePolyPraos (praosParams consensusConfig') (praosEpochInfo consensusConfig')
 
   -- The Leios header checks are cheap, so they run before the signature checks.
   updateChainDepState (LeiosConfig (PraosConfig prms ei)) = updateChainDepStatePolyPraos prms ei
 
-  reupdateChainDepState (LeiosConfig (PraosConfig prms ei)) = reupdateChainDepStatePolyPraos prms ei
+  reupdateChainDepState _ = reupdateChainDepStatePolyPraos
 
 instance Dijkstra.DijkstraEraForecast era => Views.ForecastToPolyPraosLedgerView (Praos2 c) era where
   forecastToPolyPraosLedgerView (f :: SL.Forecast t era) =

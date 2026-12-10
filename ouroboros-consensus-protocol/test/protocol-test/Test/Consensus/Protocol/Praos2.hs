@@ -10,6 +10,8 @@ import Cardano.Ledger.BaseTypes
   , Nonce (NeutralNonce)
   , ProtVer (..)
   , StrictMaybe (..)
+  , knownNonZeroBounded
+  , mkActiveSlotCoeff
   , natVersion
   )
 import Cardano.Ledger.Coin (knownNonZeroCoin)
@@ -28,16 +30,21 @@ import qualified Data.Strict.Either as Strict
 import Data.Word (Word64)
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement, LeiosLedgerView (..))
 import Ouroboros.Consensus.Peras.Protocol (PerasLedgerView (..))
-import Ouroboros.Consensus.Protocol.Abstract (TranslateProto (..))
+import Ouroboros.Consensus.Protocol.Abstract (SecurityParam (..), TranslateProto (..))
 import Ouroboros.Consensus.Protocol.PolyPraos
   ( NotCertifiable (..)
   , PolyPraosState (..)
   , PolyPraosValidationErr (..)
+  , PraosParams (..)
   , Ticked (..)
   , WhyNotCertifiable (..)
   , certifiablePolyPraos
   , leiosHeaderChecks
   , tickChainDepStatePolyPraos
+  )
+import Ouroboros.Consensus.Protocol.Praos.Common
+  ( CandidateNonce (CandidateNonceStillEvolving)
+  , MaxMajorProtVer (..)
   )
 import qualified Ouroboros.Consensus.Protocol.Praos.Views as Views
 import Ouroboros.Consensus.Protocol.Praos2
@@ -154,9 +161,23 @@ tickTo :: SlotNo -> PolyPraosState (Praos2 StandardCrypto) -> PolyPraosState (Pr
 tickTo slot =
   tickedPraosStateChainDepState
     . tickChainDepStatePolyPraos
+      praosParams
       (fixedEpochInfo (EpochSize epochSize) (slotLengthFromSec 1))
       ledgerView
       slot
+
+-- [TODO peras/improve-perasepochcontextresolver]:
+-- update to suitable values?
+praosParams :: PraosParams
+praosParams =
+  PraosParams
+    { praosSlotsPerKESPeriod = 100
+    , praosLeaderF = mkActiveSlotCoeff (fromMaybe (error "impossible") (boundRational (1 % 2)))
+    , praosSecurityParam = SecurityParam (knownNonZeroBounded @2)
+    , praosMaxKESEvo = 62
+    , praosMaxMajorPV = MaxMajorProtVer maxBound
+    , praosRandomnessStabilisationWindow = 2
+    }
 
 epochSize :: Word64
 epochSize = 5
@@ -392,7 +413,7 @@ predecessorState lastSlot announcement =
     { praosStateLastSlot = lastSlot
     , praosStateOCertCounters = Map.empty
     , praosStateEvolvingNonce = NeutralNonce
-    , praosStateCandidateNonce = NeutralNonce
+    , praosStateCandidateNonce = CandidateNonceStillEvolving
     , praosStateEpochNonce = NeutralNonce
     , praosStatePreviousEpochNonce = NeutralNonce
     , praosStateLabNonce = NeutralNonce

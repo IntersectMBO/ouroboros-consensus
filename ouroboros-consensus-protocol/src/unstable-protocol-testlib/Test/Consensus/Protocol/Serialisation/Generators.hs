@@ -32,7 +32,10 @@ import Ouroboros.Consensus.Protocol.Praos
   ( PolyPraosState (PraosState)
   )
 import qualified Ouroboros.Consensus.Protocol.Praos as Praos
-import Ouroboros.Consensus.Protocol.Praos.Common (pureLeiosOnly)
+import Ouroboros.Consensus.Protocol.Praos.Common
+  ( CandidateNonce (CandidateNonceStabilized)
+  , pureLeiosOnly
+  )
 import Test.Cardano.Ledger.Shelley.Serialisation.EraIndepGenerators ()
 import Test.Crypto.KES ()
 import Test.QuickCheck (Arbitrary (..), Gen, choose, elements, oneof, vectorOf)
@@ -82,6 +85,12 @@ instance Arbitrary LeiosAnnouncement where
       <$> arbitrary
       <*> (UnsafeHash . SBS.pack <$> vectorOf 32 arbitrary)
       <*> arbitrary
+
+-- | When entering a new epoch, the candidate nonce *has to be stabilized*.
+-- So to satisfy this requirement in the generator, we only produce stabilized
+-- candidate nonces.
+instance Arbitrary CandidateNonce where
+  arbitrary = CandidateNonceStabilized <$> arbitrary
 
 instance
   ( Applicative (Praos.WhenLeios proto)

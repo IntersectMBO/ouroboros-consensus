@@ -225,11 +225,11 @@ instance PraosCrypto c => ConsensusProtocol (Praos c) where
 
   checkIsLeader = checkIsLeaderPolyPraos . praosParams
 
-  tickChainDepState = tickChainDepStatePolyPraos . praosEpochInfo
+  tickChainDepState consensusConfig = tickChainDepStatePolyPraos (praosParams consensusConfig) (praosEpochInfo consensusConfig)
 
   updateChainDepState (PraosConfig prms ei) = updateChainDepStatePolyPraos prms ei
 
-  reupdateChainDepState (PraosConfig prms ei) = reupdateChainDepStatePolyPraos prms ei
+  reupdateChainDepState _ = reupdateChainDepStatePolyPraos
 
 instance Views.ForecastToPolyPraosLedgerView (Praos c) era where
   forecastToPolyPraosLedgerView (f :: SL.Forecast t era) =
@@ -279,7 +279,12 @@ instance TranslateProto (TPraos c) (Praos c) era where
       { praosStateLastSlot = tpraosStateLastSlot tpState
       , praosStateOCertCounters = Map.mapKeysMonotonic coerce certCounters
       , praosStateEvolvingNonce = evolvingNonce
-      , praosStateCandidateNonce = candidateNonce
+      , praosStateCandidateNonce =
+          -- [TODO peras/improve-perasepochcontextresolver]:
+          -- depending on when this function can be called, the right value may
+          -- be 'CandidateNonceStillEvolving' or
+          -- 'CandidateNonceStabilized candidateNonce'
+          CandidateNonceStillEvolving
       , praosStateEpochNonce = epochNonce
       , praosStatePreviousEpochNonce = epochNonce -- same as current epoch nonce
       , praosStateLabNonce = csLabNonce
@@ -289,7 +294,7 @@ instance TranslateProto (TPraos c) (Praos c) era where
    where
     SL.ChainDepState{SL.csProtocol, SL.csTickn, SL.csLabNonce} =
       tpraosStateChainDepState tpState
-    SL.PrtclState certCounters evolvingNonce candidateNonce =
+    SL.PrtclState certCounters evolvingNonce _candidateNonce =
       csProtocol
     epochNonce = SL.ticknStateEpochNonce csTickn
 

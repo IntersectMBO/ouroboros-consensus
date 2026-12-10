@@ -6,6 +6,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -133,7 +134,6 @@ import Cardano.Slotting.EpochInfo
   , epochInfoEpoch
   , epochInfoFirst
   , epochInfoSlotLength
-  , hoistEpochInfo
   )
 import Cardano.Slotting.Slot
   ( EpochNo (EpochNo)
@@ -144,9 +144,8 @@ import Cardano.Slotting.Slot
 import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
 import Codec.Serialise (Serialise (decode, encode))
-import Control.Exception (throw)
 import Control.Monad (unless, when)
-import Control.Monad.Except (Except, catchError, runExcept, throwError)
+import Control.Monad.Except (Except, catchError, throwError)
 import Data.Coerce (coerce)
 import Data.Foldable (traverse_)
 import Data.Functor.Identity (runIdentity)
@@ -317,7 +316,7 @@ data PolyPraosState proto = PraosState
   -- ^ Operation Certificate counters
   , praosStateEvolvingNonce :: !Nonce
   -- ^ Evolving nonce
-  , praosStateCandidateNonce :: !Nonce
+  , praosStateCandidateNonce :: !CandidateNonce
   -- ^ Candidate nonce
   , praosStateEpochNonce :: !Nonce
   -- ^ Epoch nonce
@@ -572,12 +571,14 @@ checkIsLeaderPolyPraos
 --   block may not be certified across an epoch boundary.
 tickChainDepStatePolyPraos ::
   Functor (WhenLeios proto) =>
+  PraosParams ->
   EpochInfo (Except History.PastHorizonException) ->
   Views.PolyPraosLedgerView proto ->
   SlotNo ->
   PolyPraosState proto ->
   Ticked (PolyPraosState proto)
 tickChainDepStatePolyPraos
+  PraosParams{praosRandomnessStabilisationWindow}
   praosEpochInfo
   lv
   slot
@@ -587,18 +588,27 @@ tickChainDepStatePolyPraos
       , tickedPraosStateLedgerView = lv
       }
    where
+    pureEpochInfo = History.toPureEpochInfo praosEpochInfo
     newEpoch =
       isNewEpoch
-        (History.toPureEpochInfo praosEpochInfo)
+        pureEpochInfo
         (praosStateLastSlot st)
         slot
+    firstSlotNextEpoch = runIdentity $ do
+      EpochNo currentEpochNo <- epochInfoEpoch pureEpochInfo slot
+      let nextEpoch = EpochNo $ currentEpochNo + 1
+      epochInfoFirst pureEpochInfo nextEpoch
+
     st' =
       if newEpoch
         then
           st
             { praosStateEpochNonce =
-                praosStateCandidateNonce st
+                assumeStabilizedCandidateNonce (praosStateCandidateNonce st)
                   ⭒ praosStateLastEpochBlockNonce st
+            , -- When a new epoch starts, the candidate nonce starts evolving
+              -- again.
+              praosStateCandidateNonce = CandidateNonceStillEvolving
             , praosStatePreviousEpochNonce =
                 praosStateEpochNonce st
             , praosStateLastEpochBlockNonce =
@@ -607,7 +617,20 @@ tickChainDepStatePolyPraos
                 markUncertifiable AnnouncedInPreviousEpoch
                   <$> praosStateLeiosAnnouncement st
             }
-        else st
+        else
+          st
+            { -- If we are not entering a new epoch, then we need to check if the
+              -- candidate nonce should be stabilized based on the randomness
+              -- stabilization window.
+              praosStateCandidateNonce =
+                case praosStateCandidateNonce st of
+                  alreadyStabilized@CandidateNonceStabilized{} -> alreadyStabilized
+                  CandidateNonceStillEvolving
+                    | slot +* Duration praosRandomnessStabilisationWindow >= firstSlotNextEpoch ->
+                        CandidateNonceStabilized (praosStateEvolvingNonce st)
+                    | otherwise ->
+                        CandidateNonceStillEvolving
+            }
 
 -- | 'updateChainDepState' for every Praos.
 --
@@ -645,7 +668,7 @@ updateChainDepStatePolyPraos
     -- right to issue in this slot.
     validateVRFSignature (praosStateEpochNonce cs) lv praosLeaderF b
     -- Finally, we apply the changes from this header to the chain state.
-    pure $ reupdateChainDepStatePolyPraos prms ei b slot tcs
+    pure $ reupdateChainDepStatePolyPraos b slot tcs
    where
     lv = tickedPraosStateLedgerView tcs
     cs = tickedPraosStateChainDepState tcs
@@ -663,15 +686,11 @@ updateChainDepStatePolyPraos
 reupdateChainDepStatePolyPraos ::
   forall proto c.
   Functor (WhenLeios proto) =>
-  PraosParams ->
-  EpochInfo (Except History.PastHorizonException) ->
   Views.PolyPraosValidateView proto c ->
   SlotNo ->
   Ticked (PolyPraosState proto) ->
   PolyPraosState proto
 reupdateChainDepStatePolyPraos
-  PraosParams{praosRandomnessStabilisationWindow}
-  ei
   b
   slot
   tcs =
@@ -679,10 +698,6 @@ reupdateChainDepStatePolyPraos
       { praosStateLastSlot = NotOrigin slot
       , praosStateLabNonce = prevHashToNonce (Views.hvPrevHash b)
       , praosStateEvolvingNonce = newEvolvingNonce
-      , praosStateCandidateNonce =
-          if slot +* Duration praosRandomnessStabilisationWindow < firstSlotNextEpoch
-            then newEvolvingNonce
-            else praosStateCandidateNonce cs
       , praosStateOCertCounters =
           Map.insert hk n $ praosStateOCertCounters cs
       , praosStateLeiosAnnouncement =
@@ -696,14 +711,6 @@ reupdateChainDepStatePolyPraos
             (Views.hvLeios b)
       }
    where
-    epochInfoWithErr =
-      hoistEpochInfo
-        (either throw pure . runExcept)
-        ei
-    firstSlotNextEpoch = runIdentity $ do
-      EpochNo currentEpochNo <- epochInfoEpoch epochInfoWithErr slot
-      let nextEpoch = EpochNo $ currentEpochNo + 1
-      epochInfoFirst epochInfoWithErr nextEpoch
     cs = tickedPraosStateChainDepState tcs
     eta = vrfNonceValue (Proxy @c) $ Views.hvVrfRes b
     newEvolvingNonce = praosStateEvolvingNonce cs ⭒ eta

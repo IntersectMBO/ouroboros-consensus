@@ -55,6 +55,7 @@ import Ouroboros.Consensus.Peras.Protocol (PerasLedgerView (..))
 import Ouroboros.Consensus.Protocol.Abstract (ChainDepState, ConsensusConfig)
 import Ouroboros.Consensus.Protocol.PolyPraos (PolyPraosState (..), Ticked (..))
 import Ouroboros.Consensus.Protocol.Praos (LeiosOnly (..), PerasOnly (..), Praos)
+import Ouroboros.Consensus.Protocol.Praos.Common (CandidateNonce (CandidateNonceStillEvolving))
 import qualified Ouroboros.Consensus.Protocol.Praos.Views as Views
 import Ouroboros.Consensus.Protocol.Praos2 (LeiosOnly (..), PerasOnly (..), Praos2)
 import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
@@ -189,7 +190,7 @@ announcingDijkstraState =
       { praosStateLastSlot = At announcingSlot
       , praosStateOCertCounters = Map.empty
       , praosStateEvolvingNonce = NeutralNonce
-      , praosStateCandidateNonce = NeutralNonce
+      , praosStateCandidateNonce = CandidateNonceStillEvolving
       , praosStateEpochNonce = NeutralNonce
       , praosStatePreviousEpochNonce = NeutralNonce
       , praosStateLabNonce = NeutralNonce
@@ -212,7 +213,7 @@ conwayState =
       { praosStateLastSlot = At announcingSlot
       , praosStateOCertCounters = Map.empty
       , praosStateEvolvingNonce = NeutralNonce
-      , praosStateCandidateNonce = NeutralNonce
+      , praosStateCandidateNonce = CandidateNonceStillEvolving
       , praosStateEpochNonce = NeutralNonce
       , praosStatePreviousEpochNonce = NeutralNonce
       , praosStateLabNonce = NeutralNonce

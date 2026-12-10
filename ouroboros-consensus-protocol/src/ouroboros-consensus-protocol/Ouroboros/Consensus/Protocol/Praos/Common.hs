@@ -33,6 +33,8 @@ module Ouroboros.Consensus.Protocol.Praos.Common
     -- * node support
   , PraosCredentialsSource (..)
   , PraosNonces (..)
+  , CandidateNonce (..)
+  , assumeStabilizedCandidateNonce
   , PraosProtocolSupportsNode (..)
   , instantiatePraosCredentials
   ) where
@@ -43,7 +45,15 @@ import qualified Cardano.Crypto.VRF as VRF
 import qualified Cardano.KESAgent.KES.Crypto as Agent
 import Cardano.Ledger.BaseTypes (Nonce)
 import qualified Cardano.Ledger.BaseTypes as SL
-import Cardano.Ledger.Binary (FromCBOR, ToCBOR)
+import Cardano.Ledger.Binary (DecCBOR (..), EncCBOR (..), FromCBOR, ToCBOR)
+import Cardano.Ledger.Binary.Coders
+  ( Decode (..)
+  , Encode (..)
+  , decode
+  , encode
+  , (!>)
+  , (<!)
+  )
 import Cardano.Ledger.Keys (DSIGN, KeyHash, KeyRole (BlockIssuer))
 import qualified Cardano.Ledger.Shelley.API as SL
 import Cardano.Protocol.Crypto (Crypto, KES, VRF)
@@ -54,6 +64,7 @@ import Data.Function (on)
 import Data.Kind (Constraint, Type)
 import Data.Map.Strict (Map)
 import Data.Ord (Down (..))
+import qualified Data.Text as Text
 import Data.Void (Void)
 import Data.Word (Word64)
 import GHC.Generics (Generic)
@@ -342,9 +353,29 @@ instantiatePraosCredentials maxKESEvolutions tr (PraosCredentialsAgent path) = d
     maxKESEvolutions
     (Just $ runKESAgentClient tr path)
 
+data CandidateNonce = CandidateNonceStillEvolving | CandidateNonceStabilized Nonce
+  deriving (Show, Eq, Generic, NoThunks)
+
+instance EncCBOR CandidateNonce where
+  encCBOR =
+    encode . \case
+      CandidateNonceStillEvolving -> Sum CandidateNonceStillEvolving 0
+      CandidateNonceStabilized n -> Sum CandidateNonceStabilized 1 !> To n
+
+instance DecCBOR CandidateNonce where
+  decCBOR = decode $ Summands (Text.pack "CandidateNonce") $ \case
+    0 -> SumD CandidateNonceStillEvolving
+    1 -> SumD CandidateNonceStabilized <! From
+    k -> Invalid k
+
+assumeStabilizedCandidateNonce :: CandidateNonce -> Nonce
+assumeStabilizedCandidateNonce (CandidateNonceStabilized n) = n
+assumeStabilizedCandidateNonce CandidateNonceStillEvolving =
+  error "Candidate nonce is still evolving"
+
 -- | See 'PraosProtocolSupportsNode'
 data PraosNonces = PraosNonces
-  { candidateNonce :: !Nonce
+  { candidateNonce :: !CandidateNonce
   , epochNonce :: !Nonce
   , evolvingNonce :: !Nonce
   , labNonce :: !Nonce
