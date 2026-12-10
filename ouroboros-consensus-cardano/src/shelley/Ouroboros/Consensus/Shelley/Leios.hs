@@ -24,7 +24,8 @@ import qualified Cardano.Ledger.Block as Core
 import qualified Cardano.Ledger.Core as Core
 import Cardano.Ledger.Dijkstra
   ( DijkstraApplyBlock
-  , applyEndorserBlockNoValidationWithEvents
+  , InvalidEndorserBlockReferences (..)
+  , applyEndorserBlockNoValidation
   )
 import qualified Cardano.Ledger.Dijkstra as Dijkstra (DijkstraApplyBlock (..))
 import Cardano.Ledger.Dijkstra.Block.Endorser (EbTransactions (..), EraEndorserBlock (..))
@@ -34,21 +35,26 @@ import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder
   )
 import Cardano.Ledger.Dijkstra.PParams (DijkstraEraPParams)
 import Cardano.Ledger.Dijkstra.Rules (EbPredFailure)
+import qualified Cardano.Ledger.Dijkstra.Rules as Dijkstra
 import Cardano.Ledger.Hashes (EraIndependentTx, SafeHash, extractHash)
 import qualified Cardano.Ledger.Shelley.API as SL
 import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
 import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
+import qualified Control.Exception as Exception
 import qualified Control.State.Transition.Extended as STS
+import Data.Bifoldable (bifoldMap)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Sequence.Strict as StrictSeq
 import qualified Data.Set as Set
 import Data.Typeable (Typeable)
 import Data.Word (Word32)
 import qualified GHC.IsList as IsList
+import GHC.Stack (callStack)
 import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Ledger.Abstract
@@ -192,21 +198,43 @@ applyEraEndorserBlock evs cfg readTables serialised st =
     Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> Right <$> applyEraDecodedEndorserBlock applyLedger readTables eb st
  where
-  -- Apply the transactions without validating them. Throws if the references
-  -- don't match the announcement.
+  -- Without events, call the ledger's 'applyEndorserBlockNoValidation'.
+  -- That function throws its events away, so with events, do the same work
+  -- here: apply the transactions without validating them, keep the events,
+  -- and check the references.
   applyLedger nes eb = case evs of
     OmitLedgerEvents ->
-      applyEndorserBlockNoValidationWithEvents @(Leios.Header StandardCrypto)
-        STS.EPDiscard
-        (shelleyLedgerGlobals cfg)
-        nes
-        eb
+      ( applyEndorserBlockNoValidation @(Leios.Header StandardCrypto)
+          (shelleyLedgerGlobals cfg)
+          nes
+          eb
+      , []
+      )
     ComputeLedgerEvents ->
-      applyEndorserBlockNoValidationWithEvents @(Leios.Header StandardCrypto)
-        STS.EPReturn
-        (shelleyLedgerGlobals cfg)
-        nes
-        eb
+      let (nes', events) = applyEbTxsUnchecked evs (shelleyLedgerGlobals cfg) nes eb
+       in case invalidReferences nes eb of
+            Nothing -> (nes', events)
+            Just failures -> Exception.throw $ InvalidEndorserBlockReferences failures callStack
+
+  -- The checks of the ledger's 'applyEndorserBlockNoValidation', copied from it,
+  -- which the @EB@ rule skips without validation. Keep them in step with it.
+  --
+  -- TODO: drop this copy once the ledger has a version of
+  -- 'applyEndorserBlockNoValidation' that returns the events.
+  invalidReferences nes eb =
+    let refs = eb ^. referencesEndorserBlockL
+     in case SL.strictMaybeToMaybe (nes ^. SL.nesEsL . SL.esLStateL . SL.lsLastEbAnnouncementL) of
+          Nothing ->
+            Just $
+              Dijkstra.EbWasNotAnnouncedInEB (Dijkstra.EbWasNotAnnounced $ Core.hashAnnotated refs) NE.:| []
+          Just announcement ->
+            -- The failures, if any. This is 'failureToMaybe' from
+            -- validation-selective, which this package does not depend on.
+            bifoldMap Just (const Nothing) $
+              Dijkstra.validateEbReferences
+                (nes ^. SL.nesEsL . SL.curPParamsEpochStateL)
+                announcement
+                refs
 
 -- | 'applyInlinedEndorserBlockTxs' in an era with endorser blocks, for a block
 -- that certifies one.
