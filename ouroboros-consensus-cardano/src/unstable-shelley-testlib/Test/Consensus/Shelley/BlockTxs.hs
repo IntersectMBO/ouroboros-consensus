@@ -1,10 +1,6 @@
 {-# LANGUAGE DataKinds #-}
-{-# LANGUAGE DeriveGeneric #-}
-{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving #-}
-{-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
@@ -27,21 +23,14 @@ import Cardano.Ledger.MempoolTx.Internal (MempoolTx (UnsafeMkMempoolTx))
 import Cardano.Ledger.Shelley (ShelleyEra)
 import qualified Cardano.Ledger.Shelley.API as SL
 import Data.Foldable (toList)
-import GHC.Generics (Generic)
 import Lens.Micro ((.~), (^.))
-import NoThunks.Class (NoThunks)
 import Ouroboros.Consensus.Shelley.Eras (ShelleyBasedEra)
-import Ouroboros.Consensus.Shelley.Ledger (ShelleyBlock (..), mkShelleyTx)
-import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
-
-newtype instance GenBlockTx (ShelleyBlock proto era) = ShelleyBlockTx (Tx TopTx era)
-  deriving stock Generic
-
-deriving instance ShelleyBasedEra era => Eq (GenBlockTx (ShelleyBlock proto era))
-
-deriving instance ShelleyBasedEra era => Show (GenBlockTx (ShelleyBlock proto era))
-
-deriving newtype instance ShelleyBasedEra era => NoThunks (GenBlockTx (ShelleyBlock proto era))
+import Ouroboros.Consensus.Shelley.Ledger
+  ( GenBlockTx (ShelleyBlockTx)
+  , ShelleyBlock (..)
+  , mkShelleyTx
+  )
+import Test.Util.BlockTxs (HasBlockTxs (..))
 
 instance (ShelleyBasedEra era, EraBlockTxToMempoolTx era) => HasBlockTxs (ShelleyBlock proto era) where
   extractTxs =

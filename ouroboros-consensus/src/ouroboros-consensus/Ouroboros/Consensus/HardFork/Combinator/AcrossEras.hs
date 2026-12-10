@@ -37,6 +37,7 @@ module Ouroboros.Consensus.HardFork.Combinator.AcrossEras
   , OneEraEnvelopeErr (..)
   , OneEraForgeStateInfo (..)
   , OneEraForgeStateUpdateError (..)
+  , OneEraGenBlockTx (..)
   , OneEraGenTx (..)
   , OneEraGenTxId (..)
   , OneEraHash (..)
@@ -199,6 +200,7 @@ newtype OneEraCannotForge xs = OneEraCannotForge {getOneEraCannotForge :: NS Wra
 newtype OneEraEnvelopeErr xs = OneEraEnvelopeErr {getOneEraEnvelopeErr :: NS WrapEnvelopeErr xs}
 newtype OneEraForgeStateInfo xs = OneEraForgeStateInfo {getOneEraForgeStateInfo :: NS WrapForgeStateInfo xs}
 newtype OneEraForgeStateUpdateError xs = OneEraForgeStateUpdateError {getOneEraForgeStateUpdateError :: NS WrapForgeStateUpdateError xs}
+newtype OneEraGenBlockTx xs = OneEraGenBlockTx {getOneEraGenBlockTx :: NS GenBlockTx xs}
 newtype OneEraGenTx xs = OneEraGenTx {getOneEraGenTx :: NS GenTx xs}
 newtype OneEraGenTxId xs = OneEraGenTxId {getOneEraGenTxId :: NS WrapGenTxId xs}
 newtype OneEraHeader xs = OneEraHeader {getOneEraHeader :: NS Header xs}

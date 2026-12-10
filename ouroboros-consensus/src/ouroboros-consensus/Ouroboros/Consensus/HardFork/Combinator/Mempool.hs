@@ -15,7 +15,8 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Ouroboros.Consensus.HardFork.Combinator.Mempool
-  ( GenTx (..)
+  ( GenBlockTx (..)
+  , GenTx (..)
   , HardForkApplyTxErr (..)
   , TxId (..)
   , Validated (..)
@@ -83,6 +84,11 @@ newtype instance GenTx (HardForkBlock xs) = HardForkGenTx
   }
   deriving (Eq, Generic, Show)
   deriving anyclass NoThunks
+
+-- | Full transactions retain the era of the block they were extracted from.
+newtype instance GenBlockTx (HardForkBlock xs) = HardForkGenBlockTx
+  { getHardForkGenBlockTx :: OneEraGenBlockTx xs
+  }
 
 newtype instance Validated (GenTx (HardForkBlock xs)) = HardForkValidatedGenTx
   { getHardForkValidatedGenTx :: OneEraValidatedGenTx xs

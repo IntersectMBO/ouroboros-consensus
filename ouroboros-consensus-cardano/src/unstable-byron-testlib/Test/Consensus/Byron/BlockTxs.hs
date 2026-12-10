@@ -15,12 +15,8 @@ import qualified Cardano.Chain.Update as Update
 import Data.Maybe (maybeToList)
 import Data.Word (Word64)
 import Ouroboros.Consensus.Byron.Ledger.Block (ByronBlock (..))
-import Ouroboros.Consensus.Byron.Ledger.Mempool (GenTx, fromMempoolPayload)
-import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
-
--- Byron uses the same payloads in blocks and submissions.
-newtype instance GenBlockTx ByronBlock = ByronBlockTx (GenTx ByronBlock)
-  deriving (Eq, Show)
+import Ouroboros.Consensus.Byron.Ledger.Mempool (GenBlockTx (ByronBlockTx), fromMempoolPayload)
+import Test.Util.BlockTxs (HasBlockTxs (..))
 
 instance HasBlockTxs ByronBlock where
   extractTxs blk = case byronBlockRaw blk of

@@ -23,6 +23,7 @@ module Ouroboros.Consensus.Ledger.SupportsMempool
   , InputTxDiffs
   , ConvertRawTxId (..)
   , GenTx
+  , GenBlockTx
   , GenTxId
   , HasByteSize (..)
   , HasTxId (..)
@@ -83,6 +84,15 @@ import Ouroboros.Network.SizeInBytes as Network
 -- also other kinds of things such as update proposals, delegations, etc.
 type GenTx :: Type -> Type
 data family GenTx blk
+
+-- | A full generalized transaction as it appears in a block.
+--
+-- This keeps the block representation, including a producer's phase-2 validity
+-- flag. Converting to 'GenTx' selects submission semantics, which may discard
+-- such information. This type does not assert that the transaction or its
+-- containing block has been validated.
+type GenBlockTx :: Type -> Type
+data family GenBlockTx blk
 
 -- | Updating the ledger with a single transaction may result in a different
 -- error type as when updating it with a block

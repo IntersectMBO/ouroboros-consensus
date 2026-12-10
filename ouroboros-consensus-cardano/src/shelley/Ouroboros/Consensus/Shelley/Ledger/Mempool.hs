@@ -26,6 +26,7 @@
 -- ouroboros-consensus; ouroboros-consensus-cardano should just be "glue code".
 module Ouroboros.Consensus.Shelley.Ledger.Mempool
   ( GenTx (..)
+  , GenBlockTx (..)
   , SL.ApplyTxError (..)
   , TxId (..)
   , DijkstraEbMeasure (..)
@@ -141,6 +142,15 @@ import Ouroboros.Network.Tx (HasRawTxId (..))
 
 data instance GenTx (ShelleyBlock proto era) = ShelleyTx !SL.TxId !(SL.MempoolTx era)
   deriving stock Generic
+
+newtype instance GenBlockTx (ShelleyBlock proto era) = ShelleyBlockTx (Tx TopTx era)
+  deriving stock Generic
+
+deriving instance ShelleyBasedEra era => Eq (GenBlockTx (ShelleyBlock proto era))
+
+deriving instance ShelleyBasedEra era => Show (GenBlockTx (ShelleyBlock proto era))
+
+deriving newtype instance ShelleyBasedEra era => NoThunks (GenBlockTx (ShelleyBlock proto era))
 
 deriving instance ShelleyBasedEra era => NoThunks (GenTx (ShelleyBlock proto era))
 

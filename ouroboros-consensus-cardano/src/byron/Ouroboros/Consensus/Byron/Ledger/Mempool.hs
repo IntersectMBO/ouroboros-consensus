@@ -13,6 +13,7 @@
 module Ouroboros.Consensus.Byron.Ledger.Mempool
   ( -- * Mempool integration
     GenTx (..)
+  , GenBlockTx (..)
   , TxId (..)
   , Validated (..)
 
@@ -103,6 +104,10 @@ data instance GenTx ByronBlock
   deriving NoThunks via InspectHeapNamed "GenTx ByronBlock" (GenTx ByronBlock)
 
 instance ShowProxy (GenTx ByronBlock)
+
+-- Byron uses the same payloads in blocks and submissions.
+newtype instance GenBlockTx ByronBlock = ByronBlockTx (GenTx ByronBlock)
+  deriving (Eq, Show)
 
 newtype instance Validated (GenTx ByronBlock) = ValidatedByronTx
   { forgetValidatedByronTx :: GenTx ByronBlock

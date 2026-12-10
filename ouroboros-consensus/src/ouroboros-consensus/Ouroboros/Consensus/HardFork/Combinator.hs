@@ -12,6 +12,7 @@ import Ouroboros.Consensus.HardFork.Combinator.AcrossEras as X
   ( MismatchEraInfo (..)
   , OneEraApplyTxErr (..)
   , OneEraBlock (..)
+  , OneEraGenBlockTx (..)
   , OneEraGenTx (..)
   , OneEraGenTxId (..)
   , OneEraHash (..)

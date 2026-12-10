@@ -113,7 +113,7 @@ import Ouroboros.Network.Block
   )
 import Ouroboros.Network.Magic
 import Test.Cardano.Slotting.Numeric ()
-import Test.Util.BlockTxs (GenBlockTx, HasBlockTxs (..))
+import Test.Util.BlockTxs (HasBlockTxs (..))
 import Test.Util.Time (dawnOfTime)
 
 {-------------------------------------------------------------------------------

@@ -1993,7 +1993,6 @@ library unstable-shelley-testlib
     kes-agent:{crypto, kes-agent},
     microlens,
     mtl,
-    nothunks,
     ouroboros-consensus:{cardano, ouroboros-consensus, protocol, unstable-consensus-testlib, unstable-diffusion-testlib, unstable-protocol-testlib},
     ouroboros-network:api,
     QuickCheck,

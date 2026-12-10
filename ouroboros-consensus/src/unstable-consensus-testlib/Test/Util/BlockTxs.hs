@@ -1,7 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
@@ -18,28 +17,19 @@ module Test.Util.BlockTxs
   , OneEraGenBlockTx (..)
   ) where
 
-import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
 import Data.SOP.BasicFunctors (I (..), K (..), unI)
 import Data.SOP.Constraint (All)
 import Data.SOP.Index (Index, hcimap, injectNS)
-import Data.SOP.Strict (NS (..), hcmap, hcollapse)
+import Data.SOP.Strict (hcmap, hcollapse)
 import Ouroboros.Consensus.HardFork.Combinator
-  ( GenTx (HardForkGenTx)
+  ( GenBlockTx (..)
+  , GenTx (HardForkGenTx)
   , HardForkBlock (..)
   , OneEraBlock (..)
+  , OneEraGenBlockTx (..)
   , OneEraGenTx (..)
   )
-import Ouroboros.Consensus.HardFork.Combinator.Embed.Unary (Isomorphic (..))
-
--- | A full generalized transaction as it appears in a block.
---
--- This keeps the block representation, including a producer's phase-2 validity
--- flag. Converting to 'GenTx' selects submission semantics, which may discard
--- such information. This type does not assert that the transaction or its
--- containing block has been validated.
-type GenBlockTx :: Type -> Type
-data family GenBlockTx blk
 
 -- | The transactions of a block, and how to resubmit one to a mempool.
 class HasBlockTxs blk where
@@ -54,13 +44,6 @@ class HasBlockTxs blk where
 {-------------------------------------------------------------------------------
   Hard fork combinator
 -------------------------------------------------------------------------------}
-
-newtype OneEraGenBlockTx xs = OneEraGenBlockTx {getOneEraGenBlockTx :: NS GenBlockTx xs}
-
--- | Full transactions retain the era of the block they were extracted from.
-newtype instance GenBlockTx (HardForkBlock xs) = HardForkGenBlockTx
-  { getHardForkGenBlockTx :: OneEraGenBlockTx xs
-  }
 
 instance All HasBlockTxs xs => HasBlockTxs (HardForkBlock xs) where
   extractTxs =
@@ -82,7 +65,3 @@ instance All HasBlockTxs xs => HasBlockTxs (HardForkBlock xs) where
       . hcmap (Proxy @HasBlockTxs) blockTxToMempoolTx
       . getOneEraGenBlockTx
       . getHardForkGenBlockTx
-
-instance Isomorphic GenBlockTx where
-  project (HardForkGenBlockTx (OneEraGenBlockTx (Z tx))) = tx
-  inject = HardForkGenBlockTx . OneEraGenBlockTx . Z
