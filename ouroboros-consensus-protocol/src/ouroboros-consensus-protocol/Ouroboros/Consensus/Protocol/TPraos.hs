@@ -501,7 +501,7 @@ meetsLeaderThreshold
 
 -- | Crossing between eras that both run this protocol changes nothing.
 instance TranslateProto (TPraos c) (TPraos c) era where
-  translateLedgerView _prx _ctx = id
+  translateLedgerView _prx _ctx _maxTxSize = id
   translateChainDepState _ = id
 
 {-------------------------------------------------------------------------------

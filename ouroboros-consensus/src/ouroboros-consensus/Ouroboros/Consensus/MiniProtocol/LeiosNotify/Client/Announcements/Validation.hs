@@ -288,7 +288,7 @@ validateAnnouncementHeader cfg extLedger ancHdr = do
 -- | The ledger's bounds on an endorser block, given the Leios part of its
 -- ledger view: an era without Leios admits none.
 ebBoundsOf :: Maybe LeiosLedgerView -> LeiosEbByteSizes SizeLimit
-ebBoundsOf = maybe (MkLeiosEbByteSizes 0 0) leiosEbByteSizeBounds
+ebBoundsOf = maybe (MkLeiosEbByteSizes 0 0 0) leiosEbByteSizeBounds
 
 -- | Validate a relayed announcement, after the peer's per-election counting
 -- checks have passed.

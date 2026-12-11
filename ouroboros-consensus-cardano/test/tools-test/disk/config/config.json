@@ -107,7 +107,7 @@
         },
         "Testing": {
             "DijkstraGenesisFile": "dijkstra-genesis.json",
-            "DijkstraGenesisHash": "2a541fc3b322b39c271a159a4f73e9d53a0ce0c09a6f1729c5fc11ca9e273879",
+            "DijkstraGenesisHash": "b2e953f038e582913789f7d27e2b0a1bc20292461cc945e13ff1fb8818a818be",
             "TestAllegraHardForkAtEpoch": 0,
             "TestAlonzoHardForkAtEpoch": 0,
             "TestBabbageHardForkAtEpoch": 0,

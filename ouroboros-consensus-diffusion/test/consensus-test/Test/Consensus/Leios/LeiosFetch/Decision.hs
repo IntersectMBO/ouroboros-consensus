@@ -308,7 +308,7 @@ test_noRefetchOversized =
     & onOutstanding
       (acquireEbBody (point 1 'a') Jobs.emptyJobPool)
     & offersBody peerA [point 1 'a']
-    & runIterationWith (\_slot -> Right (idLeiosEbByteSizesLimit (MkLeiosEbByteSizes 1024 5000)))
+    & runIterationWith (\_slot -> Right (idLeiosEbByteSizesLimit (MkLeiosEbByteSizes 1024 maxBound 5000)))
     & assertNoRequests
 
 -- | A peer offers only the body, with no bounds of its own, at a slot beyond the

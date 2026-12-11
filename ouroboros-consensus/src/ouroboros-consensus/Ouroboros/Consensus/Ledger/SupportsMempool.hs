@@ -277,9 +277,6 @@ class
   -- the returned values are memoized rather than a fresh copy, as @'GenTx blk'@
   -- does starting from the Dijkstra era.
   --
-  -- TODO that assumption is false for the bytes half even in Dijkstra until PR
-  -- https://github.com/IntersectMBO/cardano-ledger/pull/6307 merges.
-  --
   -- WARNING The hash returned here is /not/ the hash inside of 'GenTxId'. It is
   -- the @Leios.'Ouroboros.Consensus.Leios.Types.TxHash'@ instead (inlined here
   -- only due to an import cycle). See that type for why it's different.

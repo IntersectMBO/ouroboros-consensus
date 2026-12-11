@@ -716,15 +716,17 @@ completeTxRequest peer (MkLeiosBlockTxsRequest point jobs) o =
 -- is never made to that peer, so each cap must be at least the largest body the
 -- node fetches ('Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize')
 -- and the largest job (the larger of 'maxJobBytesSize' and the ledger's
--- @maxTxSize@).
+-- @maxTxSize@ plus the serialization allowance in the body's byte bounds).
 --
 -- 'maxJobBytesSize' and 'maxRequestBytesSize' are technically soft, but
 -- effectively hard because of the current protocol parameters. A transaction
 -- larger than 'maxJobBytesSize' forms a job by itself, and a job larger than
 -- 'maxRequestBytesSize' forms a request by itself. Neither happens while the
--- ledger's @maxTxSize@ is at most 'maxJobBytesSize' and that is at most
--- 'maxRequestBytesSize': the current constitution's guardrails cap @maxTxSize@
--- at 32,768 bytes (MTS-01), in Dijkstra as in Conway, and the defaults here
+-- body's per-transaction byte bound is at most 'maxJobBytesSize' and that
+-- is at most 'maxRequestBytesSize'. The body handler checks that bound before
+-- creating jobs. The current constitution's guardrails cap @maxTxSize@
+-- at 32,768 bytes (MTS-01), in Dijkstra as in Conway; even with the small
+-- serialization allowance, this fits the defaults here, which
 -- are 64 KiB and 500 kB. 'maxJobTxCount' is hard.
 data LeiosFetchStaticEnv = MkLeiosFetchStaticEnv
   { maxRequestedBytesSizePerPeer :: BytesSize
