@@ -83,7 +83,7 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
  where
   computeSnapshot = do
     is@IS{isTip, isTxValues, isLastTicketNo} <-
-      atomically $ readTMVar mpEnvStateVar
+      atomically $ readSVarSTM mpEnvStateVar
     let resolveValues
           | pointHash isTip == castHash (getTipHash tickedLedgerSt) =
               -- We are looking for a snapshot on the mempool's own tip: every
