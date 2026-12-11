@@ -47,8 +47,11 @@ import qualified Cardano.Protocol.TPraos.API as SL
 import Codec.CBOR.Decoding
 import Codec.CBOR.Encoding
 import Control.Monad (guard)
-import Control.Monad.Except (runExcept, throwError)
+import Control.Monad.Except (throwError)
+import Control.Monad.Reader (runReader)
+import Control.State.Transition.Extended (TRC (TRC), applySTS)
 import Data.Coerce
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.MemPack
 import Data.SOP.BasicFunctors
@@ -60,14 +63,13 @@ import qualified Data.SOP.Tails as Tails
 import qualified Data.SOP.Telescope as Telescope
 import qualified Data.Text as T (pack)
 import Data.Typeable
-import Data.Void (Void)
+import Data.Void (Void, absurd)
 import Data.Word
 import Lens.Micro ((^.))
 import NoThunks.Class
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Forecast
-import qualified Ouroboros.Consensus.Forecast as Forecast
 import Ouroboros.Consensus.HardFork.Combinator hiding
   ( translateChainDepState
   )
@@ -79,7 +81,7 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool (TxLimits)
 import Ouroboros.Consensus.Ledger.SupportsProtocol
   ( LedgerSupportsProtocol
-  , ledgerViewForecastAt
+  , ledgerViewAtTip
   )
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.Run (SerialiseNodeToNodeConstraints)
@@ -302,6 +304,7 @@ crossEraForecastAcrossShelley ::
   forall eraFrom eraTo protoFrom protoTo.
   ( TranslateProto protoFrom protoTo eraTo
   , LedgerSupportsProtocol (ShelleyBlock protoFrom eraFrom)
+  , SL.EraForecast eraFrom
   ) =>
   RequiringBoth
     WrapLedgerConfig
@@ -315,6 +318,7 @@ forecastAcrossShelley ::
   forall protoFrom protoTo eraFrom eraTo mk.
   ( TranslateProto protoFrom protoTo eraTo
   , LedgerSupportsProtocol (ShelleyBlock protoFrom eraFrom)
+  , SL.EraForecast eraFrom
   ) =>
   ShelleyLedgerConfig eraFrom ->
   ShelleyLedgerConfig eraTo ->
@@ -325,37 +329,58 @@ forecastAcrossShelley ::
   LedgerState (ShelleyBlock protoFrom eraFrom) mk ->
   Except OutsideForecastRange (WrapLedgerView (ShelleyBlock protoTo eraTo))
 forecastAcrossShelley cfgFrom cfgTo transition forecastFor ledgerStateFrom
-  | forecastFor < maxFor =
-      return $ futureLedgerView forecastFor
+  | forecastFor >= maxFor = outsideForecastRange maxFor
   | otherwise =
-      throwError $
-        OutsideForecastRange
-          { outsideForecastAt = ledgerTipSlot ledgerStateFrom
-          , outsideForecastMaxFor = maxFor
-          , outsideForecastFor = forecastFor
-          }
- where
-  -- \| 'SL.futureLedgerView' imposes its own bounds. Those bounds could
-  -- /exceed/ the 'maxFor' we have computed, but should never be /less/.
-  futureLedgerView :: SlotNo -> WrapLedgerView (ShelleyBlock protoTo era)
-  futureLedgerView =
-    WrapLedgerView
-      . either
-        (\e -> error ("futureLedgerView failed: " <> show e))
-        ( translateLedgerView
+      return $
+        WrapLedgerView $
+          translateLedgerView
             (Proxy @(protoFrom, protoTo, eraTo))
             (shelleyLedgerTranslationContext cfgTo)
-        )
-      . runExcept
-      . Forecast.forecastFor (ledgerViewForecastAt cfgFrom ledgerStateFrom)
+            (getPParams (shelleyLedgerState forecastState) ^. SL.ppMaxTxSizeL)
+            (ledgerViewAtTip cfgFrom forecastState)
+ where
+  at = ledgerTipSlot ledgerStateFrom
+  globals = shelleyLedgerGlobals cfgFrom
 
-  -- Exclusive upper bound
+  outsideForecastRange bound =
+    throwError $
+      OutsideForecastRange
+        { outsideForecastAt = at
+        , outsideForecastMaxFor = bound
+        , outsideForecastFor = forecastFor
+        }
+
+  -- The normal 'ledgerViewForecastAt' returns only the protocol view, which
+  -- lacks maxTxSize before Leios. It hides the forecast-ticked NewEpochState,
+  -- so using it would require a second TICKF to read maxTxSize. Tick once here
+  -- and share that state between the protocol view and maxTxSize instead.
+  --
+  -- TODO One way to avoid extracting maxTxSize separately here is to add it
+  -- to the older era's 'LedgerView'. This also requires an upstream ledger
+  -- change.
+  --
+  -- 'ledgerViewAtTip' projects only the underlying NewEpochState, without
+  -- ticking again. As in 'ledgerViewForecastAt', a query at the tip needs no tick.
+  forecastState :: LedgerState (ShelleyBlock protoFrom eraFrom) mk
+  forecastState
+    | NotOrigin forecastFor == at = ledgerStateFrom
+    | otherwise =
+        ledgerStateFrom
+          { shelleyLedgerState =
+              either (absurd . NE.head) id $
+                flip runReader globals $
+                  applySTS @(SL.EraRule "TICKF" eraFrom) $
+                    TRC ((), shelleyLedgerState ledgerStateFrom, forecastFor)
+          }
+
+  -- Exclusive cross-era upper bound. This already accounts for possible
+  -- blocks in both eras.
   maxFor :: SlotNo
   maxFor =
     crossEraForecastBound
-      (ledgerTipSlot ledgerStateFrom)
+      at
       (boundSlot transition)
-      (SL.stabilityWindow (shelleyLedgerGlobals cfgFrom))
+      (SL.stabilityWindow globals)
       (SL.stabilityWindow (shelleyLedgerGlobals cfgTo))
 
 {-------------------------------------------------------------------------------

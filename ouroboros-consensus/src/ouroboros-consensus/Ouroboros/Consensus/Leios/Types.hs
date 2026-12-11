@@ -126,7 +126,7 @@ import Control.Monad (when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Foldable (toList)
+import Data.Foldable (foldl', toList)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
@@ -526,8 +526,8 @@ encodeEndorserBlockSize :: EndorserBlock -> BytesSize
 encodeEndorserBlockSize (MkEndorserBlock references) = fromIntegral $ originalBytesSize references
 
 -- | The byte sizes of an endorser block that the ledger bounds: its body's,
--- and the total of the transactions it references. The index says whether
--- these are the ledger's limits, as of a slot, which LeiosFetch holds an
+-- and the largest and total sizes of the transactions it references. The index
+-- says whether these are the ledger's limits, as of a slot, which LeiosFetch holds an
 -- endorser block to, or an endorser block's actual sizes.
 --
 -- The ledger bounds an endorser block in other ways too, such as the most
@@ -537,6 +537,9 @@ encodeEndorserBlockSize (MkEndorserBlock references) = fromIntegral $ originalBy
 data LeiosEbByteSizes (r :: SizeRole) = MkLeiosEbByteSizes
   { lebBodySize :: !BytesSize
   -- ^ the size of the body, as 'encodeEndorserBlock' encodes it
+  , lebMaxSizeOfReferencedTx :: !Word64
+  -- ^ the largest serialized transaction the body references, or zero for an
+  -- empty body.
   , lebTxsSize :: !Word64
   -- ^ the total size of the transactions the body references. We use Word64 so
   -- we can always safely compute this, /even for invalid EBs/. Our CBOR
@@ -557,6 +560,7 @@ leiosEbByteSizes :: EndorserBlock -> LeiosEbByteSizes SizeActual
 leiosEbByteSizes eb =
   MkLeiosEbByteSizes
     (encodeEndorserBlockSize eb)
+    (foldl' (\largest (_txHash, size) -> max largest (fromIntegral size)) 0 (endorserBlockReferences eb))
     (sum [fromIntegral size | (_txHash, size) <- endorserBlockReferences eb])
 
 -- | 'id', to fix the index where a 'LeiosEbByteSizes' is built and nothing else
