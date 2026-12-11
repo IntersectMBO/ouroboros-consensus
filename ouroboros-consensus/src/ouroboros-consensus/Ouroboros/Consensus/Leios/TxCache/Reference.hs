@@ -24,10 +24,6 @@
 --
 --   * @v@ is what we record for a tx that has been applied. Kept polymorphic so
 --     the index is not coupled to any ledger type.
---
---   * @b@ is the body taken in at a point. It must at least carry the body's
---     'TxHash'es, via 'ReferencesTxsByHash', so eviction can find its txs
---     without touching storage.
 module Ouroboros.Consensus.Leios.TxCache.Reference
   ( -- * Index
     LeiosTxCacheIndex (..)
@@ -35,39 +31,40 @@ module Ouroboros.Consensus.Leios.TxCache.Reference
   , emptyLeiosTxCacheIndex
 
     -- * Operations
-  , evictOlderThanFoldl'
-  , insertBodyAndFoldl'
+  , evictOlderThan
+  , insertBody
   , insertLandedTx
   , lookupTx
   , lookupTxLocation
   ) where
 
 import Cardano.Slotting.Slot (SlotNo (..))
+import qualified Data.List as List
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
 import Data.Set (Set)
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LeiosTxCacheInsertBodySummary (..)
-  , ReferencesTxsByHash (..)
   , TxArrivalPrior (..)
   , TxState (..)
   , maxLeiosPointCount
   )
 import Ouroboros.Consensus.Leios.Types
-  ( BytesSize
+  ( EndorserBlock
   , LeiosPoint (..)
   , TxHash
   , TxLocation (..)
   , TxOffset
+  , endorserBlockReferences
   )
 
 -- | The index.
-data LeiosTxCacheIndex a v b = MkLeiosTxCacheIndex
+data LeiosTxCacheIndex a v = MkLeiosTxCacheIndex
   { prunedSlot :: !SlotNo
-  -- ^ The greatest slot 'evictOlderThanFoldl'' has pruned to (monotonically
+  -- ^ The greatest slot 'evictOlderThan' has pruned to (monotonically
   -- non-decreasing; 'SlotNo' @0@ until the first prune)
-  , pointState :: !(Map LeiosPoint b)
+  , pointState :: !(Map LeiosPoint [TxHash])
   -- ^ The retained points, each with the body taken in at it. Two points of
   -- one EB are two entries, each with its own copy of the body.
   --
@@ -90,7 +87,7 @@ data TrackedTx a v = MkTrackedTx
   -- that point's body.
   }
 
-emptyLeiosTxCacheIndex :: LeiosTxCacheIndex a v b
+emptyLeiosTxCacheIndex :: LeiosTxCacheIndex a v
 emptyLeiosTxCacheIndex =
   MkLeiosTxCacheIndex
     { prunedSlot = SlotNo 0
@@ -103,62 +100,51 @@ emptyLeiosTxCacheIndex =
 -------------------------------------------------------------------------------}
 
 -- | Evict every retained point whose slot is strictly older than the boundary,
--- oldest first, as 'insertBodyAndFoldl'' evicts the oldest point. Returns the
--- evicted points, and folds over the txs forgotten with them, walking each
--- evicted body from its first tx to its last and visiting each forgotten tx
--- once: at its first offset in the body of its youngest reference. Advances
--- 'prunedSlot' to the boundary (monotonically), after which
--- 'insertBodyAndFoldl'' retains no point that old.
-evictOlderThanFoldl' ::
-  ReferencesTxsByHash b =>
+-- oldest first, as 'insertBody' evicts the oldest point. Returns the evicted
+-- points. Advances 'prunedSlot' to the boundary (monotonically), after which
+-- 'insertBody' retains no point that old.
+evictOlderThan ::
   SlotNo ->
-  w ->
-  (w -> TxHash -> w) ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, Set LeiosPoint, w)
-evictOlderThanFoldl' boundary nil snoc idx =
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, Set LeiosPoint)
+evictOlderThan boundary idx =
   ( idx{prunedSlot = pruned, pointState = kept, txState = txState'}
   , Map.keysSet old
-  , w
   )
  where
   pruned = max (prunedSlot idx) boundary
   (old, kept) = Map.spanAntitone ((< pruned) . pointSlotNo) (pointState idx)
-  (txState', w) =
-    Map.foldlWithKey'
-      (\(!ts, !acc) point body -> releasePoint point body acc snoc ts)
-      (txState idx, nil)
-      old
+  txState' = Map.foldlWithKey' (\ts point body -> releasePoint point body ts) (txState idx) old
 
 -- | Evict the oldest retained point if 'maxLeiosPointCount' are retained.
 evictOldestIfFull ::
-  ReferencesTxsByHash b =>
-  LeiosTxCacheIndex a v b ->
-  LeiosTxCacheIndex a v b
+  LeiosTxCacheIndex a v ->
+  LeiosTxCacheIndex a v
 evictOldestIfFull idx = case Map.minViewWithKey (pointState idx) of
   Just ((oldest, body), rest)
     | Map.size (pointState idx) >= maxLeiosPointCount ->
-        idx{pointState = rest, txState = fst (releasePoint oldest body () (\() _txh -> ()) (txState idx))}
+        idx{pointState = rest, txState = releasePoint oldest body (txState idx)}
   _ -> idx
+
+-- | The hashes of the txs this body references, in body order.
+txReferences :: EndorserBlock -> [TxHash]
+txReferences = map fst . endorserBlockReferences
 
 -- | Forget what the index holds because of the oldest retained point, which is
 -- being evicted: each tx of its body whose youngest reference it is, and each
--- location at it. Folds over the txs it forgets, in body order.
+-- location at it.
 releasePoint ::
-  ReferencesTxsByHash b =>
   LeiosPoint ->
-  b ->
-  w ->
-  (w -> TxHash -> w) ->
+  [TxHash] ->
   Map TxHash (TrackedTx a v) ->
-  (Map TxHash (TrackedTx a v), w)
-releasePoint point body nil snoc ts0 = foldTxReferences step (ts0, nil) body
+  Map TxHash (TrackedTx a v)
+releasePoint point body ts0 = List.foldl' step ts0 body
  where
-  step (!ts, !w) txh _sz = case Map.lookup txh ts of
-    Nothing -> (ts, w)
+  step !ts txh = case Map.lookup txh ts of
+    Nothing -> ts
     Just tt
-      | ttYoungestReference tt == point -> (Map.delete txh ts, snoc w txh)
-      | otherwise -> (Map.insert txh tt{ttLocation = elsewhere (ttLocation tt)} ts, w)
+      | ttYoungestReference tt == point -> Map.delete txh ts
+      | otherwise -> Map.insert txh tt{ttLocation = elsewhere (ttLocation tt)} ts
   elsewhere = \case
     SJust (MkTxLocation src _off) | src == point -> SNothing
     loc -> loc
@@ -167,24 +153,21 @@ releasePoint point body nil snoc ts0 = foldTxReferences step (ts0, nil) body
 -- the body references that the index holds, if it is younger, and summarise
 -- that. A no-op when the point is already retained, when it is strictly older
 -- than 'prunedSlot' (one the cache has already been pruned past; see
--- 'evictOlderThanFoldl''), or when 'maxLeiosPointCount' points are retained and
--- it is older than all of them. Otherwise, when 'maxLeiosPointCount' points are
+-- 'evictOlderThan'), or when 'maxLeiosPointCount' points are retained and it is
+-- older than all of them. Otherwise, when 'maxLeiosPointCount' points are
 -- retained, it first evicts the oldest (least slot, then least EB hash).
 --
--- Either way, fold over its txs with their locations, as they are after any
--- eviction and before the insertion.
-insertBodyAndFoldl' ::
-  ReferencesTxsByHash b =>
+-- Either way, also return the locations of its txs, by offset, as they are
+-- after any eviction and before the insertion.
+insertBody ::
   -- | The capacity to report as 'ibsCacheCapacity'; the pure index has no
   -- allocation of its own, so callers pass the production table's.
   Int ->
   LeiosPoint ->
-  b ->
-  w ->
-  (w -> TxOffset -> TxHash -> BytesSize -> Maybe TxLocation -> w) ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, (Maybe LeiosTxCacheInsertBodySummary, w))
-insertBodyAndFoldl' capacity point body nil snoc idx
+  EndorserBlock ->
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, (Maybe LeiosTxCacheInsertBodySummary, Map TxOffset TxLocation))
+insertBody capacity point eb idx
   | pointSlotNo point < prunedSlot idx = ignore
   | Map.member point (pointState idx) = ignore
   | Map.size (pointState idx) >= maxLeiosPointCount
@@ -193,21 +176,21 @@ insertBodyAndFoldl' capacity point body nil snoc idx
   | otherwise =
       ( idx1
           { pointState = Map.insert point body (pointState idx1)
-          , txState = foldTxReferences (\ts txh _sz -> Map.adjust younger txh ts) (txState idx1) body
+          , txState = List.foldl' (\ts txh -> Map.adjust younger txh ts) (txState idx1) body
           }
-      , (Just (summarise capacity body idx1), locateTxs body nil snoc idx1)
+      , (Just (summarise capacity body idx1), locateTxs body idx1)
       )
  where
-  ignore = (idx, (Nothing, locateTxs body nil snoc idx))
+  body = txReferences eb
+  ignore = (idx, (Nothing, locateTxs body idx))
   idx1 = evictOldestIfFull idx
   younger tt = tt{ttYoungestReference = max point (ttYoungestReference tt)}
 
 -- | Summarise what the index holds of this body's txs.
 summarise ::
-  ReferencesTxsByHash b =>
   Int ->
-  b ->
-  LeiosTxCacheIndex a v b ->
+  [TxHash] ->
+  LeiosTxCacheIndex a v ->
   LeiosTxCacheInsertBodySummary
 summarise capacity body idx =
   MkLeiosTxCacheInsertBodySummary
@@ -218,8 +201,8 @@ summarise capacity body idx =
     , ibsCacheCapacity = capacity
     }
  where
-  (n, acquired, validated) = foldTxReferences count (0, 0, 0) body
-  count (!nn, !aa, !vv) txh _sz = case ttState <$> Map.lookup txh (txState idx) of
+  (n, acquired, validated) = List.foldl' count (0, 0, 0) body
+  count (!nn, !aa, !vv) txh = case ttState <$> Map.lookup txh (txState idx) of
     Nothing -> (nn + 1, aa, vv)
     Just TxInserted{} -> (nn + 1, aa + 1, vv)
     Just TxValidated{} -> (nn + 1, aa + 1, vv + 1)
@@ -239,8 +222,8 @@ insertLandedTx ::
   TxOffset ->
   TxHash ->
   TxState a v ->
-  LeiosTxCacheIndex a v b ->
-  (LeiosTxCacheIndex a v b, TxArrivalPrior)
+  LeiosTxCacheIndex a v ->
+  (LeiosTxCacheIndex a v, TxArrivalPrior)
 insertLandedTx point off txh st idx
   | Map.notMember point (pointState idx) = (idx, TxEvicted)
   | otherwise = (idx{txState = txState'}, prior)
@@ -265,25 +248,21 @@ insertLandedTx point off txh st idx
   merge new@TxInserted{} TxInserted{} = new
 
 -- | The state of this tx, if the index holds it.
-lookupTx :: TxHash -> LeiosTxCacheIndex a v b -> StrictMaybe (TxState a v)
+lookupTx :: TxHash -> LeiosTxCacheIndex a v -> StrictMaybe (TxState a v)
 lookupTx txh idx = maybeToStrictMaybe (ttState <$> Map.lookup txh (txState idx))
 
 -- | Where this tx landed, if it landed at a retained point.
-lookupTxLocation :: TxHash -> LeiosTxCacheIndex a v b -> Maybe TxLocation
+lookupTxLocation :: TxHash -> LeiosTxCacheIndex a v -> Maybe TxLocation
 lookupTxLocation txh idx = strictMaybeToMaybe . ttLocation =<< Map.lookup txh (txState idx)
 
--- | Fold over the txs this body references, each with its location, if the
--- index knows one.
+-- | Where each tx this body references landed, by offset, if the index knows.
 locateTxs ::
-  ReferencesTxsByHash b =>
-  b ->
-  w ->
-  (w -> TxOffset -> TxHash -> BytesSize -> Maybe TxLocation -> w) ->
-  LeiosTxCacheIndex a v b ->
-  w
-locateTxs b nil snoc idx =
-  snd $
-    foldTxReferences
-      (\(!nn, !w) txh sz -> (nn + 1, snoc w nn txh sz (lookupTxLocation txh idx)))
-      (0, nil)
-      b
+  [TxHash] ->
+  LeiosTxCacheIndex a v ->
+  Map TxOffset TxLocation
+locateTxs b idx =
+  Map.fromList
+    [ (off, loc)
+    | (off, txh) <- zip [0 ..] b
+    , Just loc <- [lookupTxLocation txh idx]
+    ]

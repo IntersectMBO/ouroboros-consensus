@@ -21,7 +21,7 @@ import Control.Concurrent.Class.MonadSTM.Strict
   , readTVarIO
   )
 import Control.Exception (try)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Control.Monad.Class.MonadAsync (wait, withAsync)
 import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString.Char8 as BS8
@@ -43,7 +43,6 @@ import Ouroboros.Consensus.Leios.TxCache
   ( LeiosTxCache (..)
   , TxState (..)
   , defaultLeiosTxCacheShift
-  , evictOlderThan
   , newPureLeiosTxCache
   )
 import Ouroboros.Consensus.Leios.Types
@@ -762,7 +761,7 @@ test_noFillsFromPrunedPoint :: Assertion
 test_noFillsFromPrunedPoint = do
   let (point, _eb, _txs) = fixture
       (pointB, _ebB, shared, own) = sharing
-  acquireSharing (\ctx -> evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
+  acquireSharing (\ctx -> void $ evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
     >>= (@?= [AcquiredBody point, AcquiredClosure point, AcquiredBody pointB, AcquiredClosure pointB])
 
 -- | The context, its notifications, and its traces, newest first.

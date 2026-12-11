@@ -18,12 +18,12 @@ import Ouroboros.Consensus.Leios.TxCache.API
 import Ouroboros.Consensus.Leios.Types
 import System.Mem (performGC)
 
-type Cache = LeiosTxCache IO () VersionWord16 PackedEndorserBlock
+type Cache = LeiosTxCache IO () VersionWord16
 
 main :: IO ()
 main = do
   let txs = [txhOf i | i <- [0 .. count - 1]]
-      body = packEndorserBlock $ mkEndorserBlock [(tx, 0) | tx <- txs]
+      body = mkEndorserBlock [(tx, 0) | tx <- txs]
       point = MkLeiosPoint (SlotNo 1) (ebhOf 1)
   slow <- makeSlow 12 11 17 :: IO Cache
   fast <- makeFast 12 11 17 :: IO Cache

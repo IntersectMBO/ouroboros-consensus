@@ -60,10 +60,8 @@ import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
-  , PackedEndorserBlock
   , TxState (..)
   , insertBody
-  , packEndorserBlock
   )
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
@@ -77,7 +75,6 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosTx (..)
   , Serialised (..)
   , TxHash
-  , TxLocation
   , TxOffset
   , deserialiseEndorserBlock
   , encodeEndorserBlockSize
@@ -147,7 +144,7 @@ data LeiosFetchClientContext m peer = MkLeiosFetchClientContext
   , lfcOutstanding :: !(StrictMVar m (LeiosOutstanding peer))
   , lfcReady :: !(StrictMVar m ())
   -- ^ Filled by anything that might unblock a new fetch decision.
-  , lfcTxCache :: !(LeiosTxCache m () VersionWord16 PackedEndorserBlock)
+  , lfcTxCache :: !(LeiosTxCache m () VersionWord16)
   -- ^ Records each validated tx with the major protocol version it was
   -- validated under. The Mempool and LeiosVoting validate a tx only under the
   -- current major version, so a recorded validation still holds exactly when
@@ -331,7 +328,7 @@ processLeiosBlock ctx peer req bytes = do
           -- some recent point holds any of them, so that the body
           -- write copies those rather than us fetching them again.
           (summary, fills) <-
-            insertBodyAndFoldl' lfcTxCache point (packEndorserBlock eb) Map.empty snocLocated
+            insertBody lfcTxCache point eb
           pure (cleaned, BodyToWrite eb fills summary)
   void $ tryPutMVar lfcReady ()
   case disposition of
@@ -556,7 +553,7 @@ acquireForgedEb ::
   ForgedEndorserBlock ->
   m ()
 acquireForgedEb ctx elId forged = do
-  _ <- insertBody lfcTxCache point (packEndorserBlock eb)
+  _ <- insertBody lfcTxCache point eb
   written <-
     writeEbBody lfcWriter point eb mempty (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
   _ <- await written
@@ -595,18 +592,6 @@ acquireForgedEb ctx elId forged = do
   ebHash = endorserBlockHash eb
   point = MkLeiosPoint (electionSlot elId) ebHash
   refs = endorserBlockReferences eb
-
--- | Add a tx's location, if it has one, as a fill of its offset.
-snocLocated ::
-  LocalFills ->
-  TxOffset ->
-  TxHash ->
-  BytesSize ->
-  Maybe TxLocation ->
-  LocalFills
-snocLocated acc off _txh _sz = \case
-  Just loc -> Map.insert off loc acc
-  Nothing -> acc
 
 -- | Take in transactions that arrived in reply to this request.
 processLeiosBlockTxs ::
