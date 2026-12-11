@@ -1,5 +1,6 @@
 module Test.Ouroboros.Storage.PerasCertDB (tests) where
 
+import qualified Test.Ouroboros.Storage.PerasCertDB.FileFormat as FileFormat
 import qualified Test.Ouroboros.Storage.PerasCertDB.StateMachine as StateMachine
 import Test.Tasty (TestTree, testGroup)
 
@@ -12,4 +13,5 @@ tests =
   testGroup
     "PerasCertDB"
     [ StateMachine.tests
+    , FileFormat.tests
     ]

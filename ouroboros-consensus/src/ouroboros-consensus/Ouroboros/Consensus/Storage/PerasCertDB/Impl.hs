@@ -88,6 +88,15 @@ module Ouroboros.Consensus.Storage.PerasCertDB.Impl
   , ReadFailureAction (..)
   , DiscardCertFileEvent (..)
   , StoreCertFileEvent (..)
+
+    -- * Certificate file format (exported for testing)
+  , CertFilePayload
+  , certFileBytesIntegrityCheck
+  , certFilePath
+  , certFileVersionNumber
+  , currentCertFileVersion
+  , deserialiseCertPayload
+  , serialiseCertFile
   )
 where
 
