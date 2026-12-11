@@ -11,19 +11,23 @@ import Control.Tracer (Tracer, mkTracer)
 import Data.Bits (xor)
 import qualified Data.ByteString.Lazy as BSL
 import Data.IORef
+import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isNothing)
+import qualified Data.Set.NonEmpty as NESet
 import Data.Word (Word8)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
   , WithArrivalTime (..)
   )
+import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
 import System.FS.API.Lazy
 import qualified System.FS.Sim.MockFS as MockFS
 import System.FS.Sim.STM (simHasFS')
 import Test.QuickCheck
 import Test.Tasty
+import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.Util.Peras.Mock (genMockPerasCert, genMockPerasVotingCommittee)
 import Test.Util.TestBlock (CodecConfig (TestBlockCodecConfig), TestBlock)
@@ -37,6 +41,7 @@ tests =
     , testProperty "empty, zeroed or truncated file" prop_malformed
     , testProperty "corrupt payload" prop_corruptPayload
     , testGroup "discarding files on opening the database" discardOnOpenTests
+    , testCase "golden bytes of the current version" test_golden
     ]
 
 -- | The certificate type stored by the 'PerasCertDB'.
@@ -223,7 +228,7 @@ discardsOnOpen action p fileRound bytes = ioProperty $ do
           action'
             === action
             .&&. fileRemains
-              === (action == PerasCertDB.KeepCertFile)
+            === (action == PerasCertDB.KeepCertFile)
     _ -> counterexample (show events) False
 
 -- | Open a database over a directory with a single file, and return the
@@ -243,3 +248,49 @@ openWithSingleFile fileRound bytes = do
     PerasCertDB.createDB @IO @TestBlock $
       PerasCertDB.PerasCertDbArgs tracer TestBlockCodecConfig (SomeHasFS hasFS)
   (,) <$> readIORef events <*> (not . null <$> listDirectory hasFS (mkFsPath []))
+
+-- | The exact bytes written for a fixed certificate. Any change to them
+-- requires a new 'PerasCertDB.CertFileVersion' (see its documentation), with
+-- this test keeping the bytes of the current version.
+test_golden :: Assertion
+test_golden =
+  assertEqual
+    "serialised certificate file"
+    expected
+    (BSL.unpack $ serialiseCert PerasCertDB.currentCertFileVersion cert)
+ where
+  cert =
+    WithArrivalTime (RelativeTime 42) $
+      ValidatedPerasCert
+        MockPerasCert
+          { mockCertRound = PerasRoundNo 5
+          , mockCertBlock = GenesisPoint
+          , mockCertVoters = NESet.fromList (PerasSeatIndex 1 NE.:| [PerasSeatIndex 3])
+          }
+        (PerasWeight 1)
+  expected =
+    [ 0x01 -- version
+    , 0x1a -- start CRC32 checksum => CBOR header: 4-byte unsigned integer
+    , 0x47
+    , 0x92
+    , 0x0e
+    , 0x62 -- end CRC32 checksum
+    , 0x83 -- start payload => CBOR array of 3 items: [arrivalTime, boost, cert]
+    , 0x1b -- start arrival time => CBOR header: 8-byte unsigned integer
+    , 0x00
+    , 0x00
+    , 0x26
+    , 0x32
+    , 0xe3
+    , 0x14
+    , 0xa0
+    , 0x00 -- end arrival time
+    , 0x01 -- boost
+    , 0x83 -- start cert => CBOR array of 3 items: [round, point, voters]
+    , 0x05 -- round
+    , 0x80 -- point: genesis
+    , 0x9f -- start voters array => CBOR indefinite-length array
+    , 0x01
+    , 0x03
+    , 0xff -- end voters array, end cert
+    ]
