@@ -23,7 +23,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Ouroboros.Consensus.Block
-import Ouroboros.Consensus.BlockchainTime.API (slotBegun)
+import Ouroboros.Consensus.BlockchainTime.API (waitForSlot)
 import Ouroboros.Consensus.Ledger.Abstract (GetTip (..))
 import Ouroboros.Consensus.Ledger.SupportsMempool (HasTxId (..), LedgerSupportsMempool (..))
 import Ouroboros.Consensus.Leios.Acquisitions
@@ -122,7 +122,7 @@ preparedFromFullMempool = withNode $ \node -> do
       (const $ pure Nothing)
       1
       (slotOnset 1)
-  _ <- atomically $ slotBegun (getBlockchainTime kernel) 1
+  _ <- atomically $ waitForSlot (getBlockchainTime kernel) 1
   withEarlyExit_ $
     forge
       nullTracer
@@ -320,7 +320,7 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       recordingCallback
       slotAfterTip
       (slotOnset slotAfterTip)
-  _ <- atomically $ slotBegun (getBlockchainTime (nodeKernel node)) slotAfterTip
+  _ <- atomically $ waitForSlot (getBlockchainTime (nodeKernel node)) slotAfterTip
   withEarlyExit_ $
     forge
       (Tracer (emit recordEvent))

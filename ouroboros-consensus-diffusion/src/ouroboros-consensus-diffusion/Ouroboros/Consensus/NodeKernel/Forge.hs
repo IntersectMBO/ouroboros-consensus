@@ -5,13 +5,14 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 
--- | Run one leadership check and, if we are leader, forge and adopt a block,
--- and prepare a block ahead of a slot the node leads.
---
--- These run in each forge-credentials thread of
--- 'Ouroboros.Consensus.NodeKernel.forkBlockForging'.
+-- | Forging blocks: 'runForge' is the loop that each forge-credentials thread
+-- of 'Ouroboros.Consensus.NodeKernel.forkBlockForging' runs. In each slot, it
+-- checks whether the node leads it, and looks ahead for a slot it leads within
+-- the lead time. It prepares the block for such a slot ahead of it with
+-- 'prepareBlock', and forges and adopts a block with 'forge'.
 module Ouroboros.Consensus.NodeKernel.Forge
-  ( forge
+  ( runForge
+  , forge
   , firstLeadingSlot
   , prepareBlock
   , PreparedBlock
@@ -29,12 +30,15 @@ import Data.Maybe.Strict (StrictMaybe, maybeToStrictMaybe, strictMaybeToMaybe)
 import qualified Data.Measure as Measure
 import Data.Proxy
 import Data.Traversable (for)
+import Data.Void (Void)
 import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import qualified Ouroboros.Consensus.Block as Block
 import Ouroboros.Consensus.BlockchainTime
-  ( RelativeTime
+  ( BlockchainTime
+  , RelativeTime
   , SystemTime (..)
   , diffRelTime
+  , waitForSlot
   )
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Forecast
@@ -98,6 +102,97 @@ import Ouroboros.Network.AnchoredFragment
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Ouroboros.Network.Protocol.LocalStateQuery.Type (Target (..))
 
+-- | Forge in every slot the node leads, for as long as the thread runs.
+--
+-- In each slot, it forges a block without preparation if the node leads the
+-- slot. Then it looks for the first slot the node leads within the lead time
+-- after the current one: it prepares the block for that slot with
+-- 'prepareBlock' until the slot begins, forges it with 'forge' then, and looks
+-- again after that slot. Without one, it goes on in the next slot.
+--
+-- It handles one slot at a time. When preparing or forging runs past the onset
+-- of the next slot, it goes on in the slot current by then, so the node misses
+-- an election only if forging takes longer than a slot.
+runForge ::
+  forall m blk.
+  (IOLike m, MonadTimer m, RunNode blk) =>
+  Tracer m (TraceLabelCreds (TraceForgeEvent blk)) ->
+  Tracer m (TraceLabelCreds (ForgeStateInfo blk)) ->
+  TopLevelConfig blk ->
+  BlockchainTime m ->
+  SystemTime m ->
+  ChainDB m blk ->
+  LeiosDbHandle m ->
+  Mempool m blk ->
+  -- | How many slots ahead to look for a slot the node leads, to prepare the
+  -- block; see 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
+  SlotNo ->
+  -- | The certificate that the node aggregated, as 'prepareBlock' takes it.
+  (Point blk -> m (Maybe LeiosCert)) ->
+  -- | What 'forge' does with each endorser block it produces, given the
+  -- wall-clock onset of the slot it forged it in.
+  (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
+  BlockForging m blk ->
+  m Void
+runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadSlots getLeiosCert onForgedEb blockForging =
+  forgeFrom 0
+ where
+  -- Forge in the current slot, once it is this one or a later one, if the node
+  -- leads it, and go on after it.
+  forgeFrom slot0 = do
+    (slot, slotOnset) <- atomically $ waitForSlot btime slot0
+    forgeIn slot slotOnset Nothing
+    forgeAfter slot
+
+  -- Prepare the block for the first slot after this one that the node leads
+  -- within the lead time, forge it in that slot, and go on after it. Without
+  -- one, go on in the next slot.
+  forgeAfter slot0 =
+    firstLeadingSlot cfg chainDB blockForging (succ slot0) (slot0 + leadSlots) >>= \case
+      Nothing -> forgeFrom (succ slot0)
+      Just (slot, slotOnset) -> do
+        prepared <-
+          prepareBlock
+            forgeEventTracer
+            cfg
+            systemTime
+            chainDB
+            leiosDb
+            mempool
+            blockForging
+            getLeiosCert
+            slot
+            slotOnset
+        _ <- atomically $ waitForSlot btime slot
+        forgeIn slot slotOnset prepared
+        forgeAfter slot
+
+  forgeIn slot slotOnset prepared =
+    withEarlyExit_ $
+      forge
+        forgeEventTracer
+        forgeStateInfoTracer
+        cfg
+        chainDB
+        mempool
+        blockForging
+        (onForgedEb slotOnset)
+        slot
+        prepared
+
+-- | Forge a block in the slot, if the node leads it, and add it to the ChainDB.
+--
+-- The block extends the current chain, or the tip's predecessor if the tip is
+-- in this slot already. It is the block that 'prepareBlock' prepared for this
+-- slot on that predecessor, if any. Otherwise the node forges without
+-- preparation: on the predecessor's ledger state ticked to the slot, with the
+-- mempool's transactions that re-apply within 'unpreparedTimeLimit', and the
+-- block certifies and announces nothing.
+--
+-- Before announcing the endorser block or adding the block, it validates the
+-- forged header as a peer would. It exits early, tracing why, when the node
+-- does not lead the slot or cannot forge in it, and when the forged block is
+-- invalid or not adopted.
 forge ::
   forall m blk.
   (IOLike m, RunNode blk) =>
@@ -442,6 +537,12 @@ data PreparedBlock blk = PreparedBlock
 -- | Prepare a block for the slot on the current tip, until the slot begins.
 -- See Note [Preparing until the slot begins].
 --
+-- 'runForge' calls it ahead of a slot that the node leads, and 'forge' takes
+-- the block only if the tip is still the block's predecessor by then. It
+-- returns by the slot's onset, unless ticking the tip's ledger state to the
+-- slot takes longer, as it may at an epoch boundary. It gives 'Nothing' only
+-- if it cannot get the tip's ledger state.
+--
 -- The further it gets, the more the block does:
 --
 -- * Without a certificate of the endorser block that the tip announced, or
@@ -472,7 +573,9 @@ prepareBlock ::
   m (Maybe (PreparedBlock blk))
 prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
   withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
-    Left _ -> exitEarly
+    Left _ -> do
+      -- TODO: add / reuse a trace for this case
+      exitEarly
     Right forker -> do
       unticked <- lift $ atomically $ LedgerDB.roforkerGetLedgerState forker
       let lsBefore = ledgerState unticked

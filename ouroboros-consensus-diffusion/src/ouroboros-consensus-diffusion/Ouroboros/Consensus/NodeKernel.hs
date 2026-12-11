@@ -160,7 +160,7 @@ import Ouroboros.Consensus.Node.Genesis
   )
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
-import Ouroboros.Consensus.NodeKernel.Forge (firstLeadingSlot, forge, prepareBlock)
+import Ouroboros.Consensus.NodeKernel.Forge (runForge)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -175,7 +175,6 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
 import Ouroboros.Consensus.Util.AnchoredFragment
   ( preferAnchoredCandidate
   )
-import Ouroboros.Consensus.Util.EarlyExit
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.LeakyBucket
   ( atomicallyWithMonotonicTime
@@ -337,7 +336,7 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , mempoolCapacityOverride :: MempoolCapacityBytesOverride
   , mempoolTimeoutConfig :: Maybe MempoolTimeoutConfig
   , preparedForgingLeadSlots :: SlotNo
-  -- ^ How many slots ahead the node looks for a slot it leads, to prepare the block; none if zero.
+  -- ^ See 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
   , miniProtocolParameters :: MiniProtocolParameters
   , blockFetchConfiguration :: BlockFetchConfiguration
   , keepAliveRng :: StdGen
@@ -847,7 +846,7 @@ forkBlockForging ::
   InternalState m addrNTN addrNTC blk ->
   -- | Where preparing a block reads how long it has until the block's slot
   SystemTime m ->
-  -- | How many slots ahead the node looks for a slot it leads, to prepare the block; none if zero.
+  -- | See 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
   SlotNo ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in
@@ -859,35 +858,21 @@ forkBlockForging ::
   MkBlockForging m blk ->
   m (Thread m Void)
 forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
-  forkLinkedWatcherAllocate registry label setupBlockForging finalize $ \bf ->
-    knownSlotWatcher btime $ \currentSlot slotOnset -> do
-      forgeIn bf currentSlot slotOnset Nothing
-      prepareAfter bf currentSlot
+  forkLinkedThread registry label $
+    bracket setupBlockForging finalize $
+      runForge
+        (forgeTracer tracers)
+        (forgeStateInfoTracer tracers)
+        cfg
+        btime
+        systemTime
+        chainDB
+        leiosDB
+        mempool
+        preparedForgingLeadSlots
+        (getLeiosCert voteState)
+        onForgedEb
  where
-  -- Prepare the block for the next slot the node leads after this one within
-  -- the lead time until that slot begins, forge it then, and go on after it.
-  -- Waiting for the slot after the last one to begin keeps the watcher from
-  -- forging in it again.
-  prepareAfter bf slot0 =
-    firstLeadingSlot cfg chainDB bf (succ slot0) (slot0 + preparedForgingLeadSlots) >>= \case
-      Just (slot, slotOnset) -> do
-        prepared <-
-          prepareBlock
-            (forgeTracer tracers)
-            cfg
-            systemTime
-            chainDB
-            leiosDB
-            mempool
-            bf
-            (getLeiosCert voteState)
-            slot
-            slotOnset
-        onset <- atomically $ slotBegun btime slot
-        forgeIn bf slot onset prepared
-        prepareAfter bf slot
-      Nothing -> void . atomically $ slotBegun btime (succ slot0)
-
   label :: String
   label = "NodeKernel.blockForging"
 
@@ -896,19 +881,6 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
     labelThisThread $ Text.unpack $ forgeLabel bf
     atomically $ modifyTVar votingKeys (getLeiosKeys (Proxy @(BlockProtocol blk)) (canBeLeader bf) :)
     pure bf
-
-  forgeIn bf slot onset prepared =
-    withEarlyExit_ $
-      forge
-        (forgeTracer tracers)
-        (forgeStateInfoTracer tracers)
-        cfg
-        chainDB
-        mempool
-        bf
-        (onForgedEb onset)
-        slot
-        prepared
 
 -- | The certificate of the endorser block that the block at this point
 -- announced, if the node aggregated one.
