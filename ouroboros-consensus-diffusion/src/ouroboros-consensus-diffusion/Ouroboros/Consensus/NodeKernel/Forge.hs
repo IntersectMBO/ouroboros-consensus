@@ -44,6 +44,8 @@ import Ouroboros.Consensus.HeaderValidation
   ( BasicEnvelopeValidation (..)
   , HeaderState (..)
   , headerStateChainDep
+  , tickHeaderState
+  , validateHeader
   )
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
@@ -146,7 +148,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
   -- 'ChainDB.withReadOnlyForkerAtPoint', we switched to a fork where 'bcPrevPoint'
   -- is no longer on our chain. When that happens, we simply give up on the
   -- chance to produce a block.
-  (proof, PreparedBlock{preparedLedgerState, preparedCert, preparedTxs}) <-
+  (proof, prevHeaderState, PreparedBlock{preparedLedgerState, preparedCert, preparedTxs}) <-
     ChainDB.withReadOnlyForkerAtPoint chainDB (SpecificPoint bcPrevPoint) $ \case
       Left _ -> do
         trace $ TraceNoLedgerState currentSlot bcPrevPoint
@@ -275,11 +277,11 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                 , preparedCert = Nothing
                 , preparedTxs
                 }
-        pure (proof, block)
+        pure (proof, headerState unticked, block)
 
-  let leiosView =
-        maybeToStrictMaybe . getLeiosLedgerView (Proxy @(BlockProtocol blk)) $
-          protocolLedgerView (configLedger cfg) preparedLedgerState
+  let ledgerView = protocolLedgerView (configLedger cfg) preparedLedgerState
+      leiosView =
+        maybeToStrictMaybe . getLeiosLedgerView (Proxy @(BlockProtocol blk)) $ ledgerView
 
   -- TODO: DRY fields PreparedBlock and TransactionsToForge
   let fbArgs =
@@ -297,6 +299,16 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
   forgeRes <- lift $ Block.forgeBlock blockForging fbArgs
 
   let newBlock = Block.rankingBlock forgeRes
+
+  -- Peers disconnect from a node that sends them an invalid header, and the
+  -- header goes out before the ChainDB validates the block.
+  case runExcept $
+    validateHeader cfg ledgerView (getHeader newBlock) $
+      tickHeaderState (configConsensus cfg) ledgerView currentSlot prevHeaderState of
+    Left err -> do
+      trace $ TraceForgedInvalidBlock currentSlot newBlock (ExtValidationErrorHeader err)
+      exitEarly
+    Right _ -> pure ()
 
   whenJust (Block.endorserBlock forgeRes) $ \eb -> do
     trace $

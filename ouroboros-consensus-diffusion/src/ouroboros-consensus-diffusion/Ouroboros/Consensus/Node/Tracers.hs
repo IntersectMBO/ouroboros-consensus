@@ -314,6 +314,8 @@ showTracers tr =
 -- >          |
 -- >   TraceNodeIsLeader
 -- >          |
+-- >          +--- TraceForgedInvalidBlock (invalid header)
+-- >          |
 -- >    TraceForgedBlock
 -- >          |
 -- >          +--- TraceDidntAdoptBlock
@@ -478,6 +480,9 @@ data TraceForgeEvent blk
   | -- | We forged a block that is invalid according to the ledger in the
     -- ChainDB. This means there is an inconsistency between the mempool
     -- validation and the ledger validation. This is a serious error!
+    --
+    -- Or we forged a block with an invalid header, before announcing or adding
+    -- it. This is a bug in forging the header.
     TraceForgedInvalidBlock SlotNo blk (ExtValidationError blk)
   | -- | We adopted the block we produced, we also trace the transactions
     -- that were adopted.
