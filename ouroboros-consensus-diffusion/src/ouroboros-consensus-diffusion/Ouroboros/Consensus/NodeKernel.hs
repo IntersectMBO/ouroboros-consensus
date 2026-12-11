@@ -916,9 +916,6 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
 -- | The certificate of the endorser block that the block at this point
 -- announced, if the node aggregated one.
 --
--- The node can have the certificate but not the endorser block's closure.
--- Then ChainSel parks the forged block until LeiosFetch acquires the closure.
---
 -- If there is no certificate, this traces 'TraceForgeNoLeiosCert'.
 getLeiosCertToForge ::
   forall m blk.

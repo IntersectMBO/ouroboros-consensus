@@ -22,7 +22,6 @@ import Control.Monad
 import Control.Monad.Class.MonadTimer.SI (MonadTimer, timeout)
 import Control.Monad.Except
 import Control.Tracer
-import Data.Functor ((<&>))
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isJust)
@@ -472,24 +471,34 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
       ledgerView <- case runExcept $ forecastFor (ledgerViewForecastAt lcfg (ledgerState unticked)) slot of
         Left _ -> exitEarly
         Right ledgerView -> pure ledgerView
-      cert <-
+      certified <-
         lift . certificate tip $
           tickChainDepState (configConsensus cfg) ledgerView slot (headerStateChainDep (headerState unticked))
-      -- The ledger state that the block's transactions re-apply on, with the
-      -- capacity of the block for them.
-      start <- lift $ case cert of
-        Nothing -> pure $ Just (ticked, blockCapacityTxMeasure lcfg ticked)
-        Just (_, RealPoint announcingSlot _, announcement) -> do
-          -- Applying the closure is one step, which the slot beginning cuts
-          -- short. Without the closure, the block announces no endorser
-          -- block. A negative time would not time out.
-          now <- systemTimeCurrent systemTime
-          timeout
-            (max 0 $ realToFrac (onset `diffRelTime` now))
-            (withClosure forker unticked (MkLeiosPoint announcingSlot (announcementEbHash announcement)))
-            <&> \case
-              Just (Just st) -> Just (st, Measure.zero)
-              _ -> Nothing
+      let ordinary = Just (ticked, blockCapacityTxMeasure lcfg ticked)
+      -- The certificate that the block contains, and the ledger state that the
+      -- block's transactions re-apply on, with the capacity of the block for
+      -- them. The block certifies only an endorser block whose closure the node
+      -- holds and can apply, as the node could not select the block otherwise.
+      (cert, start) <- lift $ case certified of
+        Nothing -> pure (Nothing, ordinary)
+        Just (c, announcingPoint@(RealPoint announcingSlot _), announcement) -> do
+          let point = MkLeiosPoint announcingSlot (announcementEbHash announcement)
+          mClosure <- withReader leiosDb $ \reader ->
+            liftA2 MkSerialisedEndorserBlock
+              <$> lookupEbBody reader point
+              <*> lookupEbClosure reader point
+          case mClosure of
+            Nothing -> (Nothing, ordinary) <$ trace (TraceForgeNoEndorserBlock announcingPoint)
+            Just closure -> do
+              -- Applying the closure is one step, which the slot beginning
+              -- cuts short. Then the block certifies, but announces no
+              -- endorser block. A negative time would not time out.
+              now <- systemTimeCurrent systemTime
+              timeout (max 0 $ realToFrac (onset `diffRelTime` now)) (applyEb forker unticked closure)
+                >>= \case
+                  Nothing -> pure (Just (c, announcement), Nothing)
+                  Just Nothing -> (Nothing, ordinary) <$ trace (TraceForgeNoEndorserBlock announcingPoint)
+                  Just (Just st) -> pure (Just (c, announcement), Just (st, Measure.zero))
       preparedTxs <- lift $ case start of
         Nothing -> pure noTransactionsToForge
         Just (st, blockCapacity) -> do
@@ -510,7 +519,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
           { preparedSlot = slot
           , preparedPrevPoint = tip
           , preparedLedgerState = forgetLedgerTables ticked
-          , preparedCert = (\(c, _, announcement) -> (c, announcement)) <$> cert
+          , preparedCert = cert
           , preparedTxs
           }
  where
@@ -526,23 +535,16 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
     Right (announcingPoint, announcement) ->
       fmap (\c -> (c, announcingPoint, announcement)) <$> getLeiosCert announcingPoint announcement
 
-  -- The ledger state with the closure of the endorser block at the point
-  -- applied, ticked to the slot, if the node holds the closure.
-  withClosure forker unticked point = do
-    mClosure <- withReader leiosDb $ \reader ->
-      liftA2 MkSerialisedEndorserBlock
-        <$> lookupEbBody reader point
-        <*> lookupEbClosure reader point
-    case mClosure of
-      Nothing -> pure Nothing
-      Just closure ->
-        applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure (ledgerState unticked) >>= \case
-          Left _ -> pure Nothing
-          -- Applying the closure is lazy, so force it here for the slot
-          -- beginning to cut it short.
-          Right st ->
-            fmap Just . evaluate . prependDiffs st $
-              applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
+  -- The ledger state with the closure of an endorser block applied, ticked to
+  -- the slot, if the closure applies.
+  applyEb forker unticked closure =
+    applyEndorserBlock lcfg (LedgerDB.roforkerReadTables forker) closure (ledgerState unticked) >>= \case
+      Left _ -> pure Nothing
+      -- Applying the closure is lazy, so force it here for the slot
+      -- beginning to cut it short.
+      Right st ->
+        fmap Just . evaluate . prependDiffs st $
+          applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
 
 -- | How long forging without preparation re-applies the mempool's
 -- transactions.

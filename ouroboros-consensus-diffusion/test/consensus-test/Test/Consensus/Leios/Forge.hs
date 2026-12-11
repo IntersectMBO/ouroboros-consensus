@@ -11,13 +11,16 @@
 module Test.Consensus.Leios.Forge (tests) where
 
 import Cardano.Crypto.Leios (LeiosCert)
+import Control.Monad (when)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
 import Control.Tracer (Tracer (..), emit, nullTracer)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as BS8
+import Data.Foldable (for_, toList)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, maybeToList)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.API (slotBegun)
@@ -43,7 +46,13 @@ import Ouroboros.Consensus.Node.Tracers (TraceForgeEvent (..), TraceLabelCreds (
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import Ouroboros.Consensus.NodeKernel.Forge (forge, prepareBlock)
 import Ouroboros.Consensus.Storage.ChainDB.API (getCurrentChain)
-import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbReader (..), withReader)
+import Ouroboros.Consensus.Storage.LeiosDB.API
+  ( LeiosDbReader (..)
+  , LeiosDbWriter (..)
+  , Promise (..)
+  , withReader
+  , withWriter
+  )
 import Ouroboros.Consensus.Util.EarlyExit (withEarlyExit_)
 import Ouroboros.Consensus.Util.IOLike
   ( StrictTVar
@@ -73,7 +82,7 @@ tests =
         "the node stores, acquires and relays each endorser block that it forges, at the point that the header announces"
         unit_storesForgedEbs
     , testProperty
-        "the block contains a Leios certificate exactly when its predecessor announces and the node has a certificate"
+        "the block contains a Leios certificate exactly when its predecessor announces and the node has a certificate and the endorser block"
         prop_certifiesExactlyWhenAllowed
     , testCase
         "preparing fills the block, and the endorser block with the transactions after the block's"
@@ -143,7 +152,8 @@ txsForging forged =
   idOf = txId . txForgetValidated
 
 -- | 'prepareBlock' and 'forge' run for the slot after the tip of a generated
--- chain, with a certificate callback that gives a certificate or not.
+-- chain, with a certificate callback that gives a certificate or not, and
+-- with the closures of the announced endorser blocks in the LeiosDB or not.
 --
 -- * If preparing asks for a certificate when the predecessor announces nothing,
 --   or for an announcement other than the predecessor's, the first check
@@ -151,13 +161,14 @@ txsForging forged =
 --   chain fails it when only an older block announces.
 -- * If the block does not contain the certificate that the callback gives, or
 --   contains one that the callback did not give, the second check fails.
--- * If the traces do not say what preparing decided, the third or the fourth
---   check fails.
+-- * If the traces do not say what preparing decided, the third, the fourth or
+--   the fifth check fails.
 prop_certifiesExactlyWhenAllowed :: Scenario -> Property
-prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
+prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert, nodeHasEb} =
   checkCoverage
-    . cover 15 (predecessorAnnounces && nodeHasCert) "the block certifies"
+    . cover 8 (predecessorAnnounces && nodeHasCert && nodeHasEb) "the block certifies"
     . cover 15 (predecessorAnnounces && not nodeHasCert) "the node has no certificate"
+    . cover 8 (predecessorAnnounces && nodeHasCert && not nodeHasEb) "the node has no endorser block"
     . cover 10 onlyAnOlderBlockAnnounces "only an older block announces"
     . cover 5 (null chain) "the predecessor is genesis"
     $ conjoin
@@ -170,14 +181,22 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
             === [ (realPointToPoint point, announcementEbHash announcement)
                 | Just (point, announcement) <- [predecessorAnnouncement]
                 , nodeHasCert
+                , nodeHasEb
                 ]
       , counterexample "the traces show the wrong reason for not certifying" $
           notCertifiableTraces outcome
             === [NoCertifiableAnnouncement NothingAnnounced | not predecessorAnnounces]
+      , counterexample "the traces show the wrong endorser block missing" $
+          noEndorserBlockTraces outcome
+            === [ point
+                | Just (point, _) <- [predecessorAnnouncement]
+                , nodeHasCert
+                , not nodeHasEb
+                ]
       ]
  where
   chain = chainOf scenario
-  outcome = runSimOrThrow $ forgeOnTopOf chain (certificateCallback nodeHasCert)
+  outcome = runSimOrThrow $ forgeOnTopOf chain nodeHasEb (certificateCallback nodeHasCert)
 
   -- The point and the announcement of the block that the forged block
   -- extends, if that block announces.
@@ -192,26 +211,29 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert} =
   onlyAnOlderBlockAnnounces = not predecessorAnnounces && or (announces scenario)
 
   expectedCert
-    | nodeHasCert = certificateFor . fst <$> predecessorAnnouncement
+    | nodeHasCert && nodeHasEb = certificateFor . fst <$> predecessorAnnouncement
     | otherwise = Nothing
 
--- | The chain that the node holds, and whether the node has a certificate.
+-- | The chain that the node holds, whether the node has a certificate, and
+-- whether it holds the closures of the announced endorser blocks.
 data Scenario = Scenario
   { announces :: [Bool]
   -- ^ For each block of the chain, oldest first, whether it announces an
   -- endorser block.
   , nodeHasCert :: Bool
   -- ^ Whether the certificate callback gives a certificate.
+  , nodeHasEb :: Bool
+  -- ^ Whether the LeiosDB holds the closure of each announced endorser block.
   }
   deriving Show
 
 instance Arbitrary Scenario where
   arbitrary = do
     chainLength <- choose (0, 6)
-    Scenario <$> vectorOf chainLength arbitrary <*> arbitrary
-  shrink Scenario{announces, nodeHasCert} =
-    [ Scenario announces' nodeHasCert'
-    | (announces', nodeHasCert') <- shrink (announces, nodeHasCert)
+    Scenario <$> vectorOf chainLength arbitrary <*> arbitrary <*> arbitrary
+  shrink Scenario{announces, nodeHasCert, nodeHasEb} =
+    [ Scenario announces' nodeHasCert' nodeHasEb'
+    | (announces', nodeHasCert', nodeHasEb') <- shrink (announces, nodeHasCert, nodeHasEb)
     ]
 
 -- | The chain of the scenario. Its first block is in slot 1, and each next
@@ -224,7 +246,11 @@ chainOf Scenario{announces} =
   announceIf True blk =
     setAnnouncement (endorserBlockHash eb) (encodeEndorserBlockSize eb) blk
    where
-    eb = forgedEbBody (forgeLeiosEb minBound (txInSlot (blockSlot blk) :| []))
+    eb = forgedEbBody (scenarioEb blk)
+
+-- | The endorser block that the block announces in a scenario, if it does.
+scenarioEb :: Blk -> ForgedEndorserBlock
+scenarioEb blk = forgeLeiosEb minBound (txInSlot (blockSlot blk) :| [])
 
 -- | The callback gives the certificate of the announcing block, if the node has
 -- certificates at all.
@@ -250,16 +276,32 @@ data CertOutcome = CertOutcome
   -- 'TraceForgedBlock' of a block that certifies.
   , notCertifiableTraces :: [NotCertifiable]
   -- ^ The reason of each 'TraceForgeNotCertifiable'.
+  , noEndorserBlockTraces :: [RealPoint Blk]
+  -- ^ The announcing block of each 'TraceForgeNoEndorserBlock'.
   }
 
--- | Add the chain to the node, then prepare a block with 'certForging' for the
--- slot after the chain's tip, and forge it in that slot.
+-- | Add the chain to the node, and the closures of the endorser blocks it
+-- announces to the LeiosDB if so told, then prepare a block with
+-- 'certForging' for the slot after the chain's tip, and forge it in that slot.
 forgeOnTopOf ::
   [Blk] ->
+  Bool ->
   (RealPoint Blk -> LeiosAnnouncement -> IOSim s (Maybe LeiosCert)) ->
   IOSim s CertOutcome
-forgeOnTopOf chain callback = withNode $ \node -> do
+forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
   addBlocks node chain
+  when holdsEbs $
+    withWriter (getLeiosDB (nodeKernel node)) $ \writer ->
+      for_ chain $ \blk ->
+        for_ (getLeiosAnnouncement (Proxy @LeiosTestProtocol) (getHeader blk)) $ \announcement -> do
+          let forged = scenarioEb blk
+          await
+            =<< writeEbBody
+              writer
+              (MkLeiosPoint (blockSlot blk) (announcementEbHash announcement))
+              (forgedEbBody forged)
+              mempty
+              (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
   requests <- newTVarIO []
   events <- uncheckedNewTVarM []
   let recordEvent (TraceLabelCreds _ event) = atomically $ modifyTVar events (event :)
@@ -303,6 +345,8 @@ forgeOnTopOf chain callback = withNode $ \node -> do
           [(point, ebHash) | TraceForgedBlock _ point _ _ (Just ebHash) <- forgeEvents]
       , notCertifiableTraces =
           [reason | TraceForgeNotCertifiable _ reason <- forgeEvents]
+      , noEndorserBlockTraces =
+          [point | TraceForgeNoEndorserBlock point <- forgeEvents]
       }
  where
   slotAfterTip = case reverse chain of

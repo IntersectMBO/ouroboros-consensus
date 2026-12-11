@@ -1623,6 +1623,11 @@ instance
       [ "kind" .= String "TraceForgeNoLeiosCert"
       , "announcingBlock" .= String (renderRealPoint announcingPoint)
       ]
+  forMachine _dtal (TraceForgeNoEndorserBlock announcingPoint) =
+    mconcat
+      [ "kind" .= String "TraceForgeNoEndorserBlock"
+      , "announcingBlock" .= String (renderRealPoint announcingPoint)
+      ]
   forMachine _dtal (TraceForgedEndorserBlock slotNo rbHash eb ebMeasure) =
     mconcat
       [ "kind" .= String "TraceForgedEndorserBlock"
@@ -1766,6 +1771,11 @@ instance
       <> renderRealPointAsPhrase announcingPoint
       <> ", because the node did not aggregate a quorum of votes for it before"
       <> " the vote deadline"
+  forHuman (TraceForgeNoEndorserBlock announcingPoint) =
+    "Not certifying the endorser block announced by "
+      <> renderRealPointAsPhrase announcingPoint
+      <> ", because the node does not hold its closure, or the closure does not"
+      <> " apply"
   forHuman (TraceForgedEndorserBlock slotNo rbHash eb _) =
     "Forged endorser block in slot "
       <> showT (unSlotNo slotNo)
@@ -1840,6 +1850,7 @@ instance
   asMetrics TraceForgePrepared{} = []
   asMetrics TraceForgeUnprepared{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
+  asMetrics TraceForgeNoEndorserBlock{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
     [CounterM "Forge.didnt-adopt" Nothing]
@@ -1891,6 +1902,8 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgeUnprepared"]
   namespaceFor TraceForgeNoLeiosCert{} =
     Namespace [] ["ForgeNoLeiosCert"]
+  namespaceFor TraceForgeNoEndorserBlock{} =
+    Namespace [] ["ForgeNoEndorserBlock"]
   namespaceFor TraceForgedEndorserBlock{} =
     Namespace [] ["ForgedEndorserBlock"]
   namespaceFor TraceDidntAdoptBlock{} =
@@ -1923,6 +1936,7 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["ForgeUnprepared"]) _ = Just Info
   -- One per transaction of each endorser block the node builds.
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
+  severityFor (Namespace _ ["ForgeNoEndorserBlock"]) _ = Just Warning
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
   severityFor (Namespace _ ["ForgedInvalidBlock"]) _ = Just Error
@@ -2144,6 +2158,14 @@ instance MetaTrace (TraceForgeEvent blk) where
         , " votes for it before the vote deadline, so it has no certificate and"
         , " the forged block certifies nothing."
         ]
+  documentFor (Namespace _ ["ForgeNoEndorserBlock"]) =
+    Just $
+      mconcat
+        [ "The node aggregated a certificate of the endorser block that the block"
+        , " at this point announces. But it does not hold the endorser block's"
+        , " closure, or the closure does not apply, so the node could not select a"
+        , " block certifying it, and the forged block certifies nothing."
+        ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =
     Just $
       mconcat
@@ -2209,6 +2231,7 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgePrepared"]
     , Namespace [] ["ForgeUnprepared"]
     , Namespace [] ["ForgeNoLeiosCert"]
+    , Namespace [] ["ForgeNoEndorserBlock"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
     , Namespace [] ["ForgedInvalidBlock"]

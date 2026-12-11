@@ -459,6 +459,11 @@ data TraceForgeEvent blk
     -- votes for it before the vote deadline ('voteUntil'), so it has no
     -- certificate and the forged block certifies nothing.
     TraceForgeNoLeiosCert (RealPoint blk)
+  | -- | The node aggregated a certificate of the endorser block that the block
+    -- at this point announces. But it does not hold the endorser block's
+    -- closure, or the closure does not apply, so the node could not select a
+    -- block certifying it, and the forged block certifies nothing.
+    TraceForgeNoEndorserBlock (RealPoint blk)
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
       -- | The current slot.
