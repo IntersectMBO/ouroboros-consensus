@@ -34,7 +34,7 @@ import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
 import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
-import Ouroboros.Consensus.Mempool (MempoolSize, TraceEventMempool)
+import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server
   ( TraceBlockFetchServerEvent
@@ -430,28 +430,16 @@ data TraceForgeEvent blk
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block
-    -- itself, the total size of the mempool snapshot at the time we produced
-    -- the block (which may be significantly larger than the block, due to
-    -- maximum block size), and the size of the txs included in the block.
-    -- Both sizes are zero for a block that contains a Leios certificate,
-    -- because 'forge' reads no mempool snapshot for it.
+    -- itself, the measure of its transactions, and the hash of the endorser
+    -- block that it certifies, which its predecessor announced, if it contains a
+    -- Leios certificate.
     --
     -- This will be followed by one of three messages:
     --
     -- * TraceAdoptedBlock (normally)
     -- * TraceDidntAdoptBlock (rarely)
     -- * TraceForgedInvalidBlock (hopefully never -- this would indicate a bug)
-    TraceForgedBlock SlotNo (Point blk) blk MempoolSize (MempoolMeasure blk)
-  | -- | We forged a block that contains a Leios certificate.
-    TraceForgedCertifyingBlock
-      -- | The current slot.
-      SlotNo
-      -- | The hash of the forged block.
-      (HeaderHash blk)
-      -- | The point of the block that announces the certified endorser block.
-      (RealPoint blk)
-      -- | The hash of the certified endorser block.
-      EndorserBlockHash
+    TraceForgedBlock SlotNo (Point blk) blk (MempoolMeasure blk) (Maybe EndorserBlockHash)
   | -- | The block in this slot cannot certify an endorser block, because
     -- 'leiosAnnouncementToCertify' gives this reason.
     --
