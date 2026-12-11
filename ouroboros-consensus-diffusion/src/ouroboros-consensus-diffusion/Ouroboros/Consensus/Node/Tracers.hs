@@ -31,7 +31,7 @@ import Ouroboros.Consensus.Ledger.Extended (ExtValidationError)
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
-import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
+import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash, LeiosPoint)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
@@ -459,11 +459,14 @@ data TraceForgeEvent blk
     -- votes for it before the vote deadline ('voteUntil'), so it has no
     -- certificate and the forged block certifies nothing.
     TraceForgeNoLeiosCert (RealPoint blk)
-  | -- | The node aggregated a certificate of the endorser block that the block
-    -- at this point announces. But it does not hold the endorser block's
-    -- closure, or the closure does not apply, so the node could not select a
-    -- block certifying it, and the forged block certifies nothing.
-    TraceForgeNoEndorserBlock (RealPoint blk)
+  | -- | The node aggregated a certificate of the endorser block at this point,
+    -- but does not hold its closure, so the node could not select a block
+    -- certifying it, and the forged block certifies nothing.
+    TraceForgeNoEndorserBlock LeiosPoint
+  | -- | The node aggregated a certificate of the endorser block at this point,
+    -- and holds its closure, but the closure does not apply, so the node could
+    -- not select a block certifying it, and the forged block certifies nothing.
+    TraceForgeEndorserBlockNotApplicable LeiosPoint ApplyEndorserBlockError
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
       -- | The current slot.

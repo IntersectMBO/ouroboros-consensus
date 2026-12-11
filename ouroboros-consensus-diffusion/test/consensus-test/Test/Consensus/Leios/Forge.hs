@@ -21,7 +21,7 @@ import Data.Foldable (for_, toList)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust, maybeToList)
+import Data.Maybe (isJust)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.API (slotBegun)
 import Ouroboros.Consensus.Ledger.Abstract (GetTip (..))
@@ -119,7 +119,7 @@ preparedFromFullMempool = withNode $ \node -> do
       (getLeiosDB kernel)
       mempool
       (txsForging forged)
-      (\_ _ -> pure Nothing)
+      (const $ pure Nothing)
       1
       (slotOnset 1)
   _ <- atomically $ slotBegun (getBlockchainTime kernel) 1
@@ -156,9 +156,9 @@ txsForging forged =
 -- with the closures of the announced endorser blocks in the LeiosDB or not.
 --
 -- * If preparing asks for a certificate when the predecessor announces nothing,
---   or for an announcement other than the predecessor's, the first check
---   fails. For example, a forger that takes the latest announcement on the
---   chain fails it when only an older block announces.
+--   or for that of another block than the predecessor, the first check fails.
+--   For example, a forger that takes the latest announcement on the chain
+--   fails it when only an older block announces.
 -- * If the block does not contain the certificate that the callback gives, or
 --   contains one that the callback did not give, the second check fails.
 -- * If the traces do not say what preparing decided, the third, the fourth or
@@ -173,7 +173,7 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert, nodeHasEb} =
     . cover 5 (null chain) "the predecessor is genesis"
     $ conjoin
       [ counterexample "preparing asks for the wrong certificates" $
-          certRequests outcome === maybeToList predecessorAnnouncement
+          certRequests outcome === [realPointToPoint point | Just (point, _) <- [predecessorAnnouncement]]
       , counterexample "the block contains the wrong certificate" $
           certInBlock outcome === expectedCert
       , counterexample "the traces show the wrong certifying block" $
@@ -188,8 +188,8 @@ prop_certifiesExactlyWhenAllowed scenario@Scenario{nodeHasCert, nodeHasEb} =
             === [NoCertifiableAnnouncement NothingAnnounced | not predecessorAnnounces]
       , counterexample "the traces show the wrong endorser block missing" $
           noEndorserBlockTraces outcome
-            === [ point
-                | Just (point, _) <- [predecessorAnnouncement]
+            === [ MkLeiosPoint (realPointSlot point) (announcementEbHash announcement)
+                | Just (point, announcement) <- [predecessorAnnouncement]
                 , nodeHasCert
                 , not nodeHasEb
                 ]
@@ -254,9 +254,9 @@ scenarioEb blk = forgeLeiosEb minBound (txInSlot (blockSlot blk) :| [])
 
 -- | The callback gives the certificate of the announcing block, if the node has
 -- certificates at all.
-certificateCallback :: Bool -> RealPoint Blk -> LeiosAnnouncement -> IOSim s (Maybe LeiosCert)
-certificateCallback nodeHasCert point _announcement
-  | nodeHasCert = pure $ Just $ certificateFor point
+certificateCallback :: Bool -> Point Blk -> IOSim s (Maybe LeiosCert)
+certificateCallback nodeHasCert point
+  | nodeHasCert = pure $ certificateFor <$> withOriginToMaybe (pointToWithOriginRealPoint point)
   | otherwise = pure Nothing
 
 -- | A certificate that the whole test committee makes for the block at this
@@ -267,8 +267,8 @@ certificateFor point =
 
 -- | What preparing and forging did.
 data CertOutcome = CertOutcome
-  { certRequests :: [(RealPoint Blk, LeiosAnnouncement)]
-  -- ^ The arguments of each call of the certificate callback, oldest first.
+  { certRequests :: [Point Blk]
+  -- ^ The argument of each call of the certificate callback, oldest first.
   , certInBlock :: Maybe LeiosCert
   -- ^ The certificate in the forged block.
   , certifyingBlockTraces :: [(Point Blk, EndorserBlockHash)]
@@ -276,8 +276,8 @@ data CertOutcome = CertOutcome
   -- 'TraceForgedBlock' of a block that certifies.
   , notCertifiableTraces :: [NotCertifiable]
   -- ^ The reason of each 'TraceForgeNotCertifiable'.
-  , noEndorserBlockTraces :: [RealPoint Blk]
-  -- ^ The announcing block of each 'TraceForgeNoEndorserBlock'.
+  , noEndorserBlockTraces :: [LeiosPoint]
+  -- ^ The endorser block of each 'TraceForgeNoEndorserBlock'.
   }
 
 -- | Add the chain to the node, and the closures of the endorser blocks it
@@ -286,7 +286,7 @@ data CertOutcome = CertOutcome
 forgeOnTopOf ::
   [Blk] ->
   Bool ->
-  (RealPoint Blk -> LeiosAnnouncement -> IOSim s (Maybe LeiosCert)) ->
+  (Point Blk -> IOSim s (Maybe LeiosCert)) ->
   IOSim s CertOutcome
 forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
   addBlocks node chain
@@ -305,9 +305,9 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
   requests <- newTVarIO []
   events <- uncheckedNewTVarM []
   let recordEvent (TraceLabelCreds _ event) = atomically $ modifyTVar events (event :)
-      recordingCallback point announcement = do
-        atomically $ modifyTVar requests ((point, announcement) :)
-        callback point announcement
+      recordingCallback point = do
+        atomically $ modifyTVar requests (point :)
+        callback point
   prepared <-
     prepareBlock
       (Tracer (emit recordEvent))

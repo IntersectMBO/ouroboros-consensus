@@ -141,7 +141,7 @@ applyEraEndorserBlock cfg readTables serialised st =
     Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> do
       values <- readTables $ endorserBlockKeys eb
-      pure . Right $ apply eb values
+      pure . Right $! apply eb values
  where
   apply eb values =
     let before = st `withLedgerTables` values

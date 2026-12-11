@@ -880,10 +880,7 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
             leiosDB
             mempool
             bf
-            ( getLeiosCertToForge
-                (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
-                voteState
-            )
+            (getLeiosCert voteState)
             slot
             slotOnset
         onset <- atomically $ slotBegun btime slot
@@ -915,25 +912,15 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
 
 -- | The certificate of the endorser block that the block at this point
 -- announced, if the node aggregated one.
---
--- If there is no certificate, this traces 'TraceForgeNoLeiosCert'.
-getLeiosCertToForge ::
+getLeiosCert ::
   forall m blk.
   (IOLike m, ConvertRawHash blk) =>
-  Tracer m (TraceForgeEvent blk) ->
   VoteState m blk ->
-  RealPoint blk ->
-  LeiosAnnouncement ->
+  Point blk ->
   m (Maybe LeiosCert)
-getLeiosCertToForge tracer voteState announcingPoint _announcement = do
-  mbCert <-
-    atomically $
-      getCertificate voteState (toRankingBlockHash (Proxy @blk) announcingHash)
-  case mbCert of
-    Nothing -> Nothing <$ traceWith tracer (TraceForgeNoLeiosCert announcingPoint)
-    Just cert -> pure $ Just cert
- where
-  RealPoint _ announcingHash = announcingPoint
+getLeiosCert voteState point = case pointHash point of
+  GenesisHash -> pure Nothing
+  BlockHash hash -> atomically $ getCertificate voteState (toRankingBlockHash (Proxy @blk) hash)
 
 -- | For the subset of these txs the Mempool currently holds, their bytes as an
 -- endorser block references them; and the major protocol version the Mempool

@@ -66,9 +66,11 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
+  , LeiosPoint (..)
   , encodeEndorserBlockSize
   , endorserBlockHash
   , endorserBlockReferences
+  , prettyLeiosPoint
   )
 import Ouroboros.Consensus.Mempool
   ( MempoolRejectionDetails (..)
@@ -1623,10 +1625,18 @@ instance
       [ "kind" .= String "TraceForgeNoLeiosCert"
       , "announcingBlock" .= String (renderRealPoint announcingPoint)
       ]
-  forMachine _dtal (TraceForgeNoEndorserBlock announcingPoint) =
+  forMachine _dtal (TraceForgeNoEndorserBlock point) =
     mconcat
       [ "kind" .= String "TraceForgeNoEndorserBlock"
-      , "announcingBlock" .= String (renderRealPoint announcingPoint)
+      , "slot" .= toJSON (unSlotNo (pointSlotNo point))
+      , "endorserBlock" .= String (Crypto.hashToTextAsHex (pointEbHash point))
+      ]
+  forMachine _dtal (TraceForgeEndorserBlockNotApplicable point err) =
+    mconcat
+      [ "kind" .= String "TraceForgeEndorserBlockNotApplicable"
+      , "slot" .= toJSON (unSlotNo (pointSlotNo point))
+      , "endorserBlock" .= String (Crypto.hashToTextAsHex (pointEbHash point))
+      , "error" .= String (showT err)
       ]
   forMachine _dtal (TraceForgedEndorserBlock slotNo rbHash eb ebMeasure) =
     mconcat
@@ -1771,11 +1781,15 @@ instance
       <> renderRealPointAsPhrase announcingPoint
       <> ", because the node did not aggregate a quorum of votes for it before"
       <> " the vote deadline"
-  forHuman (TraceForgeNoEndorserBlock announcingPoint) =
-    "Not certifying the endorser block announced by "
-      <> renderRealPointAsPhrase announcingPoint
-      <> ", because the node does not hold its closure, or the closure does not"
-      <> " apply"
+  forHuman (TraceForgeNoEndorserBlock point) =
+    "Not certifying the endorser block "
+      <> Text.pack (prettyLeiosPoint point)
+      <> ", because the node does not hold its closure"
+  forHuman (TraceForgeEndorserBlockNotApplicable point err) =
+    "Not certifying the endorser block "
+      <> Text.pack (prettyLeiosPoint point)
+      <> ", because its closure does not apply: "
+      <> showT err
   forHuman (TraceForgedEndorserBlock slotNo rbHash eb _) =
     "Forged endorser block in slot "
       <> showT (unSlotNo slotNo)
@@ -1851,6 +1865,7 @@ instance
   asMetrics TraceForgeUnprepared{} = []
   asMetrics TraceForgeNoLeiosCert{} = []
   asMetrics TraceForgeNoEndorserBlock{} = []
+  asMetrics TraceForgeEndorserBlockNotApplicable{} = []
   asMetrics TraceForgedEndorserBlock{} = []
   asMetrics (TraceDidntAdoptBlock _slot _) =
     [CounterM "Forge.didnt-adopt" Nothing]
@@ -1904,6 +1919,8 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["ForgeNoLeiosCert"]
   namespaceFor TraceForgeNoEndorserBlock{} =
     Namespace [] ["ForgeNoEndorserBlock"]
+  namespaceFor TraceForgeEndorserBlockNotApplicable{} =
+    Namespace [] ["ForgeEndorserBlockNotApplicable"]
   namespaceFor TraceForgedEndorserBlock{} =
     Namespace [] ["ForgedEndorserBlock"]
   namespaceFor TraceDidntAdoptBlock{} =
@@ -1937,6 +1954,7 @@ instance MetaTrace (TraceForgeEvent blk) where
   -- One per transaction of each endorser block the node builds.
   severityFor (Namespace _ ["ForgeNoLeiosCert"]) _ = Just Info
   severityFor (Namespace _ ["ForgeNoEndorserBlock"]) _ = Just Warning
+  severityFor (Namespace _ ["ForgeEndorserBlockNotApplicable"]) _ = Just Error
   severityFor (Namespace _ ["ForgedEndorserBlock"]) _ = Just Info
   severityFor (Namespace _ ["DidntAdoptBlock"]) _ = Just Error
   severityFor (Namespace _ ["ForgedInvalidBlock"]) _ = Just Error
@@ -2161,10 +2179,17 @@ instance MetaTrace (TraceForgeEvent blk) where
   documentFor (Namespace _ ["ForgeNoEndorserBlock"]) =
     Just $
       mconcat
-        [ "The node aggregated a certificate of the endorser block that the block"
-        , " at this point announces. But it does not hold the endorser block's"
-        , " closure, or the closure does not apply, so the node could not select a"
-        , " block certifying it, and the forged block certifies nothing."
+        [ "The node aggregated a certificate of the endorser block at this point,"
+        , " but does not hold its closure, so the node could not select a block"
+        , " certifying it, and the forged block certifies nothing."
+        ]
+  documentFor (Namespace _ ["ForgeEndorserBlockNotApplicable"]) =
+    Just $
+      mconcat
+        [ "The node aggregated a certificate of the endorser block at this point,"
+        , " and holds its closure, but the closure does not apply, so the node"
+        , " could not select a block certifying it, and the forged block certifies"
+        , " nothing."
         ]
   documentFor (Namespace _ ["ForgedEndorserBlock"]) =
     Just $
@@ -2232,6 +2257,7 @@ instance MetaTrace (TraceForgeEvent blk) where
     , Namespace [] ["ForgeUnprepared"]
     , Namespace [] ["ForgeNoLeiosCert"]
     , Namespace [] ["ForgeNoEndorserBlock"]
+    , Namespace [] ["ForgeEndorserBlockNotApplicable"]
     , Namespace [] ["ForgedEndorserBlock"]
     , Namespace [] ["DidntAdoptBlock"]
     , Namespace [] ["ForgedInvalidBlock"]
