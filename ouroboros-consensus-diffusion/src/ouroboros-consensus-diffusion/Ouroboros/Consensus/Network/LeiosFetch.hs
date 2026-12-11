@@ -32,9 +32,5 @@ leiosFetchPipelineDepth = 150
 --
 -- TODO Make it the constitution's guardrail on @maxEndorserBlockTxsSize@, as for
 -- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize'.
---
--- TODO The ledger's example Dijkstra genesis, which this repository's tools and
--- test genesis copy, sets @maxEndorserBlockTxsSize@ to 12 MiB rather than
--- 12 MB. Remove this note once it corrects that.
 maxLeiosFetchIngressBytes :: Int
 maxLeiosFetchIngressBytes = 5 * 12 * 1000 * 1000

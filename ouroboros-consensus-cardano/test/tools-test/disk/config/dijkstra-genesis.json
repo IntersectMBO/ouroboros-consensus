@@ -11,7 +11,7 @@
   "leiosCommitteeSize": 900,
   "leiosQuorumStakeThreshold": 0.75,
   "maxEndorserBlockReferencesSize": 524288,
-  "maxEndorserBlockTxsSize": 12582912,
+  "maxEndorserBlockTxsSize": 12000000,
   "maxEndorserBlockExecutionUnits": {
     "memory": 7000000000,
     "steps": 2000000000000
