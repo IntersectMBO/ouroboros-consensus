@@ -42,7 +42,6 @@ module Ouroboros.Consensus.Shelley.Ledger.Mempool
   , fromExUnits
   ) where
 
-import Cardano.Base.Bytes (byteArrayFromByteString)
 import qualified Cardano.Crypto.Hash as Hash
 import Cardano.Crypto.Leios (LeiosCommittee (..), LeiosSeat (..))
 import Cardano.Ledger.Allegra (ApplyTxError (AllegraApplyTxError))
@@ -242,11 +241,9 @@ instance
     ($ txt) <$> mkEraMkMempoolApplyTxError (Proxy @era)
 
   txLeiosMemoizedHashAndBytes (ShelleyTx _txid tx) = case getLeiosEraDict (Proxy @era) of
-    -- TODO: Use @SL.originalByteArray@ once ledger PR #6307 is available:
-    -- https://github.com/IntersectMBO/cardano-ledger/pull/6307
     Just LeiosEraDict ->
       let !txHash = SL.extractHash (SL.hashAnnotated (SL.unwrapMempoolTx tx))
-          !bytes = byteArrayFromByteString (SL.originalBytes (SL.unwrapMempoolTx tx))
+          !bytes = SL.originalByteArray (SL.unwrapMempoolTx tx)
        in Just $! (txHash, bytes)
     Nothing -> Nothing
 
