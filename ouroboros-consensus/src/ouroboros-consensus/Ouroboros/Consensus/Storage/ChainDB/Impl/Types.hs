@@ -140,7 +140,8 @@ import Ouroboros.Consensus.Storage.PerasVoteDB (PerasVoteDB)
 import qualified Ouroboros.Consensus.Storage.PerasVoteDB as PerasVoteDB
 import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Storage.VolatileDB
-  ( VolatileDB
+  ( LeiosBlockInfo
+  , VolatileDB
   , VolatileDbSerialiseConstraints
   )
 import qualified Ouroboros.Consensus.Storage.VolatileDB as VolatileDB
@@ -978,8 +979,9 @@ data TraceAddBlockEvent blk
   | -- | ChainSel reconsiders this many blocks parked on the endorser block
     -- with this hash, whose closure the LeiosDB now holds.
     ReconsideredParkedBlocks EndorserBlockHash Int
-  | -- | A block was added to the Volatile DB
-    AddedBlockToVolatileDB (RealPoint blk) BlockNo IsEBB Enclosing
+  | -- | A block was added to the Volatile DB, with the endorser block it
+    -- announces and whether it contains a certificate.
+    AddedBlockToVolatileDB (RealPoint blk) BlockNo IsEBB LeiosBlockInfo Enclosing
   | -- | The block fits onto the current chain, we'll try to use it to extend
     -- our chain.
     TryAddToCurrentChain (RealPoint blk)
@@ -993,21 +995,25 @@ data TraceAddBlockEvent blk
     ChainSelectionLoEDebug (AnchoredFragment (Header blk)) (LoE (AnchoredFragment (Header blk)))
   | -- | The new block fits onto the current chain (first
     -- fragment) and we have successfully used it to extend our (new) current
-    -- chain (second fragment).
+    -- chain (second fragment). With the adopted blocks that announce an
+    -- endorser block or contain a certificate.
     AddedToCurrentChain
       [LedgerEvent blk]
       (SelectionChangedInfo blk)
       (AnchoredFragment (Header blk))
       (AnchoredFragment (Header blk))
+      [(RealPoint blk, LeiosBlockInfo)]
       (ReasonForSwitch' blk)
   | -- | The new block fits onto some fork and we have switched to that fork
     -- (second fragment), as it is preferable to our (previous) current chain
-    -- (first fragment).
+    -- (first fragment). With the adopted blocks that announce an endorser
+    -- block or contain a certificate.
     SwitchedToAFork
       [LedgerEvent blk]
       (SelectionChangedInfo blk)
       (AnchoredFragment (Header blk))
       (AnchoredFragment (Header blk))
+      [(RealPoint blk, LeiosBlockInfo)]
       (ReasonForSwitch' blk)
   | -- | An event traced during validating performed while adding a block.
     AddBlockValidation (TraceValidationEvent blk)

@@ -540,7 +540,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
           Left _ -> pure Nothing
           -- Applying the closure is lazy, so force it here for the slot
           -- beginning to cut it short.
-          Right st ->
+          Right (st, _totals) ->
             fmap Just . evaluate . prependDiffs st $
               applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
 

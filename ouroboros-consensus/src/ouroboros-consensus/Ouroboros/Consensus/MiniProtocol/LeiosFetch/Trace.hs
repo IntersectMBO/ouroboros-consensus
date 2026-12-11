@@ -13,7 +13,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchServerEvent (..)
   ) where
 
-import Data.Time.Clock (NominalDiffTime)
+import Data.Time.Clock (DiffTime, NominalDiffTime)
 import Ouroboros.Consensus.Leios.Types (BytesSize, LeiosPoint)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server (ExnLeiosInvalidRequest)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (TxsBitmap)
@@ -48,6 +48,8 @@ data TraceLeiosFetchClientEvent peer
   | -- | The node acquired all of the endorser block's transactions this long
     -- after its point's slot began, if that is known.
     TraceLeiosFetchClientBlockTxsAcquired LeiosPoint (Maybe NominalDiffTime)
+  | -- | TEMP: how long after it started each stage of taking in a body ended.
+    TraceLeiosFetchClientTimings LeiosPoint String [(String, DiffTime)]
   deriving (Show, Functor)
 
 -- | How many of an endorser block's transactions the node takes from each

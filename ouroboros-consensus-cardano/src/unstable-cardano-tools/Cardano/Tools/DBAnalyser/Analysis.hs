@@ -463,7 +463,7 @@ storeLedgerStateAt slotNo ledgerAppMode env = do
             applyEndorserBlockIfCertified ledgerCfg resolveEb (LedgerDB.forkerReadTables frk) blk oldLedger
           case runExcept $ tickThenXApply OmitLedgerEvents ledgerCfg blk oldLedger' of
             Right newLedger -> do
-              LedgerDB.forkerPush frk (maybe id prependDiffs ebDiffs newLedger)
+              LedgerDB.forkerPush frk (maybe id (prependDiffs . fst) ebDiffs newLedger)
               join $ IOLike.atomically $ LedgerDB.forkerCommit frk
               when (blockSlot blk > slotNo) $ issueWarning blk
               when ((unBlockNo $ blockNo blk) `mod` 1000 == 0) $ reportProgress blk
@@ -571,7 +571,7 @@ checkNoThunksEvery
         -- should catch any additional thunks in the values tables.
         IOLike.evaluate (ledgerState newLedger') >>= checkNoThunks bn
 
-      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
+      LedgerDB.push internal (maybe id (prependDiffs . fst) ebDiffs newLedger)
 
     checkNoThunks :: NoThunksMK mk => BlockNo -> LedgerState blk mk -> IO ()
     checkNoThunks bn ls =
@@ -630,7 +630,7 @@ traceLedgerProcessing
             )
       mapM_ Debug.traceMarkerIO traces
 
-      LedgerDB.push internal (maybe id prependDiffs ebDiffs newLedger)
+      LedgerDB.push internal (maybe id (prependDiffs . fst) ebDiffs newLedger)
 
 {-------------------------------------------------------------------------------
   Analysis: maintain a ledger state and time the five major ledger calculations
@@ -752,7 +752,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
 
     F.writeDataPoint outFileHandle outFormat slotDataPoint
 
-    LedgerDB.push intLedgerDB . maybe id prependDiffs ebDiffs $
+    LedgerDB.push intLedgerDB . maybe id (prependDiffs . fst) ebDiffs $
       let ledgerState = (prependDiffs tkLdgrSt newLedger)
           headerState = newHeader
           perasState = initPerasState lcfg ledgerState headerState
@@ -895,7 +895,7 @@ getBlockApplicationMetrics (NumberOfBlocks nrBlocks) mOutFile env = do
 
       IO.hFlush outFileHandle
 
-    LedgerDB.push intLedgerDB (maybe id prependDiffs ebDiffs nextLedgerSt)
+    LedgerDB.push intLedgerDB (maybe id (prependDiffs . fst) ebDiffs nextLedgerSt)
 
     pure ()
 

@@ -131,6 +131,8 @@ import Ouroboros.Consensus.Peras.Weight (emptyPerasWeightSnapshot)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB (ChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB as ChainDB
+import Ouroboros.Consensus.Storage.ChainDB.Impl.Leios (leiosHeaderInfo)
+import Ouroboros.Consensus.Storage.VolatileDB (LeiosBlockInfo)
 import Ouroboros.Consensus.Util
 import Ouroboros.Consensus.Util.AnchoredFragment
   ( preferAnchoredCandidate
@@ -1251,6 +1253,7 @@ knownIntersectionStateTop cfgEnv dynEnv intEnv =
   ConfigEnv
     { mkPipelineDecision0
     , tracer
+    , cfg
     , historicityCheck
     , leiosMsgRollForwardCallback
     , leiosJumpAcceptedCallback
@@ -1488,7 +1491,7 @@ knownIntersectionStateTop cfgEnv dynEnv intEnv =
     ClientStNext
       { recvMsgRollForward = \hdr theirTip -> do
           (idlingStop idling >> lbResume loPBucket)
-          traceWith tracer $ TraceDownloadedHeader hdr
+          traceWith tracer $ TraceDownloadedHeader hdr (leiosHeaderInfo (configBlock cfg) hdr)
           continueWithState kis $
             rollForward
               mkPipelineDecision
@@ -2436,8 +2439,9 @@ instance Exception ChainSyncClientException
 -- | Events traced by the Chain Sync Client.
 data TraceChainSyncClientEvent blk
   = -- | While following a candidate chain, we rolled forward by downloading a
-    -- header.
-    TraceDownloadedHeader (Header blk)
+    -- header, with the endorser block its block announces and whether the
+    -- block contains a certificate.
+    TraceDownloadedHeader (Header blk) LeiosBlockInfo
   | -- | While following a candidate chain, we rolled back to the given point.
     TraceRolledBack (Point blk)
   | -- | We found an intersection between our chain fragment and the

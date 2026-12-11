@@ -496,7 +496,7 @@ prop_relay peers =
                        "the node has certificates for exactly the announcements for which it relayed a quorum of votes"
                        (Map.keysSet certified === quorate)
                    , counterexample "each certified announcement traced once" $
-                       sort [rbHash | TraceLeiosCertified rbHash _ <- runVoteStateTraces] === Map.keys certified
+                       sort [rbHash | TraceLeiosCertified _ rbHash _ <- runVoteStateTraces] === Map.keys certified
                    ]
                 <> [ counterexample ("a certificate that does not verify: " <> show err) False
                    | (rbHash, cert) <- Map.toList certified

@@ -12,6 +12,7 @@
 -- | Endorser blocks of a Shelley-based era: the 'BlockSupportsLeios' instance.
 module Ouroboros.Consensus.Shelley.Leios () where
 
+import Cardano.Ledger.Alonzo.Tx (AlonzoEraTx (getTotalExUnits))
 import qualified Cardano.Ledger.BaseTypes as SL (strictMaybeToMaybe)
 import Cardano.Ledger.Binary
   ( Annotator
@@ -30,6 +31,7 @@ import Cardano.Ledger.Dijkstra.Block.Endorser.ReBuilder
 import Cardano.Ledger.Dijkstra.PParams (DijkstraEraPParams)
 import Cardano.Ledger.Dijkstra.Rules (EbPredFailure)
 import Cardano.Ledger.Hashes (EraIndependentTx, SafeHash, extractHash)
+import Cardano.Ledger.Plutus.ExUnits (ExUnits (..))
 import qualified Cardano.Ledger.Shelley.API as SL
 import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import qualified Cardano.Ledger.State as SL
@@ -42,7 +44,7 @@ import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Sequence.Strict as StrictSeq
 import qualified Data.Set as Set
 import Data.Typeable (Typeable)
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import qualified GHC.IsList as IsList
 import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block
@@ -75,6 +77,15 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
     case getLeiosEraDict (Proxy @era) of
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
+
+  blockTxsTotals _st ShelleyBlock{shelleyBlockRaw = SL.Block _ blockBody} =
+    case getLeiosEraDict (Proxy @era) of
+      Nothing ->
+        MkTxsTotals (fromIntegral $ length txs) (sum $ txBytes <$> txs) 0 0
+      Just LeiosEraDict ->
+        txsTotals txs
+   where
+    txs = blockBody ^. Core.txSeqBlockBodyL
 
   validateEndorserBlock cfg readTables lookupTxCache onTxValidated serialised st =
     case getLeiosEraDict (Proxy @era) of
@@ -130,18 +141,20 @@ applyEraEndorserBlock ::
   , DijkstraApplyBlock (Leios.Header StandardCrypto) era
   , DijkstraEraPParams era
   , Show (EbPredFailure era)
+  , AlonzoEraTx era
   ) =>
   LedgerConfig (ShelleyBlock proto era) ->
   ReadLedgerTables m (ShelleyBlock proto era) ->
   SerialisedEndorserBlock ->
   LedgerState (ShelleyBlock proto era) EmptyMK ->
-  m (Either ApplyEndorserBlockError (LedgerState (ShelleyBlock proto era) DiffMK))
+  m (Either ApplyEndorserBlockError (LedgerState (ShelleyBlock proto era) DiffMK, TxsTotals))
 applyEraEndorserBlock cfg readTables serialised st =
   case decodeEndorserBlock serialised of
     Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> do
       values <- readTables $ endorserBlockKeys eb
-      pure . Right $ apply eb values
+      let txs = StrictSeq.fromList $ transactionsOf eb
+      pure . Right $ (apply eb values, txsTotals txs)
  where
   apply eb values =
     let before = st `withLedgerTables` values
@@ -155,6 +168,24 @@ applyEraEndorserBlock cfg readTables serialised st =
                   eb
             }
      in trackingToDiffs $ calculateDifference before $ unstowLedgerTables after
+
+-- | The totals of some transactions.
+txsTotals ::
+  AlonzoEraTx era =>
+  StrictSeq.StrictSeq (Core.Tx Core.TopTx era) ->
+  TxsTotals
+txsTotals txs =
+  MkTxsTotals
+    { totalTxs = fromIntegral $ length txs
+    , totalTxBytes = sum $ txBytes <$> txs
+    , totalTxExUnitsMem = fromIntegral mem
+    , totalTxExUnitsSteps = fromIntegral steps
+    }
+ where
+  ExUnits mem steps = foldMap getTotalExUnits txs
+
+txBytes :: Core.EraTx era => Core.Tx Core.TopTx era -> Word64
+txBytes tx = fromIntegral (tx ^. Core.sizeTxF)
 
 -- | 'validateEndorserBlock' in an era with endorser blocks: re-build it with
 -- the ledger's endorser block re-builder on the announcing block's ledger
