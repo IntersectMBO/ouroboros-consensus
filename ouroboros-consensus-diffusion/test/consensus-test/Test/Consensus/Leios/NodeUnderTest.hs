@@ -139,6 +139,7 @@ import Ouroboros.Consensus.Node.Tracers (Tracers, nullTracers)
 import Ouroboros.Consensus.NodeKernel
   ( NodeKernel
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , initNodeKernel
   )
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
@@ -410,8 +411,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               DiffusionPipeliningOn
               Nothing
               defaultTxSubmissionLogicVersion
-              -- How many slots ahead to prepare a block.
-              1
+              OneSlotBefore
               NoTxSubmissionInitDelay
         kernel <- initNodeKernel kernelArgs
         peerMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration

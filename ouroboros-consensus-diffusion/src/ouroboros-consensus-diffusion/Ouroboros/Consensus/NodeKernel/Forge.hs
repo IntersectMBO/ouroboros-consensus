@@ -12,6 +12,7 @@
 -- 'forge'.
 module Ouroboros.Consensus.NodeKernel.Forge
   ( runForge
+  , PreparationLeadSlots (..)
   , forge
   , firstLeadingSlot
   , prepareBlock
@@ -102,6 +103,15 @@ import Ouroboros.Network.AnchoredFragment
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Ouroboros.Network.Protocol.LocalStateQuery.Type (Target (..))
 
+-- | How many slots ahead the node looks for a slot it leads, to prepare the
+-- block. One slot suffices up to medium endorser block sizes; a longer lead can
+-- come when larger ones need it.
+data PreparationLeadSlots
+  = -- | The node forges each block without preparing it.
+    NoPreparation
+  | OneSlotBefore
+  deriving (Eq, Show)
+
 -- | Forge in every slot the node leads, for as long as the thread runs.
 --
 -- It looks ahead, from the current slot to the lead time after it, for the
@@ -124,9 +134,8 @@ runForge ::
   ChainDB m blk ->
   LeiosDbHandle m ->
   Mempool m blk ->
-  -- | How many slots ahead to look for a slot the node leads, to prepare the
-  -- block; see 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
-  SlotNo ->
+  -- | See 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
+  PreparationLeadSlots ->
   -- | The certificate that the node aggregated, as 'prepareBlock' takes it.
   (Point blk -> m (Maybe LeiosCert)) ->
   -- | What 'forge' does with each endorser block it produces, given the
@@ -134,7 +143,7 @@ runForge ::
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
   BlockForging m blk ->
   m Void
-runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadSlots getLeiosCert onForgedEb blockForging = do
+runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadTime getLeiosCert onForgedEb blockForging = do
   current <-
     atomically $
       getCurrentSlot btime >>= \case
@@ -158,6 +167,10 @@ runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leio
             now <- atomically $ waitForSlot btime slot
             forgeIn slot slotOnset prepared
             lookAhead (slot + 1) now
+
+  leadSlots = case leadTime of
+    NoPreparation -> 0
+    OneSlotBefore -> 1
 
   leadingSlotBetween = firstLeadingSlot cfg chainDB blockForging
 

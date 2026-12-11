@@ -46,6 +46,7 @@ module Ouroboros.Consensus.Node
   , nonImmutableDbPath
   , NodeKernel (..)
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , ProtocolInfo (..)
   , RunNode
   , RunNodeArgs (..)
@@ -262,16 +263,13 @@ data RunNodeArgs m addrNTN addrNTC blk = RunNodeArgs
   , rnFeatureFlags :: Set CardanoFeatureFlag
   -- ^ Enabled experimental features
   , rnMempoolTimeoutConfig :: Maybe Mempool.MempoolTimeoutConfig
-  , rnPreparedForgingLeadSlots :: SlotNo
+  , rnPreparedForgingLeadSlots :: PreparationLeadSlots
   -- ^ How many slots ahead the node looks for a slot it leads, to prepare the
-  -- block; none if zero.
+  -- block.
   --
   -- Should the node select another chain meanwhile, it forges on that chain
   -- without what it prepared, so preparing early never forges on a stale tip.
-  -- But the longer ahead, the likelier this wastes the preparation, and
-  -- transactions arriving after preparing are not in the block.
-  --
-  -- TODO: This type should be a count of slots rather than a slot.
+  -- Transactions arriving after preparing are not in the block.
   , rnTxSubmissionLogicVersion :: TxSubmissionLogicVersion
   -- ^ Version of the tx-submission logic to run.
   -- See the networking specs' section on tx-submission
@@ -1102,7 +1100,7 @@ mkNodeKernelArgs ::
   DiffusionPipeliningSupport ->
   Maybe Mempool.MempoolTimeoutConfig ->
   TxSubmissionLogicVersion ->
-  SlotNo ->
+  PreparationLeadSlots ->
   TxSubmissionInitDelay ->
   m (NodeKernelArgs m addrNTN (ConnectionId addrNTC) blk)
 mkNodeKernelArgs

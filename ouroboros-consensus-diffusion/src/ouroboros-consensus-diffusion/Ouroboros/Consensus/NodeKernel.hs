@@ -12,6 +12,7 @@ module Ouroboros.Consensus.NodeKernel
     MempoolCapacityBytesOverride (..)
   , NodeKernel (..)
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , TraceForgeEvent (..)
   , getImmTipSlot
   , getMempoolReader
@@ -160,7 +161,7 @@ import Ouroboros.Consensus.Node.Genesis
   )
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
-import Ouroboros.Consensus.NodeKernel.Forge (runForge)
+import Ouroboros.Consensus.NodeKernel.Forge (PreparationLeadSlots (..), runForge)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -335,7 +336,7 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , blockFetchSize :: Header blk -> SizeInBytes
   , mempoolCapacityOverride :: MempoolCapacityBytesOverride
   , mempoolTimeoutConfig :: Maybe MempoolTimeoutConfig
-  , preparedForgingLeadSlots :: SlotNo
+  , preparedForgingLeadSlots :: PreparationLeadSlots
   -- ^ See 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
   , miniProtocolParameters :: MiniProtocolParameters
   , blockFetchConfiguration :: BlockFetchConfiguration
@@ -847,7 +848,7 @@ forkBlockForging ::
   -- | Where preparing a block reads how long it has until the block's slot
   SystemTime m ->
   -- | See 'Ouroboros.Consensus.Node.rnPreparedForgingLeadSlots'.
-  SlotNo ->
+  PreparationLeadSlots ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
