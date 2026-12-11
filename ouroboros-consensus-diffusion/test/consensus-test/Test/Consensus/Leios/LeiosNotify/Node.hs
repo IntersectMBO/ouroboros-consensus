@@ -229,6 +229,53 @@ tests =
                 [(5, MsgLeiosVotes (NE.fromList [voteFor someAnnouncingBlock 0, voteFor someAnnouncingBlock 1]))]
           )
           @?= Just (NodeClientOutcome (leiosNotifyPipelineDepth + 2))
+    , testCase "the node's client accepts a vote from every committee seat in one slot" $
+        runSimOrThrow
+          ( timeout 100 $
+              nodeClientAgainstSchedule
+                [ (5, MsgLeiosVotes (NE.fromList [voteFor someAnnouncingBlock seat | seat <- [0 .. 15]]))
+                , (5, MsgLeiosVotes (NE.fromList [voteFor someAnnouncingBlock 16]))
+                ]
+          )
+          @?= Just (NodeClientOutcome (leiosNotifyPipelineDepth + 3))
+    , testCase "the node's client rejects nonexistent seats even for an announcement the node ignores" $
+        for_ [(at, seat) | at <- [5, 10], seat <- [fromIntegral (length seatKeys), maxBound]] $ \(at, seat) ->
+          assertEqual
+            (show (at, seat))
+            (Just (NodeClientDisconnected VoteSeatNotResolvable))
+            ( runSimOrThrow $
+                timeout 100 $
+                  nodeClientAgainstSchedule
+                    [ (0, MsgLeiosBlockAnnouncement (ltbHeader ignoredAnnouncingBlock))
+                    ,
+                      ( at
+                      , MsgLeiosVotes $
+                          NE.fromList [(voteFor ignoredAnnouncingBlock 0){voteSeatId = LeiosSeatId seat}]
+                      )
+                    ]
+            )
+    , testCase "the node's client rejects repeated votes even when the node ignores their announcement" $
+        for_ [False, True] $ \inOneMessage ->
+          let vote = voteFor ignoredAnnouncingBlock 0
+              votes =
+                if inOneMessage
+                  then [MsgLeiosVotes (NE.fromList [vote, vote])]
+                  else replicate 2 (MsgLeiosVotes (NE.fromList [vote]))
+           in assertEqual
+                (show inOneMessage)
+                (Just (NodeClientDisconnected VoteRepeated))
+                ( runSimOrThrow $
+                    timeout 100 $
+                      nodeClientAgainstSchedule $
+                        (0, MsgLeiosBlockAnnouncement (ltbHeader ignoredAnnouncingBlock))
+                          : [(5, msg) | msg <- votes]
+                )
+    , testCase "the node's client rejects repeated votes already received on another connection" $
+        runSimOrThrow (timeout 100 nodeClientRepeatsKnownVote)
+          @?= Just
+            ( NodeClientOutcome (leiosNotifyPipelineDepth + 2)
+            , NodeClientDisconnected VoteRepeated
+            )
     , testCase "the node's client disconnects a peer that votes for an announcement it never sent" $
         runSimOrThrow
           ( timeout 100 $
@@ -330,6 +377,7 @@ data DisconnectReason
   | VoteTooEarly
   | VoteTooLate
   | VoteOutsideHorizon
+  | VoteSeatNotResolvable
   | VoteInvalid
   | OfferOutsideHorizon
   deriving (Eq, Show)
@@ -364,6 +412,7 @@ disconnectReason e
       ExnLeiosVoteTooEarly{} -> VoteTooEarly
       ExnLeiosVoteTooLate{} -> VoteTooLate
       ExnLeiosVoteOutsideHorizon{} -> VoteOutsideHorizon
+      ExnLeiosInvalidVote _ _ SeatNotResolvable -> VoteSeatNotResolvable
       ExnLeiosInvalidVote{} -> VoteInvalid
   | otherwise = Nothing
 
@@ -571,6 +620,22 @@ nodeClientAgainstSchedule schedule = withNodeCommittee committee 100000 $ \node 
   withAsync (feedAt queue msgs) $ \_feeder ->
     runNodeClientAgainst node (readTQueue queue) (leiosNotifyPipelineDepth + length msgs)
 
+-- | The first connection supplies a valid vote. The second has its own peer
+-- state, so its first copy is @AlreadyKnown@ centrally, but its second must
+-- still be rejected as a repeat from that peer.
+nodeClientRepeatsKnownVote :: IOSim s (NodeClientOutcome, NodeClientOutcome)
+nodeClientRepeatsKnownVote = withNodeCommittee committee 100000 $ \node -> do
+  firstQueue <- newTQueueIO
+  let vote :: Message (LeiosNotify LeiosPoint (Header Blk) LeiosVote) StBusy StIdle
+      vote = MsgLeiosVotes (NE.fromList [voteFor someAnnouncingBlock 0])
+  first <-
+    withAsync (feedAt firstQueue [(0, someAnnouncement), (5, vote)]) $ \_feeder ->
+      runNodeClientAgainst node (readTQueue firstQueue) (leiosNotifyPipelineDepth + 2)
+  secondQueue <- newTQueueIO
+  atomically $ mapM_ (writeTQueue secondQueue) [someAnnouncement, vote, vote]
+  second <- runNodeClientAgainst node (readTQueue secondQueue) (leiosNotifyPipelineDepth + 3)
+  pure (first, second)
+
 -- | A vote from this seat for the announcement this block carries, signed with
 -- the seat's key.
 voteFor :: LeiosTestBlock -> Word16 -> LeiosVote
@@ -593,6 +658,12 @@ someAnnouncingBlock = ann 1 (firstLeiosBlock 0)
 -- | Another announcement in the election of 'someAnnouncingBlock'.
 equivocation :: LeiosTestBlock
 equivocation = ann 2 (forkLeiosBlock (firstLeiosBlock 0))
+
+-- | The peer records this announcement, but the node ignores it because its
+-- operational-certificate counter is stale. Its votes bypass the central
+-- signature and seat checks.
+ignoredAnnouncingBlock :: LeiosTestBlock
+ignoredAnnouncingBlock = setCounterBelowImmTips equivocation
 
 -- | Make the first two slots immutable: k is 10, so twelve blocks do it.
 advanceImmutableTip :: NodeUnderTest (IOSim s) -> IOSim s ()
