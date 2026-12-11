@@ -728,12 +728,11 @@ data TraceEventMempool blk
       (ChainHash blk)
       -- | How long computing the snapshot took, in seconds ('DiffTime').
       DiffTime
-      -- | 'Nothing' when the cached mempool state was reused; otherwise the
-      -- number of reapplication steps performed and whether reapplication
-      -- processed every transaction ('EndReached') or hit the time limit
-      -- ('TimeoutReached') — in the latter case the snapshot holds only a
-      -- prefix of the mempool's transactions.
-      (Maybe (StepCount, DoneType))
+      -- | The number of reapplication steps performed and whether
+      -- reapplication processed every transaction ('EndReached') or hit the
+      -- time limit ('TimeoutReached') — in the latter case the snapshot holds
+      -- only a prefix of the mempool's transactions.
+      (StepCount, DoneType)
   | -- | We will try to add a transaction.
     TraceMempoolAttemptingAdd (GenTx blk)
   | -- | When performing a re-sync we will read the LedgerDB tip twice. This

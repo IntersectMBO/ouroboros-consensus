@@ -114,8 +114,8 @@ tests =
         "txs not included by the new tip survive reapplication, for any step size"
         prop_txChainSurvivesNewTip
     , testProperty
-        "getSnapshotFor at the cached state reads nothing and returns everything"
-        prop_getSnapshotForCachedPaths
+        "getSnapshotFor on the mempool's tip reads nothing and returns everything"
+        prop_getSnapshotForMempoolTip
     , testProperty
         "getSnapshotFor at a new tip containing some mempool txs drops exactly those txs"
         prop_getSnapshotForNewTip
@@ -193,11 +193,11 @@ prop_txChainSurvivesNewTip =
                     done === EndReached
                 ]
 
--- | On the cached paths -- same tip and slot, and same tip at a later slot --
--- 'getSnapshotFor' must return the full mempool without a single LedgerDB
--- read.
-prop_getSnapshotForCachedPaths :: Property
-prop_getSnapshotForCachedPaths =
+-- | On the mempool's tip, at the mempool's slot and at a later one,
+-- 'getSnapshotFor' must return the full mempool from its cached values, without
+-- a single LedgerDB read.
+prop_getSnapshotForMempoolTip :: Property
+prop_getSnapshotForMempoolTip =
   forAll genBaseState $ \baseSt ->
     forAllBlind (genLatticeOn (1, 5) baseSt) $ \txs ->
       runSimOrThrow $
@@ -227,15 +227,15 @@ prop_getSnapshotForCachedPaths =
           nReads <- atomically $ readTVar varReads
           pure $
             conjoin
-              [ counterexample "same tip and slot: full snapshot" $
+              [ counterexample "the mempool's slot: full snapshot" $
                   snapshotTxIds snapSame === map txId txs
-              , counterexample "same tip, later slot: full snapshot" $
+              , counterexample "a later slot: full snapshot" $
                   snapshotTxIds snapNext === map txId txs
-              , counterexample "the cached paths must not read the LedgerDB" $
+              , counterexample "the mempool's tip must not read the LedgerDB" $
                   nReads === 0
-              , counterexample "first snapshot cached, second computed to completion" $
+              , counterexample "both snapshots computed to completion" $
                   case outcomes of
-                    [Nothing, Just (_, EndReached)] -> property True
+                    [(_, EndReached), (_, EndReached)] -> property True
                     other -> counterexample (show other) False
               ]
 
@@ -279,7 +279,7 @@ prop_getSnapshotForNewTip =
                 unlimitedBudget
             outcomes <- snapshotOutcomes <$> getEvents
             pure $ case outcomes of
-              [Just (nSteps, EndReached)] ->
+              [(nSteps, EndReached)] ->
                 tabulate "getSnapshotFor steps" [show nSteps] $
                   counterexample "the on-chain prefix is dropped, the rest survive in order" $
                     snapshotTxIds snap === map txId offChainTxs
@@ -310,7 +310,7 @@ prop_getSnapshotForTimeout =
                   snapshotTxIds snap === map txId (take (2 * snapshotTxsPerStep) txs)
               , counterexample "the trace records two steps and TimeoutReached" $
                   case outcomes of
-                    [Just (2, TimeoutReached)] -> property True
+                    [(2, TimeoutReached)] -> property True
                     other -> counterexample (show other) False
               ]
 
@@ -478,10 +478,10 @@ tickTo slot st = applyChainTick OmitLedgerEvents testCfg slot (forgetLedgerTable
 snapshotTxIds :: TransactionsToForge TestBlock -> [TxId TestTx]
 snapshotTxIds = map (txId . txForgetValidated) . rankingBlockTxs
 
--- | The @Maybe (StepCount, DoneType)@ of each 'TraceGetSnapshotFor' event, in
+-- | The @(StepCount, DoneType)@ of each 'TraceGetSnapshotFor' event, in
 -- emission order.
-snapshotOutcomes :: [TraceEventMempool TestBlock] -> [Maybe (Int, DoneType)]
-snapshotOutcomes events = [mb | TraceGetSnapshotFor _ _ _ _ mb <- events]
+snapshotOutcomes :: [TraceEventMempool TestBlock] -> [(Int, DoneType)]
+snapshotOutcomes events = [outcome | TraceGetSnapshotFor _ _ _ _ outcome <- events]
 
 -- | Open a real mempool over a mock LedgerDB fixed at the given base state,
 -- add the given transactions (all of which must be accepted), and run the

@@ -1253,22 +1253,16 @@ instance
     mconcat
       [ "kind" .= String "TraceMempoolTipMovedBetweenSTMBlocks"
       ]
-  forMachine _dtal (TraceGetSnapshotFor timeLimit slotNo stHash duration mbStepsDone) =
-    mconcat $
+  forMachine _dtal (TraceGetSnapshotFor timeLimit slotNo stHash duration (steps, done)) =
+    mconcat
       [ "kind" .= String "TraceGetSnapshotFor"
       , "timeLimit" .= timeLimit
       , "slot" .= toJSON (unSlotNo slotNo)
       , "ledgerState" .= String (renderChainHash @blk (renderHeaderHash (Proxy @blk)) stHash)
       , "duration" .= duration
+      , "steps" .= steps
+      , "done" .= String (Text.pack (show done))
       ]
-        <> case mbStepsDone of
-          Nothing ->
-            ["cached" .= True]
-          Just (steps, done) ->
-            [ "cached" .= False
-            , "steps" .= steps
-            , "done" .= String (Text.pack (show done))
-            ]
   forMachine _dtal (TraceMempoolCapacityChanged capBefore capAfter) =
     mconcat
       [ "kind" .= String "TraceMempoolCapacityChanged"
@@ -1302,20 +1296,13 @@ instance
         , CounterM txsSyncDurationTotalCounterName (Just (fromIntegral durationMs))
         ]
   asMetrics (TraceMempoolSynced RisingEdge) = []
-  asMetrics (TraceGetSnapshotFor _timeLimit _slot _stHash duration mbStepsDone) =
-    let durationMs = round (1000 * duration) :: Integer
-     in case mbStepsDone of
-          Nothing ->
-            [ IntM "mempoolGetSnapshotForLastDuration" durationMs
-            , CounterM "mempoolGetSnapshotForCacheHitCount" Nothing
-            ]
-          Just (stepCount, doneType) ->
-            [ IntM "mempoolGetSnapshotForLastDuration" durationMs
-            , IntM "mempoolGetSnapshotForLastStepCount" (fromIntegral stepCount)
-            , case doneType of
-                TimeoutReached -> CounterM "mempoolGetSnapshotForTimeoutReachedCount" Nothing
-                EndReached -> CounterM "mempoolGetSnapshotForEndReachedCount" Nothing
-            ]
+  asMetrics (TraceGetSnapshotFor _timeLimit _slot _stHash duration (stepCount, doneType)) =
+    [ IntM "mempoolGetSnapshotForLastDuration" (round (1000 * duration))
+    , IntM "mempoolGetSnapshotForLastStepCount" (fromIntegral stepCount)
+    , case doneType of
+        TimeoutReached -> CounterM "mempoolGetSnapshotForTimeoutReachedCount" Nothing
+        EndReached -> CounterM "mempoolGetSnapshotForEndReachedCount" Nothing
+    ]
   asMetrics TraceMempoolSyncNotNeeded{} = []
   asMetrics TraceMempoolAttemptingAdd{} = []
   asMetrics TraceMempoolTipMovedBetweenSTMBlocks{} = []
@@ -1401,12 +1388,8 @@ instance MetaTrace (TraceEventMempool blk) where
   metricsDocFor (Namespace _ ["GetSnapshotFor"]) =
     [ ("mempoolGetSnapshotForLastDuration", "Latest time to compute a mempool snapshot for forging in ms")
     ,
-      ( "mempoolGetSnapshotForCacheHitCount"
-      , "Number of mempool snapshots served from the cached mempool state"
-      )
-    ,
       ( "mempoolGetSnapshotForLastStepCount"
-      , "Number of reapplication steps of the latest mempool snapshot that was not served from the cache"
+      , "Number of reapplication steps of the latest mempool snapshot"
       )
     ,
       ( "mempoolGetSnapshotForEndReachedCount"
@@ -1447,10 +1430,9 @@ instance MetaTrace (TraceEventMempool blk) where
   documentFor (Namespace _ ["GetSnapshotFor"]) =
     Just $
       mconcat
-        [ "A mempool snapshot for forging has been computed, either reusing"
-        , " the cached mempool state or by reapplying the mempool's"
-        , " transactions under a time limit. When the time limit cut the"
-        , " reapplication short, the forged block draws from a prefix of the"
+        [ "A mempool snapshot for forging has been computed by reapplying the"
+        , " mempool's transactions under a time limit. When the time limit cut"
+        , " the reapplication short, the forged block draws from a prefix of the"
         , " mempool."
         ]
   documentFor (Namespace _ ["AttemptAdd"]) =

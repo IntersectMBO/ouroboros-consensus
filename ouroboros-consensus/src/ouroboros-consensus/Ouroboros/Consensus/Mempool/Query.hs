@@ -17,7 +17,6 @@ import qualified Data.Measure as Measure
 import Ouroboros.Consensus.Block.Abstract
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool
-import qualified Ouroboros.Consensus.Ledger.Tables.Diff as Diff
 import Ouroboros.Consensus.Ledger.Tables.Utils (restrictValues')
 import Ouroboros.Consensus.Mempool.API
 import Ouroboros.Consensus.Mempool.Impl.Common
@@ -58,7 +57,7 @@ implGetSnapshotFor ::
   m (TransactionsToForge blk)
 implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnvTracer, mpEnvStateVar} slot tickedLedgerSt readTables (blockCapacity, ebCapacity) timeLimit = do
   start <- getMonotonicTime
-  (snapshot, cachedOrComputed) <- computeSnapshot
+  (snapshot, stepsDone) <- computeSnapshot
   end <- getMonotonicTime
 
   traceWith mpEnvTracer $
@@ -67,7 +66,7 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
       slot
       (castHash (getTipHash tickedLedgerSt))
       (end `diffTime` start)
-      cachedOrComputed
+      stepsDone
 
   let (rankingBlockTxs, rbMeasure, endorserBlockTxs, ebMeasure) =
         snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
@@ -80,47 +79,34 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
       }
  where
   computeSnapshot = do
-    is@IS{isTip, isSlotNo, isTxValues, isLastTicketNo} <-
+    is@IS{isTip, isTxValues, isLastTicketNo} <-
       atomically $ readTMVar mpEnvStateVar
-    let sameTip = pointHash isTip == castHash (getTipHash tickedLedgerSt)
-    if sameTip && isSlotNo == slot && noDiffs
-      then
-        -- We are looking for a snapshot exactly for the ledger state we
-        -- already have cached, then just return it. The mempool keeps its tip
-        -- ticked to the slot after it, so this serves only a block in that
-        -- slot. A state with diffs, such as one with an endorser block
-        -- applied, is another state on the same tip.
-        pure $ (snapshotFromIS is, Nothing)
-      else do
-        let resolveValues
-              | sameTip =
-                  -- We are looking for a snapshot at the same state ticked to
-                  -- a different slot: every key the mempool's transactions
-                  -- need is already cached in 'isTxValues', so just restrict
-                  -- the cache to the requested keys.
-                  pure . restrictValues' isTxValues
-              | otherwise =
-                  -- We are looking for a snapshot at a different state, so we
-                  -- need to read the values from the LedgerDB.
-                  readTables
+    let resolveValues
+          | pointHash isTip == castHash (getTipHash tickedLedgerSt) =
+              -- We are looking for a snapshot on the mempool's own tip: every
+              -- key the mempool's transactions need is already cached in
+              -- 'isTxValues', so just restrict the cache to the requested keys.
+              pure . restrictValues' isTxValues
+          | otherwise =
+              -- We are looking for a snapshot at a different state, so we
+              -- need to read the values from the LedgerDB.
+              readTables
 
-        let initRevalidateTxsResult =
-              RevalidateTxsResult
-                (initInternalState mpEnvCapacityOverride isLastTicketNo mpEnvLedgerCfg slot tickedLedgerSt)
-                []
-        (finalRevalidateTxsResult, stepCount, doneType) <-
-          revalidateUntilTimeout
-            mpEnv
-            timeLimit
-            snapshotTxsPerStep
-            resolveValues
-            filled
-            initRevalidateTxsResult
-            (TxSeq.toList (isTxs is))
+    let initRevalidateTxsResult =
+          RevalidateTxsResult
+            (initInternalState mpEnvCapacityOverride isLastTicketNo mpEnvLedgerCfg slot tickedLedgerSt)
+            []
+    (finalRevalidateTxsResult, stepCount, doneType) <-
+      revalidateUntilTimeout
+        mpEnv
+        timeLimit
+        snapshotTxsPerStep
+        resolveValues
+        filled
+        initRevalidateTxsResult
+        (TxSeq.toList (isTxs is))
 
-        pure $ (snapshotFromIS . newInternalState $ finalRevalidateTxsResult, Just (stepCount, doneType))
-
-  noDiffs = ltcollapse $ ltmap (\(DiffMK d) -> K2 (Diff.null d)) (projectLedgerTables tickedLedgerSt)
+    pure (snapshotFromIS . newInternalState $ finalRevalidateTxsResult, (stepCount, doneType))
 
   -- Filled once the endorser block cannot take all the transactions after the
   -- ranking block, as 'snapshotPartitionWithInitialPayload' partitions them.
