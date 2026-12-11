@@ -20,6 +20,10 @@ module Ouroboros.Consensus.Mempool
     -- ** Mempool Snapshot
   , MempoolSnapshot (..)
 
+    -- ** Transactions to forge
+  , TransactionsToForge (..)
+  , noTransactionsToForge
+
     -- ** Re-exports
   , SizeInBytes
   , TicketNo
@@ -56,11 +60,13 @@ import Ouroboros.Consensus.Mempool.API
   , MempoolTimeoutConfig (..)
   , SizeInBytes
   , TicketNo
+  , TransactionsToForge (..)
   , addLocalTxs
   , addTxs
   , isMempoolTxAdded
   , isMempoolTxRejected
   , mempoolTxAddedToMaybe
+  , noTransactionsToForge
   , zeroTicketNo
   )
 import Ouroboros.Consensus.Mempool.Capacity
