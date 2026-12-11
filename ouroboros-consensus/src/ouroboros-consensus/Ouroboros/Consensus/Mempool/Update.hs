@@ -40,7 +40,6 @@ import Ouroboros.Consensus.Storage.LedgerDB.Forker hiding (trace)
 import Ouroboros.Consensus.Util.Enclose
 import Ouroboros.Consensus.Util.IOLike hiding (withMVar)
 import Ouroboros.Consensus.Util.NormalForm.StrictMVar
-import Ouroboros.Consensus.Util.STM
 import Ouroboros.Network.Block
 
 {-------------------------------------------------------------------------------
@@ -199,13 +198,14 @@ doAddTx mpEnv caller wti tx = do
 
     -- If retrying, wait until the mempool size changes before attempting to
     -- add the tx again
-    let additionalCheck is =
+    let additionalCheck is = do
           case mbPrevSize of
             Nothing -> pure ()
             Just prevSize -> check $ isMempoolSize is /= prevSize
+          pure is
 
-    eRes <- withTMVarAnd istate additionalCheck $
-      \is () ->
+    eRes <- withSVarAnd istate additionalCheck $
+      \is ->
         case runExcept $ txMeasurePhase1 cfg (forgetLedgerTables $ isLedgerState is) tx of
           Left err ->
             -- The transaction does not have a valid measure (eg its ExUnits is
@@ -467,7 +467,7 @@ implRemoveTxsEvenIfValid ::
   NE.NonEmpty (GenTxId blk) ->
   m ()
 implRemoveTxsEvenIfValid mpEnv toRemove =
-  withTMVar istate $
+  withSVar istate $
     \is -> do
       let toKeep =
             filter
@@ -599,7 +599,7 @@ implSyncWithLedger projectResult mpEnv =
 
   checkTodo = atomically $ do
     view <- getCurrentLedgerState ldgrInterface
-    is0 <- readTMVar istate
+    is0 <- readSVarSTM istate
     let ls0 = mldViewState view
         tipHash0 = getTipHash ls0
         (slot, ls') = tickLedgerState cfg $ ForgeInUnknownSlot ls0
@@ -632,7 +632,7 @@ implSyncWithLedger projectResult mpEnv =
 
     go acc@(RevalidateTxsResult cand _) iterN = do
       (isNow, curTipHash) <- atomically $ do
-        isNow <- readTMVar istate
+        isNow <- readSVarSTM istate
         view <- getCurrentLedgerState ldgrInterface
         pure (isNow, getTipHash (mldViewState view))
       if stale cand isNow curTipHash
@@ -656,8 +656,10 @@ implSyncWithLedger projectResult mpEnv =
               go next (iterN + 1)
             else
               -- Delta is small enough (or out of iterations); commit under the lock.
-              withTMVarAnd istate (const $ getCurrentLedgerState ldgrInterface) $
-                \isLocked (MempoolLedgerDBView ls _getForker) -> do
+              withSVarAnd
+                istate
+                (\isLocked -> (,) isLocked <$> getCurrentLedgerState ldgrInterface)
+                $ \(isLocked, MempoolLedgerDBView ls _getForker) -> do
                   -- ON-LOCK: the same staleness check, now atomic with the commit.
                   -- The off-lock checks above cannot be final: the tip can still
                   -- move between the last one and acquiring the lock. Re-reading
