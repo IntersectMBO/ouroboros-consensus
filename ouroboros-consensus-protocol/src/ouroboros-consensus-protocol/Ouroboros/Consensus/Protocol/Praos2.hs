@@ -206,6 +206,7 @@ instance Dijkstra.DijkstraEraForecast era => Views.ForecastToPolyPraosLedgerView
               , llvVotePeriod = f ^. Dijkstra.leiosVotePeriodLengthForecastL @era @t
               , llvDiffusionPeriod = f ^. Dijkstra.leiosDiffusionPeriodLengthForecastL @era @t
               , llvMaxEbBodySize = f ^. Dijkstra.maxEndorserBlockReferencesSizeForecastL @era @t
+              , llvMaxTxSize = f ^. Dijkstra.maxTxSizeForecastL @era @t
               , llvMaxEbTxsSize = f ^. Dijkstra.maxEndorserBlockTxsSizeForecastL @era @t
               }
       , Views.plvPeras =
@@ -237,7 +238,7 @@ instance
   TranslationContext era ~ DijkstraGenesis =>
   TranslateProto (Praos c) (Praos2 c) era
   where
-  translateLedgerView _prx DijkstraGenesis{dgUpgradePParams = upgrade} lv =
+  translateLedgerView _prx DijkstraGenesis{dgUpgradePParams = upgrade} maxTxSize lv =
     Views.PraosLedgerView
       { Views.plvPoolDistr = Views.plvPoolDistr lv
       , Views.plvMaxHeaderSize = Views.plvMaxHeaderSize lv
@@ -252,6 +253,7 @@ instance
               , llvVotePeriod = udppLeiosVotePeriodLength upgrade
               , llvDiffusionPeriod = udppLeiosDiffusionPeriodLength upgrade
               , llvMaxEbBodySize = udppMaxEndorserBlockReferencesSize upgrade
+              , llvMaxTxSize = maxTxSize
               , llvMaxEbTxsSize = udppMaxEndorserBlockTxsSize upgrade
               }
       , Views.plvPeras =
@@ -290,7 +292,7 @@ instance
 -- forget, and doing so could introduce blindspots in the rest of the Leios
 -- rules.
 instance TranslateProto (Praos2 c) (Praos2 c) era where
-  translateLedgerView _prx _ctx = id
+  translateLedgerView _prx _ctx _maxTxSize = id
   translateChainDepState _ st =
     st
       { praosStateLeiosAnnouncement =
@@ -302,9 +304,9 @@ instance
   TranslationContext era ~ DijkstraGenesis =>
   TranslateProto (TPraos c) (Praos2 c) era
   where
-  translateLedgerView _prx ctx =
-    translateLedgerView (Proxy @(Praos c, Praos2 c, era)) ctx
-      . translateLedgerView (Proxy @(TPraos c, Praos c, era)) ctx
+  translateLedgerView _prx ctx maxTxSize =
+    translateLedgerView (Proxy @(Praos c, Praos2 c, era)) ctx maxTxSize
+      . translateLedgerView (Proxy @(TPraos c, Praos c, era)) ctx maxTxSize
 
   translateChainDepState _ =
     translateChainDepState (Proxy @(Praos c, Praos2 c, era))

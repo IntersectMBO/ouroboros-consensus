@@ -561,7 +561,7 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
                 (max anchorSlot slot)
             )
       anchorSlot = withOrigin (SlotNo 0) id (getTipSlot (ledgerState immLedger))
-      forecastEbBounds slot = maybe (MkLeiosEbByteSizes 0 0) leiosEbByteSizeBounds <$> forecastLeiosView slot
+      forecastEbBounds slot = maybe (MkLeiosEbByteSizes 0 0 0) leiosEbByteSizeBounds <$> forecastLeiosView slot
       -- The current slot, and how many slots before it a point is still worth
       -- voting on, by the Leios periods of the ledger there, if the ledger
       -- reaches that far.
