@@ -53,5 +53,6 @@ relativeTime = int
 
 ;; Base word types
 word8  = uint .size 1
+word16 = uint .size 2
 word32 = uint .size 4
 word64 = uint .size 8
