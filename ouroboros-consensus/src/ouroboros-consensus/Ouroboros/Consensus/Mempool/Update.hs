@@ -198,13 +198,14 @@ doAddTx mpEnv caller wti tx = do
 
     -- If retrying, wait until the mempool size changes before attempting to
     -- add the tx again
-    let additionalCheck is =
+    let additionalCheck is = do
           case mbPrevSize of
             Nothing -> pure ()
             Just prevSize -> check $ isMempoolSize is /= prevSize
+          pure is
 
     eRes <- withSVarAnd istate additionalCheck $
-      \is () ->
+      \is ->
         case runExcept $ txMeasurePhase1 cfg (forgetLedgerTables $ isLedgerState is) tx of
           Left err ->
             -- The transaction does not have a valid measure (eg its ExUnits is
@@ -655,8 +656,10 @@ implSyncWithLedger projectResult mpEnv =
               go next (iterN + 1)
             else
               -- Delta is small enough (or out of iterations); commit under the lock.
-              withSVarAnd istate (const $ getCurrentLedgerState ldgrInterface) $
-                \isLocked (MempoolLedgerDBView ls _getForker) -> do
+              withSVarAnd
+                istate
+                (\isLocked -> (,) isLocked <$> getCurrentLedgerState ldgrInterface)
+                $ \(isLocked, MempoolLedgerDBView ls _getForker) -> do
                   -- ON-LOCK: the same staleness check, now atomic with the commit.
                   -- The off-lock checks above cannot be final: the tip can still
                   -- move between the last one and acquiring the lock. Re-reading

@@ -58,15 +58,16 @@ withSVar ::
   StrictSVar m a ->
   (a -> m (c, a)) ->
   m c
-withSVar sv f = withSVarAnd sv (const $ pure ()) (\a () -> f a)
+withSVar sv = withSVarAnd sv pure
 
 -- | Like 'withSVar' but also runs an additional STM action atomically in the
--- same transaction as the acquire (useful for STM retry conditions).
+-- same transaction as the acquire (useful for STM retry conditions). @guard@
+-- can fold the acquired state into @b@ if @f@ needs it.
 withSVarAnd ::
   (MonadSTM m, MonadCatch m) =>
   StrictSVar m a ->
   (a -> STM m b) ->
-  (a -> b -> m (c, a)) ->
+  (b -> m (c, a)) ->
   m c
 withSVarAnd sv guard f =
   fst . fst
@@ -81,7 +82,7 @@ withSVarAnd sv guard f =
           ExitCaseException _ -> putSVar sv origState
           ExitCaseAbort -> putSVar sv origState
       )
-      (uncurry f)
+      (f . snd)
 
 {-------------------------------------------------------------------------------
   Strict SVar
