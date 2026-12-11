@@ -706,10 +706,10 @@ readCertFilePayload hasFS roundNo = do
 --
 -- Note that 'serialiseCertFile' only ever writes the current version.
 --
--- TODO: The compiler cannot detect a change to the encodings defined
--- elsewhere that comes without a new version. Add a golden test of the bytes
--- written by 'serialiseCertFile' (and a CDDL spec of the file under
--- @ouroboros-consensus-cardano/cddl/disk@), so that such changes are caught.
+-- The compiler cannot detect a change to the encodings defined elsewhere that
+-- comes without a new version, so the bytes written by 'serialiseCertFile' are
+-- checked by a golden test, and the file is specified in
+-- @ouroboros-consensus-cardano/cddl/disk/perasCertDB/certFile.cddl@.
 data CertFileVersion
   = -- | The file is the concatenation of three CBOR data items: the version,
     -- the CRC (of the version followed by the payload), and the payload, which

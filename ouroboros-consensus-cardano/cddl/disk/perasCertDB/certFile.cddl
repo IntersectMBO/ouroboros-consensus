@@ -1,0 +1,23 @@
+; A certificate file of the PerasCertDB, named @<round>.cert@ after the round
+; of its certificate. It is a CBOR sequence, whose first item is the version of
+; the format and whose remaining items are defined by that version.
+; Only version 1 is currently defined.
+;
+; In version 1, the items after the version are a checksum, which is the CRC32
+; of the encoded version followed by the encoded payload, and the payload.
+certFile = bytes .cborseq [certFileVersion, certFileChecksum, certFilePayload]
+
+certFileVersion = 1
+
+certFileChecksum = word32
+
+certFilePayload = [relativeTime, perasWeight, perasCert]
+
+; TODO this should be provided after their definitions are more stable.
+relativeTime = any
+
+perasWeight = any
+
+perasCert = any
+
+;# import word32 from base

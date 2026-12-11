@@ -13,12 +13,15 @@ import Control.Tracer (Tracer, mkTracer)
 import Data.Bits (xor)
 import qualified Data.ByteString.Lazy as BSL
 import Data.IORef
+import qualified Data.List.NonEmpty as NE
+import qualified Data.Set.NonEmpty as NESet
 import Data.Word (Word8)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
   , WithArrivalTime (..)
   )
+import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
 import System.FS.API.Lazy
 import System.FS.CRC (CRC (..), computeCRC)
@@ -26,6 +29,7 @@ import qualified System.FS.Sim.MockFS as MockFS
 import System.FS.Sim.STM (simHasFS')
 import Test.QuickCheck
 import Test.Tasty
+import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.Util.Peras.Mock (genMockPerasCert, genMockPerasVotingCommittee)
 import Test.Util.TestBlock (CodecConfig (TestBlockCodecConfig), TestBlock)
@@ -39,6 +43,7 @@ tests =
     , testProperty "empty, zeroed or truncated file" prop_malformed
     , testProperty "corrupt payload" prop_corruptPayload
     , testProperty "handling of files that cannot be loaded" prop_handling
+    , testCase "golden bytes of the current version" test_golden
     ]
 
 type Cert = WithArrivalTime (ValidatedPerasCert TestBlock)
@@ -196,3 +201,46 @@ prop_handling = forAll genCert $ \cert -> ioProperty $ do
                 action' === action
                   .&&. fileRemains === (action == PerasCertDB.KeepCertFile)
           _ -> counterexample (show events) False
+
+-- | The exact bytes written for a fixed certificate. Any change to them
+-- requires a new 'PerasCertDB.CertFileVersion' (see its documentation), with
+-- this test keeping the bytes of the current version.
+test_golden :: Assertion
+test_golden =
+  assertEqual "serialised certificate file" expected (BSL.unpack $ serialiseCert cert)
+ where
+  cert =
+    WithArrivalTime (RelativeTime 42) $
+      ValidatedPerasCert
+        MockPerasCert
+          { mockCertRound = PerasRoundNo 5
+          , mockCertBlock = GenesisPoint
+          , mockCertVoters = NESet.fromList (PerasSeatIndex 1 NE.:| [PerasSeatIndex 3])
+          }
+        (PerasWeight 1)
+  expected =
+    [ 0x01 -- version
+    , 0x1a
+    , 0x47
+    , 0x92
+    , 0x0e
+    , 0x62 -- checksum
+    , 0x83 -- payload: [arrivalTime, boost, cert]
+    , 0x1b
+    , 0x00
+    , 0x00
+    , 0x26
+    , 0x32
+    , 0xe3
+    , 0x14
+    , 0xa0
+    , 0x00 -- arrival time
+    , 0x01 -- boost
+    , 0x83
+    , 0x05
+    , 0x80
+    , 0x9f
+    , 0x01
+    , 0x03
+    , 0xff -- cert: [round, point, voters]
+    ]
