@@ -351,8 +351,7 @@ instance
   supportedNodeToClientVersions _ =
     Map.fromList $
       [ (NodeToClientV_23, CardanoNodeToClientVersion19)
-      -- There is no V24 in Network yet, but once there is we will have to add this line
-      -- , (NodeToClientV_24, CardanoNodeToClientVersion20)
+      , (NodeToClientV_24, CardanoNodeToClientVersion20)
       ]
 
   latestReleasedNodeVersion _prx = (Just NodeToNodeV_15, Just NodeToClientV_23)
