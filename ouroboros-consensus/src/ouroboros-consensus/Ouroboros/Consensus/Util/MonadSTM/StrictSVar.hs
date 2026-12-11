@@ -41,6 +41,8 @@ import Control.Monad (when)
 import Control.Monad.Class.MonadThrow
   ( ExitCase (..)
   , MonadCatch
+  , MonadEvaluate
+  , evaluate
   , generalBracket
   )
 import GHC.Stack
@@ -54,7 +56,7 @@ import NoThunks.Class (NoThunks (..))
 -- when an exception occurs. Pure readers using 'readSVarSTM' never block even
 -- while @f@ holds the lock.
 withSVar ::
-  (MonadSTM m, MonadCatch m) =>
+  (MonadSTM m, MonadCatch m, MonadEvaluate m) =>
   StrictSVar m a ->
   (a -> m (c, a)) ->
   m c
@@ -64,7 +66,7 @@ withSVar sv = withSVarAnd sv pure
 -- same transaction as the acquire (useful for STM retry conditions). @guard@
 -- can fold the acquired state into @b@ if @f@ needs it.
 withSVarAnd ::
-  (MonadSTM m, MonadCatch m) =>
+  (MonadSTM m, MonadCatch m, MonadEvaluate m) =>
   StrictSVar m a ->
   (a -> STM m b) ->
   (b -> m (c, a)) ->
@@ -82,7 +84,11 @@ withSVarAnd sv guard f =
           ExitCaseException _ -> putSVar sv origState
           ExitCaseAbort -> putSVar sv origState
       )
-      (f . snd)
+      ( \(_, b) -> do
+          (c, a') <- f b
+          _ <- evaluate a'
+          pure (c, a')
+      )
 
 {-------------------------------------------------------------------------------
   Strict SVar
