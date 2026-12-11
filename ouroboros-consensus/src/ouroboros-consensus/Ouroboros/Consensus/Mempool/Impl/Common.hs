@@ -286,15 +286,15 @@ data MempoolEnv m blk = MempoolEnv
   , mpEnvForker :: StrictMVar m (ReadOnlyForker m LedgerState blk)
   , mpEnvLedgerCfg :: LedgerConfig blk
   , mpEnvStateVar :: StrictSVar m (InternalState blk)
-  -- ^ The single, authoritative internal state of the mempool, which doubles as
-  -- the /writer/ lock. Writers (adds, removes and the sync merge) 'takeTMVar'
-  -- it, do their work, and 'putTMVar' the new state; readers ('getSnapshot',
-  -- 'getCapacity', 'getSnapshotFor') 'readTMVar' it. Because it is a single
+  -- ^ The single, authoritative internal state of the mempool. Writers (adds,
+  -- removes and the sync merge) serialize through it with 'withSVar' /
+  -- 'withSVarAnd'; readers ('getSnapshot', 'getCapacity', 'getSnapshotFor')
+  -- use 'readSVarSTM', which never blocks, instead reading the last
+  -- committed state while a writer is in flight. Because it is a single
   -- cell, the whole capacity accounting has one source of truth and cannot
-  -- diverge. A reader only ever blocks for the duration a writer holds the
-  -- lock; the sync keeps that short by doing its large LedgerDB read /before/
-  -- taking the lock (see 'implSyncWithLedger'), so only the (sub-second) merge
-  -- is under it.
+  -- diverge. Writers still serialize against each other; the sync keeps that
+  -- window short by doing its large LedgerDB read /before/ taking the lock
+  -- (see 'implSyncWithLedger'), so only the (sub-second) merge is under it.
   , mpEnvAddTxsRemoteFifo :: StrictMVar m ()
   , mpEnvAddTxsAllFifo :: StrictMVar m ()
   , mpEnvTracer :: Tracer m (TraceEventMempool blk)
