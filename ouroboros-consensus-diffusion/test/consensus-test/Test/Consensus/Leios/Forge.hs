@@ -7,20 +7,25 @@
 -- | Tests that the node writes each endorser block that it forges to the
 -- LeiosDB, and acquires and relays it as it would one fetched from a peer,
 -- that a prepared block contains a Leios certificate exactly when it may,
--- that 'prepareBlock' fills the block before the endorser block, and that a
--- slow tick costs no slot that the node had time for.
+-- that 'prepareBlock' fills the block before the endorser block, that a slow
+-- tick costs no slot that the node had time for, and that the node checks each
+-- slot once, updating the forge state.
 module Test.Consensus.Leios.Forge (tests) where
 
+import Cardano.Crypto.DSIGN.Class (genKeyDSIGN)
 import Cardano.Crypto.Leios (LeiosCert)
+import Cardano.Crypto.Seed (mkSeedFromBytes)
 import Control.Monad (when)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
 import Control.Tracer (Tracer (..), emit, nullTracer)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Foldable (for_, toList)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Ouroboros.Consensus.Block
@@ -98,6 +103,9 @@ tests =
     , testProperty
         "despite a slow tick, the node forges in each slot it leads that it has time for, and prepares when it can"
         prop_slowTick
+    , testCase
+        "the node checks each slot it does not lead once, in order and at most the lead time early, updating the forge state"
+        unit_checksSlotsNotLed
     ]
 
 -- | The node leads every slot and forges with 'certForging' for slots 0 to
@@ -112,6 +120,10 @@ tests =
 --   the third check fails.
 -- * If the node does not prepare a block, although it was done with the block
 --   before ahead of its slot, the fourth check fails.
+-- * If the node does not check each slot it forges in once, at most the lead
+--   time early, the fifth check fails.
+-- * If the node does not update the forge state for each slot it forges in, in
+--   order, the sixth check fails.
 prop_slowTick :: SlowTick -> Property
 prop_slowTick slowTick@SlowTick{tickTime} =
   cover 15 (tickTime < 1) "preparing ends before the slot" $
@@ -132,9 +144,29 @@ prop_slowTick slowTick@SlowTick{tickTime} =
                 , slot `notElem` map fst preparingAt
                 ]
                   === []
+            , counterexample "the node does not check each slot it forges in once, at most the lead time early" $
+                conjoin
+                  [ [ check
+                    | (_, event) <- events
+                    , let check = checkOf event
+                    , Just slot <- [checkedSlot check]
+                    , slot <= lastSlot
+                    ]
+                      === concat [[Started slot, Led slot] | (slot, _) <- forgedAt]
+                  , [ slot
+                    | (time, TraceStartLeadershipCheck slot) <- events
+                    , slot > 0
+                    , time < slotOnset (pred slot)
+                    ]
+                      === []
+                  ]
+            , counterexample "the node does not update the forge state for each slot it forges in, in order" $
+                map NE.head (NE.group [slot | (slot, _) <- forgeStateUpdates, slot <= lastSlot])
+                  === map fst forgedAt
             ]
  where
-  (chainSlots, events) = runSimOrThrow $ forgedAfterSlowTick slowTick
+  Forging{chainSlots, forgeEvents = events, forgeStateUpdates} =
+    runSimOrThrow $ forgingUpTo certForging (Just slowTick)
 
   forgedAt = [(slot, time) | (time, TraceForgedBlock slot _ _ _ _) <- events]
   preparingAt = [(slot, time) | (time, TraceForgePreparing slot _) <- events]
@@ -166,31 +198,100 @@ instance Arbitrary SlowTick where
       <$> (SlotNo <$> choose (1, 4))
       <*> ((\ms -> (fromInteger ms + 0.5) / 1000) <$> choose (0, 3499))
 
+-- | A node that leads no slot runs up to 'lastSlot', with a lead time of one
+-- slot, so it checks each slot once the slot is within the lead time.
+--
+-- * If the node does not update the forge state once for each slot, in order,
+--   the first check fails. That is what evolves the KES key in time.
+-- * If the node checks a slot more than the lead time early, the second check
+--   fails.
+-- * If the node traces anything for a slot but the start and the outcome of its
+--   check, which tooling counts per slot, the third check fails.
+unit_checksSlotsNotLed :: Assertion
+unit_checksSlotsNotLed = do
+  map fst forgeStateUpdates @?= slots
+  [slot | (slot, time) <- forgeStateUpdates, slot > 0, time < slotOnset (pred slot)] @?= []
+  [checkOf event | (_, event) <- forgeEvents] @?= concat [[Started slot, NotLed slot] | slot <- slots]
+ where
+  Forging{forgeEvents, forgeStateUpdates} = runSimOrThrow $ forgingUpTo notLeading Nothing
+
+  -- The last one is within the lead time when the run ends.
+  slots = [0 .. succ lastSlot]
+
+-- | A forging that leads no slot: the test protocol lets only a node without
+-- keys lead.
+notLeading :: BlockForging (IOSim s) LeiosTestBlock
+notLeading =
+  certForging
+    { forgeLabel = "notLeading"
+    , canBeLeader = [genKeyDSIGN (mkSeedFromBytes (BS.replicate 32 42))]
+    }
+
+-- | A leadership check, as a forge event shows it, or another forge event.
+data Check = Started SlotNo | Led SlotNo | NotLed SlotNo | Other String
+  deriving (Eq, Show)
+
+checkOf :: TraceForgeEvent Blk -> Check
+checkOf = \case
+  TraceStartLeadershipCheck slot -> Started slot
+  TraceNodeIsLeader slot -> Led slot
+  TraceNodeNotLeader slot -> NotLed slot
+  event -> Other (takeWhile (/= ' ') (show event))
+
+-- | The slot of a leadership check.
+checkedSlot :: Check -> Maybe SlotNo
+checkedSlot = \case
+  Started slot -> Just slot
+  Led slot -> Just slot
+  NotLed slot -> Just slot
+  Other _ -> Nothing
+
 -- | The last slot whose block 'prop_slowTick' checks.
 lastSlot :: SlotNo
 lastSlot = 7
 
--- | The slots of the blocks on the chain, and each forge event with when the
--- node traced it, after the node forges up to 'lastSlot'.
-forgedAfterSlowTick :: SlowTick -> IOSim s ([SlotNo], [(RelativeTime, TraceForgeEvent Blk)])
-forgedAfterSlowTick SlowTick{slowSlot, tickTime} = do
+-- | What the node did, forging up to 'lastSlot'.
+data Forging = Forging
+  { chainSlots :: [SlotNo]
+  -- ^ The slots of the blocks on the chain.
+  , forgeEvents :: [(RelativeTime, TraceForgeEvent Blk)]
+  -- ^ Each forge event, with when the node traced it.
+  , forgeStateUpdates :: [(SlotNo, RelativeTime)]
+  -- ^ The slot of each update of the forge state, with when the node made it.
+  }
+
+-- | The node forges up to 'lastSlot' with this forging, and the slow tick if
+-- any.
+forgingUpTo :: BlockForging (IOSim s) LeiosTestBlock -> Maybe SlowTick -> IOSim s Forging
+forgingUpTo blockForging slowTick = do
   events <- uncheckedNewTVarM []
+  updates <- uncheckedNewTVarM []
   withNodeTracers nullTracers{forgeTracer = slowTickTracer events} $ \node -> do
-    setBlockForging (nodeKernel node) [MkBlockForging (pure certForging)]
+    setBlockForging (nodeKernel node) [MkBlockForging (pure (recordingUpdates updates))]
     -- A slot is one second. The half slot lets the forge of the last slot add
     -- its block to the ChainDB.
     threadDelay (fromIntegral (unSlotNo lastSlot) + 0.5)
     chain <- atomically $ getCurrentChain (nodeChainDB node)
-    forgeEvents <- reverse <$> readTVarIO events
-    pure (map blockSlot (AF.toOldestFirst chain), forgeEvents)
+    Forging (map blockSlot (AF.toOldestFirst chain))
+      <$> (reverse <$> readTVarIO events)
+      <*> (reverse <$> readTVarIO updates)
  where
   -- Preparing traces 'TraceForgePreparing' right before it ticks.
   slowTickTracer events = Tracer . emit $ \(TraceLabelCreds _ event) -> do
     now <- systemTimeCurrent nodeSystemTime
     atomically $ modifyTVar events ((now, event) :)
-    case event of
-      TraceForgePreparing slot _ | slot == slowSlot -> threadDelay tickTime
+    case (slowTick, event) of
+      (Just SlowTick{slowSlot, tickTime}, TraceForgePreparing slot _)
+        | slot == slowSlot -> threadDelay tickTime
       _ -> pure ()
+
+  recordingUpdates updates =
+    blockForging
+      { updateForgeState = \cfg slot tickedChainDepState -> do
+          now <- systemTimeCurrent nodeSystemTime
+          atomically $ modifyTVar updates ((slot, now) :)
+          updateForgeState blockForging cfg slot tickedChainDepState
+      }
 
 -- | The node prepares a block for slot 1 from the start of slot 0, with more
 -- transactions in its mempool than the block holds.
@@ -225,7 +326,6 @@ preparedFromFullMempool = withNode $ \node -> do
       (const $ pure Nothing)
       1
       (slotOnset 1)
-      ()
   _ <- atomically $ waitForSlot (getBlockchainTime kernel) 1
   withEarlyExit_ $
     forge
@@ -237,6 +337,7 @@ preparedFromFullMempool = withNode $ \node -> do
       (txsForging forged)
       (\_ _ _ -> pure ())
       1
+      ()
       prepared
   readTVarIO forged >>= maybe (error "forge forged no block") pure
 
@@ -424,7 +525,6 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       recordingCallback
       slotAfterTip
       (slotOnset slotAfterTip)
-      ()
   _ <- atomically $ waitForSlot (getBlockchainTime (nodeKernel node)) slotAfterTip
   withEarlyExit_ $
     forge
@@ -436,6 +536,7 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       certForging
       (\_ _ _ -> pure ())
       slotAfterTip
+      ()
       prepared
   forgeEvents <- reverse <$> readTVarIO events
   certRequests <- reverse <$> readTVarIO requests

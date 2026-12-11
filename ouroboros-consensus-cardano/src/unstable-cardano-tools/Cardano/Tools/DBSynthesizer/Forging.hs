@@ -45,7 +45,7 @@ import Ouroboros.Consensus.Mempool
   , openMempoolWithoutSyncThread
   )
 import Ouroboros.Consensus.Node.Run (RunNode)
-import Ouroboros.Consensus.NodeKernel.Forge (forge)
+import Ouroboros.Consensus.NodeKernel.Forge (firstLeadingSlot, forge)
 import Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
   ( ChainDB
   , getTipPoint
@@ -178,7 +178,10 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
       mapM
         ( \bf ->
             -- The synthesizer neither stores endorser blocks nor certifies them.
-            withEarlyExit $
+            withEarlyExit $ do
+              (_, _, isLeader) <-
+                maybe exitEarly pure
+                  =<< lift (firstLeadingSlot nullTracer nullTracer cfg chainDB bf currentSlot currentSlot)
               forge
                 nullTracer
                 nullTracer
@@ -188,6 +191,7 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
                 bf
                 (\_ _ _ -> pure ())
                 currentSlot
+                isLeader
                 Nothing
         )
         blockForging
