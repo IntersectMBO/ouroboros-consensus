@@ -31,11 +31,10 @@ import Ouroboros.Consensus.Ledger.Extended (ExtValidationError)
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
-import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash)
+import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash, LeiosPoint)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
-import Ouroboros.Consensus.Mempool (MempoolSize, TraceEventMempool)
-import Ouroboros.Consensus.Mempool.API (MempoolMeasure (..))
+import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server
   ( TraceBlockFetchServerEvent
   )
@@ -315,6 +314,8 @@ showTracers tr =
 -- >          |
 -- >   TraceNodeIsLeader
 -- >          |
+-- >          +--- TraceForgedInvalidBlock (invalid header)
+-- >          |
 -- >    TraceForgedBlock
 -- >          |
 -- >          +--- TraceDidntAdoptBlock
@@ -427,41 +428,46 @@ data TraceForgeEvent blk
     -- We record the the point of the state we are starting from (ie the point
     -- from 'TraceLedgerState') and point the mempool had most last synced wrt.
     TraceForgingMempoolSnapshot SlotNo (Point blk) (ChainHash blk) SlotNo
+  | -- | We start preparing the block for this slot, on this tip.
+    TraceForgePreparing SlotNo (Point blk)
+  | -- | We forge the block prepared for this slot. 'TraceForgedBlock' follows
+    -- once it is forged.
+    TraceForgePrepared SlotNo
+  | -- | No block is prepared for this slot on its predecessor, so we forge one
+    -- with only the transactions it carries itself, which certifies and
+    -- announces nothing. 'TraceForgedBlock' follows once it is forged.
+    TraceForgeUnprepared SlotNo
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block
-    -- itself, the total size of the mempool snapshot at the time we produced
-    -- the block (which may be significantly larger than the block, due to
-    -- maximum block size), and the size of the txs included in the block.
-    -- Both sizes are zero for a block that contains a Leios certificate,
-    -- because 'forge' reads no mempool snapshot for it.
+    -- itself, the measure of its transactions, and the hash of the endorser
+    -- block that it certifies, which its predecessor announced, if it contains a
+    -- Leios certificate.
     --
     -- This will be followed by one of three messages:
     --
     -- * TraceAdoptedBlock (normally)
     -- * TraceDidntAdoptBlock (rarely)
     -- * TraceForgedInvalidBlock (hopefully never -- this would indicate a bug)
-    TraceForgedBlock SlotNo (Point blk) blk MempoolSize (MempoolMeasure blk)
-  | -- | We forged a block that contains a Leios certificate.
-    TraceForgedCertifyingBlock
-      -- | The current slot.
-      SlotNo
-      -- | The hash of the forged block.
-      (HeaderHash blk)
-      -- | The point of the block that announces the certified endorser block.
-      (RealPoint blk)
-      -- | The hash of the certified endorser block.
-      EndorserBlockHash
+    TraceForgedBlock SlotNo (Point blk) blk (TxMeasure blk) (Maybe EndorserBlockHash)
   | -- | The block in this slot cannot certify an endorser block, because
     -- 'leiosAnnouncementToCertify' gives this reason.
     --
-    -- The node checks this first, in each slot where it leads.
+    -- The node checks this when it prepares a block for a slot it leads.
     TraceForgeNotCertifiable SlotNo NotCertifiable
   | -- | The block in this slot can certify the endorser block that the block
     -- at this point announces. But the node did not aggregate a quorum of
     -- votes for it before the vote deadline ('voteUntil'), so it has no
     -- certificate and the forged block certifies nothing.
     TraceForgeNoLeiosCert (RealPoint blk)
+  | -- | The node aggregated a certificate of the endorser block at this point,
+    -- but does not hold its closure, so the node could not select a block
+    -- certifying it, and the forged block certifies nothing.
+    TraceForgeNoEndorserBlock LeiosPoint
+  | -- | The node aggregated a certificate of the endorser block at this point,
+    -- and holds its closure, but the closure does not apply, so the node could
+    -- not select a block certifying it, and the forged block certifies nothing.
+    TraceForgeEndorserBlockNotApplicable LeiosPoint ApplyEndorserBlockError
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
       -- | The current slot.
@@ -470,8 +476,8 @@ data TraceForgeEvent blk
       (HeaderHash blk)
       -- | The endorser block.
       EndorserBlock
-      -- | The total mempool measure of the transactions selected for it.
-      (MempoolMeasure blk)
+      -- | The total endorser-block measure of the transactions selected for it.
+      (TxEbMeasure blk)
   | -- | We did not adopt the block we produced, but the block was valid. We
     -- must have adopted a block that another leader of the same slot produced
     -- before we got the chance of adopting our own block. This is very rare,
@@ -483,6 +489,9 @@ data TraceForgeEvent blk
   | -- | We forged a block that is invalid according to the ledger in the
     -- ChainDB. This means there is an inconsistency between the mempool
     -- validation and the ledger validation. This is a serious error!
+    --
+    -- Or we forged a block with an invalid header, before announcing or adding
+    -- it. This is a bug in forging the header.
     TraceForgedInvalidBlock SlotNo blk (ExtValidationError blk)
   | -- | We adopted the block we produced, we also trace the transactions
     -- that were adopted.
