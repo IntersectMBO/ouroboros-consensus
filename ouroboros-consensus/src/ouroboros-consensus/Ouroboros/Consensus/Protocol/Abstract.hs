@@ -47,6 +47,7 @@ import Data.Function (on)
 import Data.Kind (Type)
 import Data.Proxy (Proxy)
 import Data.Typeable (Typeable)
+import Data.Word (Word32)
 import GHC.Generics (Generic)
 import GHC.Stack
 import NoThunks.Class (NoThunks)
@@ -227,6 +228,12 @@ class TranslateProto protoFrom protoTo eraTo where
   translateLedgerView ::
     Proxy (protoFrom, protoTo, eraTo) ->
     TranslationContext eraTo ->
+    -- | Forecast maxTxSize, inherited by the target era. Older ledger views
+    -- do not carry it, but Leios needs it from its first slot.
+    --
+    -- TODO One way to remove this argument is to add maxTxSize to the older
+    -- era's 'LedgerView'. This also requires an upstream ledger change.
+    Word32 ->
     LedgerView protoFrom ->
     LedgerView protoTo
 

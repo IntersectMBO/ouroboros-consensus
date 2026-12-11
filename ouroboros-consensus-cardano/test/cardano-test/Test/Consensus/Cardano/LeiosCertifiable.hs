@@ -238,6 +238,7 @@ leiosLedgerView =
     , llvVotePeriod = Milliseconds32 4000
     , llvDiffusionPeriod = Milliseconds32 7000
     , llvMaxEbBodySize = 0
+    , llvMaxTxSize = maxBound
     , llvMaxEbTxsSize = 0
     }
 

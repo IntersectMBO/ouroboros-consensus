@@ -25,8 +25,13 @@ import Data.Maybe (fromMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Ratio ((%))
 import qualified Data.Strict.Either as Strict
-import Data.Word (Word64)
-import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement, LeiosLedgerView (..))
+import Data.Word (Word32, Word64)
+import Ouroboros.Consensus.Leios.Protocol
+  ( LeiosAnnouncement
+  , LeiosLedgerView (..)
+  , leiosEbByteSizeBounds
+  )
+import Ouroboros.Consensus.Leios.Types (LeiosEbByteSizes (..))
 import Ouroboros.Consensus.Peras.Protocol (PerasLedgerView (..))
 import Ouroboros.Consensus.Protocol.Abstract (TranslateProto (..))
 import Ouroboros.Consensus.Protocol.PolyPraos
@@ -65,6 +70,9 @@ tests =
     , testProperty
         "crossing an era and an epoch in either order leaves the era's reason"
         prop_crossingEraAndEpochInEitherOrder
+    , testProperty
+        "the transaction byte bound allows one percent without overflowing Word32"
+        prop_txByteSizeBound
     , testProperty "WhyNotCertifiable's <> is associative" prop_whyNotCertifiableAssociative
     , testProperty "WhyNotCertifiable's <> is commutative" prop_whyNotCertifiableCommutative
     , testProperty
@@ -77,6 +85,20 @@ tests =
         "CIP-0164's feasible values give a certification gap of 14 slots"
         prop_cipFeasibleValuesGive14SlotGap
     ]
+
+-- Use unbounded arithmetic as the oracle, including at the largest Word32
+-- parameter, where multiplying before widening would overflow.
+prop_txByteSizeBound :: Word32 -> Property
+prop_txByteSizeBound ledgerSizeLimit =
+  conjoin
+    [ lebMaxSizeOfReferencedTx (bounds ledgerSizeLimit)
+        === fromInteger (toInteger ledgerSizeLimit * 101 `div` 100)
+    , lebMaxSizeOfReferencedTx (bounds maxBound)
+        === fromInteger (toInteger (maxBound :: Word32) * 101 `div` 100)
+    ]
+ where
+  Praos2HasLeios llv = Views.plvLeios ledgerView
+  bounds n = leiosEbByteSizeBounds llv{llvMaxTxSize = n}
 
 -- | An endorser block may not be certified across an era boundary.
 prop_crossingEraMakesAnnouncementUncertifiable ::
@@ -181,6 +203,7 @@ ledgerView =
             , llvVotePeriod = Milliseconds32 4000
             , llvDiffusionPeriod = Milliseconds32 1000
             , llvMaxEbBodySize = 0
+            , llvMaxTxSize = maxBound
             , llvMaxEbTxsSize = 0
             }
     , Views.plvPeras =

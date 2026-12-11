@@ -150,6 +150,12 @@ tests =
         "the client disconnects a peer whose body references more transaction bytes than its point allows, without writing it"
         test_closureTooBig
     , testCase
+        "the client rejects a body referencing an oversized transaction before writing or caching it"
+        test_txTooBig
+    , testCase
+        "the client accepts a body referencing a transaction exactly at the size bound"
+        test_txAtBound
+    , testCase
         "the client disconnects a peer whose body has the requested hash but does not decode, without writing it"
         test_undecodable
     , testCase "the client disconnects a peer that sends fewer transactions than requested" $
@@ -547,7 +553,13 @@ test_bodyTooBig :: Assertion
 test_bodyTooBig = do
   let (point, eb, _txs) = fixture
       size = encodeEndorserBlockSize eb
-      bounds = idLeiosEbByteSizesLimit MkLeiosEbByteSizes{lebBodySize = size - 1, lebTxsSize = maxBound}
+      bounds =
+        idLeiosEbByteSizesLimit
+          MkLeiosEbByteSizes
+            { lebBodySize = size - 1
+            , lebMaxSizeOfReferencedTx = maxBound
+            , lebTxsSize = maxBound
+            }
   (ctx, notes) <- newContext
   result <-
     try $
@@ -563,7 +575,13 @@ test_closureTooBig :: Assertion
 test_closureTooBig = do
   let (point, eb, txs) = fixture
       closure = sum [fromIntegral (BS8.length (leiosTxBytes tx)) | tx <- txs]
-      bounds = idLeiosEbByteSizesLimit MkLeiosEbByteSizes{lebBodySize = maxBound, lebTxsSize = closure - 1}
+      bounds =
+        idLeiosEbByteSizesLimit
+          MkLeiosEbByteSizes
+            { lebBodySize = maxBound
+            , lebMaxSizeOfReferencedTx = maxBound
+            , lebTxsSize = closure - 1
+            }
   (ctx, notes) <- newContext
   result <-
     try $
@@ -579,6 +597,47 @@ test_closureTooBig = do
     Right () -> assertFailure "the client kept a peer that sent a body referencing too many bytes"
   readTVarIO notes >>= (@?= [])
   readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+
+-- The aggregate closure fits; only the size of one reference is invalid.
+test_txTooBig :: Assertion
+test_txTooBig = do
+  let (point, eb, txs) = fixture
+      largest = maximum [fromIntegral (BS8.length (leiosTxBytes tx)) | tx <- txs]
+      bounds = maxBound{lebMaxSizeOfReferencedTx = largest - 1}
+  (ctx, notes) <- newContext
+  result <-
+    try $
+      processLeiosBlock
+        ctx
+          { lfcTxCache =
+              (lfcTxCache ctx){insertBody = \_ _ -> error "cached an invalid body"}
+          , lfcWriter =
+              (lfcWriter ctx){writeEbBody = \_ _ _ _ -> error "wrote an invalid body"}
+          }
+        peer
+        (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) bounds)
+        (serialiseEndorserBlock eb)
+  case result of
+    Left (ExnLeiosTxDefinitelyTooBig p actual most) ->
+      (p, actual, most) @?= (point, largest, largest - 1)
+    Left exn -> assertFailure $ "unexpected exception: " <> show exn
+    Right () -> assertFailure "the client took a body referencing an oversized transaction"
+  readTVarIO notes >>= (@?= [])
+  readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+
+test_txAtBound :: Assertion
+test_txAtBound = do
+  let (point, eb, txs) = fixture
+      largest = maximum [fromIntegral (BS8.length (leiosTxBytes tx)) | tx <- txs]
+      bounds = maxBound{lebMaxSizeOfReferencedTx = largest}
+  (ctx, notes) <- newContext
+  processLeiosBlock
+    ctx
+    peer
+    (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) bounds)
+    (serialiseEndorserBlock eb)
+  awaitNotes notes 1 >>= (@?= [AcquiredBody point])
+  void $ closureRequest ctx point
 
 test_undecodable :: Assertion
 test_undecodable = do
