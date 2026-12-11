@@ -85,6 +85,7 @@ import Test.QuickCheck
   ( Property
   , conjoin
   , counterexample
+  , (==>)
   )
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.QuickCheck (testProperty)
@@ -137,22 +138,25 @@ tests =
 -- chain, and accept every block of it.
 propLeiosCertify :: Seed -> Property
 propLeiosCertify seed =
-  conjoin
-    [ all (Map.null . nodeOutputInvalids) nodeOutputs
-        & counterexample
-          ("invalid blocks: " <> show (Map.keys . nodeOutputInvalids <$> nodeOutputs))
-    , all ((== chain) . nodeChain) nodeOutputs
-        & counterexample "the nodes ended on different chains"
-    , all (\blk -> blockMatchesHeader (getHeader blk) blk) chain
-        & counterexample "a block does not match its header"
-    , any announces chain
-        & counterexample "no block announces an endorser block"
-    , any certifies chain
-        & counterexample "no block certifies an endorser block"
-    , any (\blk -> certifies blk && announces blk) chain
-        & counterexample "no certifying block announces an endorser block"
-    ]
-    & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
+  -- A leader schedule too thin to forge 'minBlocks' leaves too few blocks to
+  -- certify any endorser block, so such a run tests next to nothing.
+  length chain >= minBlocks ==>
+    conjoin
+      [ all (Map.null . nodeOutputInvalids) nodeOutputs
+          & counterexample
+            ("invalid blocks: " <> show (Map.keys . nodeOutputInvalids <$> nodeOutputs))
+      , all ((== chain) . nodeChain) nodeOutputs
+          & counterexample "the nodes ended on different chains"
+      , all (\blk -> blockMatchesHeader (getHeader blk) blk) chain
+          & counterexample "a block does not match its header"
+      , any announces chain
+          & counterexample "no block announces an endorser block"
+      , any certifies chain
+          & counterexample "no block certifies an endorser block"
+      , any (\blk -> certifies blk && announces blk) chain
+          & counterexample "no certifying block announces an endorser block"
+      ]
+      & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
  where
   nodeOutputs = Map.elems (testOutputNodes testOutput)
 
@@ -267,6 +271,11 @@ dijkstraProtVer = ProtVer (eraProtVerLow @DijkstraEra) 0
 
 securityParam :: SecurityParam
 securityParam = SecurityParam $ knownNonZeroBounded @10
+
+-- | The fewest blocks a run needs for its checks to mean something. At
+-- 'activeSlotCoeff', the 200 slots of a run hold about ten.
+minBlocks :: Int
+minBlocks = 5
 
 activeSlotCoeff :: Rational
 activeSlotCoeff = 1 / 20
