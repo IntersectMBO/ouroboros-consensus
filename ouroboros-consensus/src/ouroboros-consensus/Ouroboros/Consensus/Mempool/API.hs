@@ -565,7 +565,17 @@ data TransactionsToForge blk = TransactionsToForge
   , rankingBlockMeasure :: TxMeasure blk
   , endorserBlockTxs :: [Validated (GenTx blk)]
   , endorserBlockMeasure :: TxEbMeasure blk
+  , transactionsPartial :: Bool
+  -- ^ Whether the time limit stopped re-applying the mempool's transactions
+  -- before they filled the capacities or ran out.
   }
+
+deriving instance
+  (Eq (Validated (GenTx blk)), Eq (TxMeasure blk), Eq (TxEbMeasure blk)) =>
+  Eq (TransactionsToForge blk)
+deriving instance
+  (Show (Validated (GenTx blk)), Show (TxMeasure blk), Show (TxEbMeasure blk)) =>
+  Show (TransactionsToForge blk)
 
 -- | The selection of a block that takes no transactions from the mempool.
 noTransactionsToForge :: TxLimits blk => TransactionsToForge blk
@@ -575,6 +585,7 @@ noTransactionsToForge =
     , rankingBlockMeasure = Data.Measure.zero
     , endorserBlockTxs = []
     , endorserBlockMeasure = Data.Measure.zero
+    , transactionsPartial = False
     }
 
 -- | How long it took to validate a valid tx

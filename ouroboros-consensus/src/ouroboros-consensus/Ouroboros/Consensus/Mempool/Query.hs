@@ -70,12 +70,15 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
 
   let (rankingBlockTxs, rbMeasure, endorserBlockTxs, ebMeasure) =
         snapshotPartitionWithInitialPayload snapshot Nothing blockCapacity ebCapacity
+  -- Partitioned here, so that forging takes the transactions as they are.
+  _ <- evaluate (length rankingBlockTxs + length endorserBlockTxs)
   pure
     TransactionsToForge
       { rankingBlockTxs
       , rankingBlockMeasure = mmTxMeasure rbMeasure
       , endorserBlockTxs
       , endorserBlockMeasure = mmTxEbMeasure ebMeasure
+      , transactionsPartial = snd stepsDone == TimeoutReached
       }
  where
   computeSnapshot = do

@@ -987,8 +987,8 @@ runThreadNetwork
       -- have been added.
       --
       -- Key facts: The thread that adds the crucial transactions updates this
-      -- variable, and the forge tracer for 'TraceForgePrepared' and
-      -- 'TraceForgeUnprepared' blocks on it.
+      -- variable, and the forge tracer for 'TraceStartForgePrepared' and
+      -- 'TraceStartForgeUnprepared' blocks on it.
       (unblockForge, blockOnCrucial) <- do
         var <- uncheckedNewTVarM 0
         pure
@@ -1019,8 +1019,8 @@ runThreadNetwork
                 -- At the slot, right before forging: on the prepared block, or
                 -- without preparation, before reading the mempool.
                 case ev of
-                  TraceForgePrepared s -> atomically $ blockOnCrucial s
-                  TraceForgeUnprepared s -> atomically $ blockOnCrucial s
+                  TraceStartForgePrepared s -> atomically $ blockOnCrucial s
+                  TraceStartForgeUnprepared s -> atomically $ blockOnCrucial s
                   _ -> pure ()
             }
 

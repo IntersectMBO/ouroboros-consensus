@@ -169,8 +169,8 @@ prop_slowTick slowTick@SlowTick{tickTime} =
     runSimOrThrow $ forgingUpTo certForging (Just slowTick)
 
   forgedAt = [(slot, time) | (time, TraceForgedBlock slot _ _ _ _) <- events]
-  preparingAt = [(slot, time) | (time, TraceForgePreparing slot _) <- events]
-  preparedSlots = [slot | (_, TraceForgePrepared slot) <- events]
+  preparingAt = [(slot, time) | (time, TraceStartPreparing slot _) <- events]
+  preparedSlots = [slot | (_, TraceStartForgePrepared slot) <- events]
 
   -- Whether the node was busy with an earlier block, from preparing it until
   -- forging it, for all of the slot.
@@ -276,12 +276,12 @@ forgingUpTo blockForging slowTick = do
       <$> (reverse <$> readTVarIO events)
       <*> (reverse <$> readTVarIO updates)
  where
-  -- Preparing traces 'TraceForgePreparing' right before it ticks.
+  -- Preparing traces 'TraceStartPreparing' right before it ticks.
   slowTickTracer events = Tracer . emit $ \(TraceLabelCreds _ event) -> do
     now <- systemTimeCurrent nodeSystemTime
     atomically $ modifyTVar events ((now, event) :)
     case (slowTick, event) of
-      (Just SlowTick{slowSlot, tickTime}, TraceForgePreparing slot _)
+      (Just SlowTick{slowSlot, tickTime}, TraceStartPreparing slot _)
         | slot == slowSlot -> threadDelay tickTime
       _ -> pure ()
 
@@ -480,9 +480,9 @@ data CertOutcome = CertOutcome
   -- ^ The announcing block and the certified endorser block of each
   -- 'TraceForgedBlock' of a block that certifies.
   , notCertifiableTraces :: [NotCertifiable]
-  -- ^ The reason of each 'TraceForgeNotCertifiable'.
+  -- ^ The reason of each 'TraceNotCertifiable'.
   , noEndorserBlockTraces :: [LeiosPoint]
-  -- ^ The endorser block of each 'TraceForgeNoEndorserBlock'.
+  -- ^ The endorser block of each 'TraceNoEndorserBlock'.
   }
 
 -- | Add the chain to the node, and the closures of the endorser blocks it
@@ -550,9 +550,9 @@ forgeOnTopOf chain holdsEbs callback = withNode $ \node -> do
       , certifyingBlockTraces =
           [(point, ebHash) | TraceForgedBlock _ point _ _ (Just ebHash) <- forgeEvents]
       , notCertifiableTraces =
-          [reason | TraceForgeNotCertifiable _ reason <- forgeEvents]
+          [reason | TraceNotCertifiable _ reason <- forgeEvents]
       , noEndorserBlockTraces =
-          [point | TraceForgeNoEndorserBlock point <- forgeEvents]
+          [point | TraceNoEndorserBlock point <- forgeEvents]
       }
  where
   slotAfterTip = case reverse chain of

@@ -281,7 +281,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
       Just prepared
         | preparedSlot prepared == currentSlot
         , preparedPrevPoint prepared == bcPrevPoint -> do
-            trace $ TraceForgePrepared currentSlot
+            trace $ TraceStartForgePrepared currentSlot
             pure prepared
 
       -- Unprepared, due to new blocks adopted after preparation.
@@ -297,7 +297,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
       -- is no longer on our chain. When that happens, we simply give up on the
       -- chance to produce a block.
       _ -> do
-        trace $ TraceForgeUnprepared currentSlot
+        trace $ TraceStartForgeUnprepared currentSlot
         ChainDB.withReadOnlyForkerAtPoint chainDB (SpecificPoint bcPrevPoint) $ \case
           Left _ -> do
             trace $ TraceNoLedgerState currentSlot bcPrevPoint
@@ -335,8 +335,13 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
                   (roforkerReadTables forker)
                   (blockCapacity, Measure.zero)
                   unpreparedTimeLimit
-            _ <- evaluate (length (rankingBlockTxs preparedTxs))
-            trace $ TraceForgingMempoolSnapshot currentSlot bcPrevPoint mempoolHashBefore mempoolSlotNoBefore
+            trace $
+              TraceForgingMempoolSnapshot
+                currentSlot
+                bcPrevPoint
+                mempoolHashBefore
+                mempoolSlotNoBefore
+            trace $ TracePreparedTxs currentSlot preparedTxs
 
             pure
               PreparedBlock
@@ -608,24 +613,25 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
       unticked <- lift $ atomically $ LedgerDB.roforkerGetLedgerState forker
       let lsBefore = ledgerState unticked
       let tip = castPoint (ledgerTipPoint lsBefore)
-      lift $ trace $ TraceForgePreparing slot tip
+      lift $ trace $ TraceStartPreparing slot tip
       -- NOTE: Ticking the ledger state may take long at an epoch boundary, and
       -- may even push the whole preparation into the slot the node leads. We
       -- deliberately accept this by not timing out here, because starting early
       -- will make the forge using this prepared block less late.
       let tickedExt = applyChainTick OmitLedgerEvents (ExtLedgerCfg cfg) slot unticked
       ticked <- lift . evaluate $ tickedLedgerState tickedExt
+      lift $ trace $ TraceForgeTickedLedgerState slot tip
       let tickedChainDepState = tickedHeaderStateChainDep $ tickedHeaderState tickedExt
 
       -- The further preparing gets, the more the block does.
-      lift $ case certifiableTip tip tickedChainDepState of
+      prepared <- lift $ case certifiableTip tip tickedChainDepState of
         Left notCertifiable -> do
-          trace $ TraceForgeNotCertifiable slot notCertifiable
+          trace $ TraceNotCertifiable slot notCertifiable
           prepareTxRB forker unticked ticked
         Right (announcingPoint, announcement) ->
           getLeiosCert tip >>= \case
             Nothing -> do
-              trace $ TraceForgeNoLeiosCert announcingPoint
+              trace $ TraceNoLeiosCert announcingPoint
               prepareTxRB forker unticked ticked
             Just cert -> do
               let leiosPoint =
@@ -634,7 +640,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
                       (announcementEbHash announcement)
               lookupClosure leiosPoint >>= \case
                 Nothing -> do
-                  trace $ TraceForgeNoEndorserBlock leiosPoint
+                  trace $ TraceNoEndorserBlock leiosPoint
                   prepareTxRB forker unticked ticked
                 Just closure -> do
                   -- Applying the closure and ticking the result is one step,
@@ -648,13 +654,16 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
                         applyChainTick OmitLedgerEvents lcfg slot (forgetLedgerTables st)
                   case res of
                     Nothing -> do
-                      -- TODO: trace this case of being cut short?
+                      trace $ TraceEndorserBlockCutShort leiosPoint
                       pure $ prepareCertRBWith unticked ticked cert noTransactionsToForge
                     Just (Left err) -> do
-                      trace $ TraceForgeEndorserBlockNotApplicable leiosPoint err
+                      trace $ TraceEndorserBlockNotApplicable leiosPoint err
                       prepareTxRB forker unticked ticked
-                    Just (Right st) ->
+                    Just (Right st) -> do
+                      trace $ TraceCertifying leiosPoint
                       prepareCertRBWith unticked ticked cert <$> snapshotMempoolTxs forker st Measure.zero
+      lift $ trace $ TracePreparedTxs slot (preparedTxs prepared)
+      pure prepared
  where
   lcfg = configLedger cfg
 
@@ -707,14 +716,25 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
   -- TODO: Taking a snapshot with appropriate capacity is a stop-gap until we
   -- switch to a ledger-guided EbBuilder (and RbBuilder).
   snapshotMempoolTxs forker st blockCapacity = do
+    (mempoolHash, mempoolSlot) <- atomically $ do
+      snap <- getSnapshot mempool -- only used for its tip-like information
+      pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
     now <- systemTimeCurrent systemTime
-    getSnapshotFor
-      mempool
-      slot
-      st
-      (LedgerDB.roforkerReadTables forker)
-      (blockCapacity, ebCapacityTxMeasure lcfg st)
-      (realToFrac (onset `diffRelTime` now))
+    txs <-
+      getSnapshotFor
+        mempool
+        slot
+        st
+        (LedgerDB.roforkerReadTables forker)
+        (blockCapacity, ebCapacityTxMeasure lcfg st)
+        (realToFrac (onset `diffRelTime` now))
+    trace $
+      TraceForgingMempoolSnapshot
+        slot
+        (castPoint (getTip st))
+        mempoolHash
+        mempoolSlot
+    pure txs
 
 -- | How long forging without preparation re-applies the mempool's
 -- transactions.

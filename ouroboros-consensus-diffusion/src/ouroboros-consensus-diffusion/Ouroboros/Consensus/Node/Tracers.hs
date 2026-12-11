@@ -34,7 +34,7 @@ import Ouroboros.Consensus.Leios.Protocol (NotCertifiable)
 import Ouroboros.Consensus.Leios.Types (EndorserBlock, EndorserBlockHash, LeiosPoint)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
-import Ouroboros.Consensus.Mempool (TraceEventMempool)
+import Ouroboros.Consensus.Mempool (TraceEventMempool, TransactionsToForge)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server
   ( TraceBlockFetchServerEvent
   )
@@ -429,14 +429,17 @@ data TraceForgeEvent blk
     -- from 'TraceLedgerState') and point the mempool had most last synced wrt.
     TraceForgingMempoolSnapshot SlotNo (Point blk) (ChainHash blk) SlotNo
   | -- | We start preparing the block for this slot, on this tip.
-    TraceForgePreparing SlotNo (Point blk)
+    TraceStartPreparing SlotNo (Point blk)
+  | -- | We selected the transactions of the block for this slot and of the
+    -- endorser block it announces, which ends preparing it.
+    TracePreparedTxs SlotNo (TransactionsToForge blk)
   | -- | We forge the block prepared for this slot. 'TraceForgedBlock' follows
     -- once it is forged.
-    TraceForgePrepared SlotNo
+    TraceStartForgePrepared SlotNo
   | -- | No block is prepared for this slot on its predecessor, so we forge one
     -- with only the transactions it carries itself, which certifies and
     -- announces nothing. 'TraceForgedBlock' follows once it is forged.
-    TraceForgeUnprepared SlotNo
+    TraceStartForgeUnprepared SlotNo
   | -- | We forged a block
     --
     -- We record the current slot number, the point of the predecessor, the block
@@ -454,20 +457,26 @@ data TraceForgeEvent blk
     -- 'leiosAnnouncementToCertify' gives this reason.
     --
     -- The node checks this when it prepares a block for a slot it leads.
-    TraceForgeNotCertifiable SlotNo NotCertifiable
+    TraceNotCertifiable SlotNo NotCertifiable
   | -- | The block in this slot can certify the endorser block that the block
     -- at this point announces. But the node did not aggregate a quorum of
     -- votes for it before the vote deadline ('voteUntil'), so it has no
     -- certificate and the forged block certifies nothing.
-    TraceForgeNoLeiosCert (RealPoint blk)
+    TraceNoLeiosCert (RealPoint blk)
   | -- | The node aggregated a certificate of the endorser block at this point,
     -- but does not hold its closure, so the node could not select a block
     -- certifying it, and the forged block certifies nothing.
-    TraceForgeNoEndorserBlock LeiosPoint
+    TraceNoEndorserBlock LeiosPoint
   | -- | The node aggregated a certificate of the endorser block at this point,
     -- and holds its closure, but the closure does not apply, so the node could
     -- not select a block certifying it, and the forged block certifies nothing.
-    TraceForgeEndorserBlockNotApplicable LeiosPoint ApplyEndorserBlockError
+    TraceEndorserBlockNotApplicable LeiosPoint ApplyEndorserBlockError
+  | -- | Applying the closure of the endorser block at this point ran into the
+    -- slot, so the block certifies it without transactions.
+    TraceEndorserBlockCutShort LeiosPoint
+  | -- | The closure of the endorser block at this point applied, so the block
+    -- certifies it.
+    TraceCertifying LeiosPoint
   | -- | We forged an endorser block.
     TraceForgedEndorserBlock
       -- | The current slot.
