@@ -160,7 +160,7 @@ import Ouroboros.Consensus.Node.Genesis
   )
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
-import Ouroboros.Consensus.NodeKernel.Forge (forge)
+import Ouroboros.Consensus.NodeKernel.Forge (firstLeadingSlot, forge, prepareBlock)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -336,6 +336,8 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , blockFetchSize :: Header blk -> SizeInBytes
   , mempoolCapacityOverride :: MempoolCapacityBytesOverride
   , mempoolTimeoutConfig :: Maybe MempoolTimeoutConfig
+  , preparedForgingLeadSlots :: SlotNo
+  -- ^ How many slots ahead the node looks for a slot it leads, to prepare the block; none if zero.
   , miniProtocolParameters :: MiniProtocolParameters
   , blockFetchConfiguration :: BlockFetchConfiguration
   , keepAliveRng :: StdGen
@@ -382,6 +384,7 @@ initNodeKernel
     , getDiffusionPipeliningSupport
     , miniProtocolParameters
     , systemTime
+    , preparedForgingLeadSlots
     } = do
     -- using a lazy 'TVar', 'BlockForging' does not have a 'NoThunks' instance.
     blockForgingVar :: LazySTM.TMVar m [MkBlockForging m blk] <- LazySTM.newTMVarIO []
@@ -694,7 +697,10 @@ initNodeKernel
         blockForging <- atomically getBlockForging
         traverse_ cancelThread forgingThreads
         atomically $ writeTVar votingKeys []
-        blockForging' <- traverse (forkBlockForging st onForgedEb voteState votingKeys) blockForging
+        blockForging' <-
+          traverse
+            (forkBlockForging st systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys)
+            blockForging
         go blockForging'
 
 castTraceFetchDecision ::
@@ -837,49 +843,75 @@ subscribeAcquiredEbTxs acquisitions = do
 
 forkBlockForging ::
   forall m addrNTN addrNTC blk.
-  (IOLike m, RunNode blk) =>
+  (IOLike m, SI.MonadTimer m, RunNode blk) =>
   InternalState m addrNTN addrNTC blk ->
+  -- | Where preparing a block reads how long it has until the block's slot
+  SystemTime m ->
+  -- | How many slots ahead the node looks for a slot it leads, to prepare the block; none if zero.
+  SlotNo ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
-  -- | Where 'forge' looks up the certificate the node aggregated
+  -- | Where preparing a block looks up the certificate the node aggregated
   VoteState m blk ->
   -- | Where the credentials' BLS keys go, for the node's voter
   StrictTVar m [[LeiosSigningKey]] ->
   MkBlockForging m blk ->
   m (Thread m Void)
-forkBlockForging IS{..} onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
-  forkLinkedWatcherAllocate
-    registry
-    label
-    blockForgingMLabel
-    finalize
-    ( \bf -> knownSlotWatcher btime $
-        \currentSlot slotOnset ->
-          withEarlyExit_ $
-            forge
-              (forgeTracer tracers)
-              (forgeStateInfoTracer tracers)
-              cfg
-              chainDB
-              mempool
-              bf
-              ( getLeiosCertToForge
-                  (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
-                  voteState
-              )
-              (onForgedEb slotOnset)
-              currentSlot
-    )
+forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState votingKeys (MkBlockForging blockForgingM) =
+  forkLinkedWatcherAllocate registry label setupBlockForging finalize $ \bf ->
+    knownSlotWatcher btime $ \currentSlot slotOnset -> do
+      forgeIn bf currentSlot slotOnset Nothing
+      prepareAfter bf currentSlot
  where
+  -- Prepare the block for the next slot the node leads after this one within
+  -- the lead time until that slot begins, forge it then, and go on after it.
+  -- Waiting for the slot after the last one to begin keeps the watcher from
+  -- forging in it again.
+  prepareAfter bf slot0 =
+    firstLeadingSlot cfg chainDB bf (succ slot0) (slot0 + preparedForgingLeadSlots) >>= \case
+      Just (slot, slotOnset) -> do
+        prepared <-
+          prepareBlock
+            (forgeTracer tracers)
+            cfg
+            systemTime
+            chainDB
+            leiosDB
+            mempool
+            bf
+            ( getLeiosCertToForge
+                (TraceLabelCreds (forgeLabel bf) >$< forgeTracer tracers)
+                voteState
+            )
+            slot
+            slotOnset
+        onset <- atomically $ slotBegun btime slot
+        forgeIn bf slot onset prepared
+        prepareAfter bf slot
+      Nothing -> void . atomically $ slotBegun btime (succ slot0)
+
   label :: String
   label = "NodeKernel.blockForging"
 
-  blockForgingMLabel = do
+  setupBlockForging = do
     bf <- blockForgingM
     labelThisThread $ Text.unpack $ forgeLabel bf
     atomically $ modifyTVar votingKeys (getLeiosKeys (Proxy @(BlockProtocol blk)) (canBeLeader bf) :)
     pure bf
+
+  forgeIn bf slot onset prepared =
+    withEarlyExit_ $
+      forge
+        (forgeTracer tracers)
+        (forgeStateInfoTracer tracers)
+        cfg
+        chainDB
+        mempool
+        bf
+        (onForgedEb onset)
+        slot
+        prepared
 
 -- | The certificate of the endorser block that the block at this point
 -- announced, if the node aggregated one.

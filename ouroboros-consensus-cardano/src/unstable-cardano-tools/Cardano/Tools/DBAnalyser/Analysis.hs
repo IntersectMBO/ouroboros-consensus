@@ -43,6 +43,7 @@ import qualified Data.IORef as IORef
 import Data.Int (Int64)
 import Data.List (intercalate)
 import qualified Data.Map.Strict as Map
+import qualified Data.Measure as Measure
 import Data.Singletons
 import Data.Word (Word16, Word32, Word64)
 import qualified Debug.Trace as Debug
@@ -1023,11 +1024,18 @@ reproMempoolForge numBlks env = do
                 IOLike.evaluate $
                   applyChainTick OmitLedgerEvents lCfg slot (ledgerState st)
             ((), durSnap, mutSnap, gcSnap) <- timed $ do
-              snap <-
-                Mempool.getSnapshotFor mempool slot ticked $
-                  LedgerDB.forkerReadTables forker
+              -- As much as the block takes, in the time forging without
+              -- preparation takes.
+              txs <-
+                Mempool.getSnapshotFor
+                  mempool
+                  slot
+                  ticked
+                  (LedgerDB.forkerReadTables forker)
+                  (LedgerSupportsMempool.blockCapacityTxMeasure lCfg ticked, Measure.zero)
+                  0.1
 
-              pure $ length (Mempool.snapshotTxs snap) `seq` Mempool.snapshotStateHash snap `seq` ()
+              pure $ length (Mempool.rankingBlockTxs txs) `seq` ()
 
             let sizes = HasAnalysis.blockTxSizes blk
             traceWith tracer $

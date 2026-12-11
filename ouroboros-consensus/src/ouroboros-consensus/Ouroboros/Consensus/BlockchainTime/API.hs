@@ -2,12 +2,14 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module Ouroboros.Consensus.BlockchainTime.API
   ( BlockchainTime (..)
   , CurrentSlot (..)
   , knownSlotWatcher
+  , slotBegun
   ) where
 
 import Cardano.Slotting.Time (RelativeTime)
@@ -76,3 +78,10 @@ knownSlotWatcher btime notify =
     case mSlot of
       CurrentSlotUnknown -> retry
       CurrentSlot s onset -> return (s, onset)
+
+-- | Wait until the slot has begun, and give the onset of the current slot.
+slotBegun :: IOLike m => BlockchainTime m -> SlotNo -> STM m RelativeTime
+slotBegun btime slot =
+  getCurrentSlot btime >>= \case
+    CurrentSlot s onset | s >= slot -> pure onset
+    _ -> retry

@@ -1090,6 +1090,7 @@ runThreadNetwork
               , blockFetchSize = estimateBlockSize
               , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
               , mempoolTimeoutConfig = Nothing
+              , preparedForgingLeadSlots = 1
               , keepAliveRng = kaRng
               , peerSharingRng = psRng
               , leiosAcquisitions
