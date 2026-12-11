@@ -30,9 +30,13 @@ import Ouroboros.Consensus.Ledger.Abstract
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool
   ( ByteSize32 (ByteSize32)
+  , IgnoringOverflow (IgnoringOverflow)
   , Invalidated (getInvalidated)
   , LedgerSupportsMempool (applyTx, txForgetValidated)
+  , TrivialTxMeasurePhase2 (TrivialTxMeasurePhase2)
   , TxId
+  , TxLimits (TxEbMeasure)
+  , TxMeasure (TxMeasure)
   , WhetherToIntervene (DoNotIntervene)
   , txId
   )
@@ -44,7 +48,7 @@ import Ouroboros.Consensus.Ledger.Tables.Utils
   )
 import Ouroboros.Consensus.Mempool
   ( Mempool (getSnapshotFor)
-  , MempoolSnapshot (snapshotTxs)
+  , TransactionsToForge (rankingBlockTxs)
   , addTxs
   , isMempoolTxAdded
   , openMempoolWithoutSyncThread
@@ -203,9 +207,22 @@ prop_getSnapshotForCachedPaths =
               countingReads keys = do
                 atomically $ modifyTVar varReads (+ 1)
                 resolverFromTables (projectLedgerTables baseSt) keys
-          snapSame <- getSnapshotFor mempool snapSlot (tickTo snapSlot baseSt) countingReads
+          snapSame <-
+            getSnapshotFor
+              mempool
+              snapSlot
+              (tickTo snapSlot baseSt)
+              countingReads
+              unboundedCapacity
+              unlimitedBudget
           snapNext <-
-            getSnapshotFor mempool (succ snapSlot) (tickTo (succ snapSlot) baseSt) countingReads
+            getSnapshotFor
+              mempool
+              (succ snapSlot)
+              (tickTo (succ snapSlot) baseSt)
+              countingReads
+              unboundedCapacity
+              unlimitedBudget
           outcomes <- snapshotOutcomes <$> getEvents
           nReads <- atomically $ readTVar varReads
           pure $
@@ -258,6 +275,8 @@ prop_getSnapshotForNewTip =
                 snapSlot
                 (tickTo snapSlot newTipSt)
                 (resolverFromTables (projectLedgerTables newTipSt))
+                unboundedCapacity
+                unlimitedBudget
             outcomes <- snapshotOutcomes <$> getEvents
             pure $ case outcomes of
               [Just (nSteps, EndReached)] ->
@@ -269,9 +288,9 @@ prop_getSnapshotForNewTip =
                   ("expected exactly one snapshot computed to completion, got: " <> show other)
                   False
 
--- | With a LedgerDB read that takes 0.06s (simulated) per step and the 0.1s
--- default time limit, 'getSnapshotFor' deterministically performs exactly two
--- steps and returns the corresponding prefix of the mempool.
+-- | With a LedgerDB read that takes 0.06s (simulated) per step and a 0.1s
+-- time limit, 'getSnapshotFor' deterministically performs exactly two steps
+-- and returns the corresponding prefix of the mempool.
 prop_getSnapshotForTimeout :: Property
 prop_getSnapshotForTimeout =
   forAll genBaseState $ \baseSt ->
@@ -283,7 +302,7 @@ prop_getSnapshotForTimeout =
               slowReads keys = do
                 threadDelay 0.06
                 resolverFromTables (projectLedgerTables newTipSt) keys
-          snap <- getSnapshotFor mempool snapSlot (tickTo snapSlot newTipSt) slowReads
+          snap <- getSnapshotFor mempool snapSlot (tickTo snapSlot newTipSt) slowReads unboundedCapacity 0.1
           outcomes <- snapshotOutcomes <$> getEvents
           pure $
             conjoin
@@ -306,6 +325,10 @@ testCfg = testLedgerConfigNoSizeLimits
 -- advances on explicit delays, so the loop is effectively unbounded).
 unlimitedBudget :: DiffTime
 unlimitedBudget = 1_000_000
+
+-- | A capacity that no snapshot in these tests fills.
+unboundedCapacity :: (TxMeasure TestBlock, TxEbMeasure TestBlock)
+unboundedCapacity = (TxMeasure (IgnoringOverflow (ByteSize32 maxBound)) TrivialTxMeasurePhase2, Measure.zero)
 
 -- | A connected lattice of dependent transactions (seed first), valid in
 -- order against the given ticked state, with the depth drawn from the given
@@ -417,6 +440,7 @@ runRevalidate stepSize baseSt slot tickets =
         unlimitedBudget
         stepSize
         (resolverFromState baseSt)
+        (const False)
         seedCandidate
         tickets
     pure (result, done)
@@ -451,8 +475,8 @@ tipSuccSlot st = case ledgerTipSlot st of
 tickTo :: SlotNo -> LedgerState TestBlock ValuesMK -> TickedLedgerState TestBlock DiffMK
 tickTo slot st = applyChainTick OmitLedgerEvents testCfg slot (forgetLedgerTables st)
 
-snapshotTxIds :: MempoolSnapshot TestBlock -> [TxId TestTx]
-snapshotTxIds snap = [txId (txForgetValidated vtx) | (vtx, _, _) <- snapshotTxs snap]
+snapshotTxIds :: TransactionsToForge TestBlock -> [TxId TestTx]
+snapshotTxIds = map (txId . txForgetValidated) . rankingBlockTxs
 
 -- | The @Maybe (StepCount, DoneType)@ of each 'TraceGetSnapshotFor' event, in
 -- emission order.

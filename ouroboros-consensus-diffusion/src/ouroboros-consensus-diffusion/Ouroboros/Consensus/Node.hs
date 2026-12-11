@@ -262,6 +262,16 @@ data RunNodeArgs m addrNTN addrNTC blk = RunNodeArgs
   , rnFeatureFlags :: Set CardanoFeatureFlag
   -- ^ Enabled experimental features
   , rnMempoolTimeoutConfig :: Maybe Mempool.MempoolTimeoutConfig
+  , rnPreparedForgingLeadSlots :: SlotNo
+  -- ^ How many slots ahead the node looks for a slot it leads, to prepare the
+  -- block; none if zero.
+  --
+  -- Should the node select another chain meanwhile, it forges on that chain
+  -- without what it prepared, so preparing early never forges on a stale tip.
+  -- But the longer ahead, the likelier this wastes the preparation, and
+  -- transactions arriving after preparing are not in the block.
+  --
+  -- TODO: This type should be a count of slots rather than a slot.
   , rnTxSubmissionLogicVersion :: TxSubmissionLogicVersion
   -- ^ Version of the tx-submission logic to run.
   -- See the networking specs' section on tx-submission
@@ -654,6 +664,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   DiffusionPipeliningOn
                   rnMempoolTimeoutConfig
                   rnTxSubmissionLogicVersion
+                  rnPreparedForgingLeadSlots
                   rnTxSubmissionInitDelay
             nodeKernel <- initNodeKernel nodeKernelArgs
             rnNodeKernelHook registry nodeKernel
@@ -1091,6 +1102,7 @@ mkNodeKernelArgs ::
   DiffusionPipeliningSupport ->
   Maybe Mempool.MempoolTimeoutConfig ->
   TxSubmissionLogicVersion ->
+  SlotNo ->
   TxSubmissionInitDelay ->
   m (NodeKernelArgs m addrNTN (ConnectionId addrNTC) blk)
 mkNodeKernelArgs
@@ -1120,6 +1132,7 @@ mkNodeKernelArgs
   getDiffusionPipeliningSupport
   mempoolTimeoutConfig
   txLogicVersion
+  preparedForgingLeadSlots
   txSubmissionInitDelay =
     do
       let (kaRng, rng') = splitGen rng
@@ -1146,6 +1159,7 @@ mkNodeKernelArgs
           , blockFetchSize = estimateBlockSize
           , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
           , mempoolTimeoutConfig = mempoolTimeoutConfig
+          , preparedForgingLeadSlots
           , miniProtocolParameters
           , blockFetchConfiguration =
               Diffusion.mkDefaultBlockFetchConfiguration miniProtocolParameters bfcSalt

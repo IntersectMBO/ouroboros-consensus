@@ -49,6 +49,8 @@ module Test.Consensus.Leios.TestBlock
   , successorLeiosBlock
 
     -- * Ledger
+  , GenTx (..)
+  , TxId (..)
   , LedgerState (..)
   , inapplicableEbTx
   , invalidEbTx
@@ -109,7 +111,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
-import qualified Data.Measure as Measure
 import Data.String (fromString)
 import Data.Time.Clock (UTCTime (..))
 import Data.Time.Clock.System (systemEpochDay)
@@ -873,11 +874,12 @@ deriving via
 {-------------------------------------------------------------------------------
   Mempool
 
-  'RunNode' demands a mempool. This one rejects every transaction, so a forged
-  block holds none.
+  A transaction applies and changes nothing. Each takes a kibibyte, so that a
+  block holds 100 of them, and so does the endorser block it announces.
 -------------------------------------------------------------------------------}
 
-data instance GenTx LeiosTestBlock = LeiosTestGenTx
+-- | A transaction is just its 'TxId', so that tests can tell them apart.
+newtype instance GenTx LeiosTestBlock = LeiosTestGenTx Word64
   deriving stock (Eq, Show, Generic)
   deriving anyclass (Serialise, NoThunks)
 
@@ -902,14 +904,14 @@ instance ShowProxy (TxId (GenTx LeiosTestBlock))
 instance ShowProxy LeiosTestTxRejected
 
 instance HasTxId (GenTx LeiosTestBlock) where
-  txId LeiosTestGenTx = LeiosTestTxId 0
+  txId (LeiosTestGenTx n) = LeiosTestTxId n
 
 instance ConvertRawTxId (GenTx LeiosTestBlock) where
   toRawTxIdHash = SBS.toShort . BL.toStrict . serialise
 
 instance LedgerSupportsMempool LeiosTestBlock where
-  applyTx _cfg _wti _slot _tx _st = throwError LeiosTestTxRejected
-  reapplyTx _cfg _slot _tx _st = throwError LeiosTestTxRejected
+  applyTx _cfg _wti _slot tx st = pure (convertMapKind st, ValidatedLeiosTestGenTx tx)
+  reapplyTx _cfg _slot _tx st = pure (convertMapKind st)
   txForgetValidated = forgetValidatedLeiosTestGenTx
   getTransactionKeySets _tx = emptyLedgerTables
   mkMempoolApplyTxError = nothingMkMempoolApplyTxError
@@ -922,11 +924,12 @@ instance TxLimits LeiosTestBlock where
   txWireSize = const 0
   blockCapacityTxMeasure _cfg _st =
     TxMeasure (IgnoringOverflow (ByteSize32 (100 * 1024))) TrivialTxMeasurePhase2
-  txMeasurePhase1 _cfg _st _tx = pure $ IgnoringOverflow $ ByteSize32 0
+  txMeasurePhase1 _cfg _st _tx = pure $ IgnoringOverflow $ ByteSize32 1024
   txMeasurePhase2 _cfg _st _tx = pure TrivialTxMeasurePhase2
   type TxEbMeasure LeiosTestBlock = TxMeasure LeiosTestBlock
   txEbMeasure _ = id
-  ebCapacityTxMeasure _cfg _st = Measure.zero
+  ebCapacityTxMeasure _cfg _st =
+    TxMeasure (IgnoringOverflow (ByteSize32 (100 * 1024))) TrivialTxMeasurePhase2
   mempoolEbReservation _ = id
 
 {-------------------------------------------------------------------------------
