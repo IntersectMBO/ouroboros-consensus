@@ -2219,6 +2219,9 @@ instance MetaTrace (TraceForgeEvent blk) where
         [ "We forged a block that is invalid according to the ledger in the"
         , "  ChainDB. This means there is an inconsistency between the mempool"
         , "  validation and the ledger validation. This is a serious error!"
+        , "\n"
+        , "  Or we forged a block with an invalid header, before announcing or"
+        , "  adding it. This is a bug in forging the header."
         ]
   documentFor (Namespace _ ["AdoptedBlock"]) =
     Just $

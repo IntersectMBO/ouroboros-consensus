@@ -49,6 +49,8 @@ import Ouroboros.Consensus.HeaderValidation
   , HeaderState (..)
   , certRbInfo
   , headerStateChainDep
+  , tickHeaderState
+  , validateHeader
   )
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
@@ -415,6 +417,16 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
   forgeRes <- lift $ Block.forgeBlock blockForging fbArgs
 
   let newBlock = Block.rankingBlock forgeRes
+
+  -- Peers disconnect from a node that sends them an invalid header, and the
+  -- header goes out before the ChainDB validates the block.
+  case runExcept $
+    validateHeader cfg ledgerView (getHeader newBlock) $
+      tickHeaderState (configConsensus cfg) ledgerView currentSlot preparedHeaderState of
+    Left err -> do
+      trace $ TraceForgedInvalidBlock currentSlot newBlock (ExtValidationErrorHeader err)
+      exitEarly
+    Right _ -> pure ()
 
   -- What checking the block's Leios certificate takes, if it contains one, as
   -- for a block from a peer.
