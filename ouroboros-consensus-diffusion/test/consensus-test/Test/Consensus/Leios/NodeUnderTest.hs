@@ -549,6 +549,7 @@ forecastingOnly committee quorumStakeThreshold range =
             , llvVotePeriod = Milliseconds32 4000
             , llvDiffusionPeriod = Milliseconds32 1000
             , llvMaxEbBodySize = maxEbBodySize
+            , llvMaxTxSize = maxBound
             , llvMaxEbTxsSize = maxEbBodySize
             }
       }

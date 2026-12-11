@@ -34,13 +34,16 @@ import Cardano.Ledger.Shelley.LedgerState
   , nesEs
   , utxosUtxo
   )
+import qualified Cardano.Ledger.Shelley.LedgerState as SL
 import Cardano.Ledger.Shelley.Translation
 import Cardano.Ledger.Shelley.UTxO (UTxO (..))
+import Cardano.Ledger.State (FuturePParams (NoPParamsUpdate), futurePParamsGovStateL)
 import Cardano.Slotting.EpochInfo (fixedEpochInfo)
 import Cardano.Slotting.Slot (EpochNo (..))
 import Control.Monad.Except (runExcept)
 import qualified Data.Map.Strict as Map
 import Data.SOP.InPairs (RequiringBoth (..), provideBoth)
+import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block (PerasRoundNo (..), succWithOrigin)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime (..)
@@ -79,6 +82,7 @@ import Ouroboros.Consensus.Shelley.Ledger
   ( BigEndianTxIn (..)
   , ShelleyBlock
   , ShelleyLedgerConfig (..)
+  , getPParams
   , mkShelleyLedgerConfig
   , shelleyLedgerState
   , shelleyLedgerTables
@@ -279,7 +283,7 @@ forecastTests =
   testGroup
     "CrossEraForecast"
     [ testProperty
-        "Conway to Dijkstra takes the Leios parameters from the Dijkstra genesis"
+        "Conway to Dijkstra takes new Leios parameters from genesis and inherits maxTxSize"
         prop_conwayToDijkstraForecast
     ]
 
@@ -306,7 +310,15 @@ prop_conwayToDijkstraForecast ts =
     Left err -> counterexample (show err) False
     Right (WrapLedgerView lv) -> leiosParameters lv === expected
  where
-  TestSetup{tsSrcLedgerConfig, tsDestLedgerConfig, tsSrcLedgerState, tsEpochNo} = ts
+  TestSetup{tsSrcLedgerConfig, tsDestLedgerConfig, tsSrcLedgerState = source, tsEpochNo} = ts
+  -- Fix the parameter schedule so the inherited limit has a known oracle
+  -- without running a full governance tick on an arbitrary ledger state.
+  tsSrcLedgerState =
+    source
+      { shelleyLedgerState =
+          shelleyLedgerState source
+            & SL.newEpochStateGovStateL . futurePParamsGovStateL .~ NoPParamsUpdate
+      }
   slot = succWithOrigin (ledgerTipSlot tsSrcLedgerState)
   transition =
     Bound
@@ -333,6 +345,7 @@ prop_conwayToDijkstraForecast ts =
     , udppLeiosVotePeriodLength upgrade
     , udppLeiosDiffusionPeriodLength upgrade
     , udppLeiosQuorumStakeThreshold upgrade
+    , getPParams (shelleyLedgerState tsSrcLedgerState) ^. Core.ppMaxTxSizeL
     )
   leiosParameters
     Views.PraosLedgerView
@@ -341,6 +354,7 @@ prop_conwayToDijkstraForecast ts =
           MkLeiosLedgerView
             { llvMaxEbBodySize = maxEbBodySize
             , llvMaxEbTxsSize = maxEbTxsSize
+            , llvMaxTxSize = maxTxSize
             , llvAnnouncementPeriod = announcementPeriodLength
             , llvVotePeriod = votePeriodLength
             , llvDiffusionPeriod = diffusionPeriodLength
@@ -353,6 +367,7 @@ prop_conwayToDijkstraForecast ts =
       , votePeriodLength
       , diffusionPeriodLength
       , quorumStakeThreshold
+      , maxTxSize
       )
 
 {-------------------------------------------------------------------------------

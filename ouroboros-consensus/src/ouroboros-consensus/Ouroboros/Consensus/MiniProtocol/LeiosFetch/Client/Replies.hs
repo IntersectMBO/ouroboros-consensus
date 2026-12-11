@@ -206,6 +206,15 @@ data ExnLeiosFetchInvalidReply
       !Word64
       -- | the most the ledger allows
       !Word64
+  | -- | The referenced transaction definitely fails its slot's maxTxSize
+    -- check: even allowing for serialization overhead, the bytes the ledger
+    -- checks must exceed maxTxSize. The exact check remains with the ledger.
+    ExnLeiosTxDefinitelyTooBig
+      !LeiosPoint
+      -- | the largest referenced transaction
+      !Word64
+      -- | the slot's maxTxSize multiplied by 1.01, rounded down
+      !Word64
   | -- | Not as many transactions arrived as were requested.
     ExnLeiosBlockTxsWrongCount
       !LeiosPoint
@@ -293,8 +302,9 @@ nextLeiosFetchJob ctx peer reqsVar =
 -- asked for or they are not, and no announcement gets a say. Bytes that are
 -- the right block but not the size the peer offered still cost the peer its
 -- connection. Bytes larger than the ledger allows, referencing more
--- transaction bytes than it allows, or that do not decode, are never written,
--- so the node never offers them onward.
+-- transaction bytes than it allows, referencing a transaction that must fail
+-- its slot's maxTxSize check, or failing to decode, are never written, so the
+-- node never offers them onward.
 --
 -- The hash is checked before the bytes are decoded. They decode at Dijkstra's
 -- ledger version, the only era with endorser blocks.
@@ -387,6 +397,9 @@ processLeiosBlock ctx peer req bytes = do
         Right eb
           | lebTxsSize sizes > lebTxsSize limits ->
               Left $ ExnLeiosClosureTooBig point (lebTxsSize sizes) (lebTxsSize limits)
+          | lebMaxSizeOfReferencedTx sizes > lebMaxSizeOfReferencedTx limits ->
+              Left $
+                ExnLeiosTxDefinitelyTooBig point (lebMaxSizeOfReferencedTx sizes) (lebMaxSizeOfReferencedTx limits)
           | otherwise -> Right eb
          where
           sizes = leiosEbByteSizes eb

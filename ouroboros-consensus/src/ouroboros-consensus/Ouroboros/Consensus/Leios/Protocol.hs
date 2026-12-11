@@ -38,6 +38,7 @@ import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
 import Control.Monad.Except (Except)
 import qualified Data.Text as T
+import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks)
 import Ouroboros.Consensus.Block.Abstract (SlotNo)
@@ -139,6 +140,8 @@ data LeiosLedgerView = MkLeiosLedgerView
   , llvMaxEbBodySize :: !BytesSize
   -- ^ the largest endorser block the ledger admits, not counting its
   -- transactions
+  , llvMaxTxSize :: !BytesSize
+  -- ^ the largest transaction size permitted by the ledger's maxTxSize check
   , llvMaxEbTxsSize :: !BytesSize
   -- ^ the largest total size of the transactions an endorser block references
   }
@@ -158,9 +161,17 @@ data CertRbInfo = MkCertRbInfo
   deriving stock (Eq, Show, Generic)
   deriving anyclass NoThunks
 
+-- Allow one percent above ledger maxTxSize to bound the serialized sizes
+-- in EB references. This is an early lumpiness check: maxTxSize is assumed
+-- to be at least 1 kB, so the margin covers the small CBOR size differences.
+-- The ledger still applies its exact sizeTxF check during validation.
+-- Widen before multiplying, since maxTxSize itself can fill a Word32.
 leiosEbByteSizeBounds :: LeiosLedgerView -> LeiosEbByteSizes SizeLimit
 leiosEbByteSizeBounds llv =
-  MkLeiosEbByteSizes (llvMaxEbBodySize llv) (fromIntegral (llvMaxEbTxsSize llv))
+  MkLeiosEbByteSizes
+    (llvMaxEbBodySize llv)
+    ((fromIntegral :: Word32 -> Word64) (llvMaxTxSize llv) * 101 `div` 100)
+    ((fromIntegral :: Word32 -> Word64) (llvMaxEbTxsSize llv))
 
 -- | Whether an announcement's operational certificate issue number (OCIN) is
 -- at least the one our immutable tip records for its issuer.

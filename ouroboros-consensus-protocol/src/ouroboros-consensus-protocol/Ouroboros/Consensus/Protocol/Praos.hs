@@ -253,7 +253,7 @@ instance Views.ForecastToPolyPraosLedgerView (Praos c) era where
 
 -- | Crossing between eras that both run this protocol changes nothing.
 instance TranslateProto (Praos c) (Praos c) era where
-  translateLedgerView _prx _ctx = id
+  translateLedgerView _prx _ctx _maxTxSize = id
   translateChainDepState _ = id
 
 {-------------------------------------------------------------------------------
@@ -267,7 +267,7 @@ instance TranslateProto (Praos c) (Praos c) era where
 -- - They share the same DSIGN verification keys
 -- - They share the same VRF verification keys
 instance TranslateProto (TPraos c) (Praos c) era where
-  translateLedgerView _prx _ctx SL.TPraosLedgerView{SL.tplvPoolDistr, SL.tplvChainChecks} =
+  translateLedgerView _prx _ctx _maxTxSize SL.TPraosLedgerView{SL.tplvPoolDistr, SL.tplvChainChecks} =
     Views.PraosLedgerView
       { Views.plvPoolDistr = tplvPoolDistr
       , Views.plvMaxHeaderSize = SL.ccMaxBHSize tplvChainChecks
