@@ -149,19 +149,22 @@ leiosNotifyClient
           MsgLeiosBlockOffer point claimed -> do
             atomically $ do
               immLedger <- ChainDB.getImmutableLedger chainDB
-              checkAndUpdate_ $ checkLeiosBlockOffer cfg immLedger point claimed
+              checkAndUpdate $ checkLeiosBlockOffer cfg immLedger point claimed
             recordOffer point $ MkPeerOffer SNothing (OfferedBody claimed)
           MsgLeiosBlockTxsOffer point -> do
-            atomically $ checkAndUpdate_ $ checkLeiosClosureOffer point
+            atomically $ checkAndUpdate $ checkLeiosClosureOffer point
             recordOffer point $ MkPeerOffer SNothing OfferedClosure
           MsgLeiosVotes votes -> do
             now <- systemTimeCurrent systemTime
             accepted <- atomically $ do
               immLedger <- ChainDB.getImmutableLedger chainDB
-              checkAndUpdate $ checkLeiosVotes cfg maxClockSkew immLedger now votes
+              checkOnly $ checkLeiosVotes cfg maxClockSkew immLedger now votes
             for_ accepted $ \vote@MkAcceptedVote{acceptedVote, voteElectionSlot} ->
               addVote voteState systemTime vote >>= \case
-                Added ->
+                Added -> do
+                  atomically $
+                    modifyTVar stateVar $
+                      rememberLeiosVoteAdded voteElectionSlot (voteSeatId acceptedVote)
                   traceWith tracer $ TraceLeiosNotifyClientVoteAdded acceptedVote
                 VoteInvalid reason ->
                   throwIO $ ExnLeiosInvalidVote acceptedVote voteElectionSlot reason
@@ -174,19 +177,21 @@ leiosNotifyClient
    where
     checkAndUpdate ::
       Exception e =>
-      (LeiosNotifyPeerState blk -> Except e (LeiosNotifyPeerState blk, a)) ->
-      STM m a
+      (LeiosNotifyPeerState blk -> Except e (LeiosNotifyPeerState blk)) ->
+      STM m ()
     checkAndUpdate judge = do
       result <- stateTVar stateVar $ \st -> case runExcept (judge st) of
         Left e -> (Left e, st)
-        Right (st', a) -> (Right a, st')
+        Right st' -> (Right (), st')
       either throwSTM pure result
 
-    checkAndUpdate_ ::
+    checkOnly ::
       Exception e =>
-      (LeiosNotifyPeerState blk -> Except e (LeiosNotifyPeerState blk)) ->
-      STM m ()
-    checkAndUpdate_ judge = checkAndUpdate (fmap (,()) . judge)
+      (LeiosNotifyPeerState blk -> Except e a) ->
+      STM m a
+    checkOnly judge = do
+      st <- readTVar stateVar
+      either throwSTM pure $ runExcept (judge st)
 
 -- | The node's LeiosNotify server, which relays the node's 'NotifyLog' to one
 -- downstream peer, from the log's oldest notification on.

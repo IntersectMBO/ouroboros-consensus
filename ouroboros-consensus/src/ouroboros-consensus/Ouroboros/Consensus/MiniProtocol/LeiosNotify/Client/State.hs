@@ -28,6 +28,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   , emptyLeiosNotifyPeerState
   , onLeiosNotifyAnnouncement
   , pruneLeiosNotifyPeerState
+  , rememberLeiosVoteAdded
   ) where
 
 import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId, Weight)
@@ -120,7 +121,11 @@ data LeiosNotifyPeerState blk = MkLeiosNotifyPeerState
   -- ^ The announcing blocks this peer has sent, with their election slots, so
   -- that its votes can be held to them.
   , lnpsVotes :: !(Set (SlotNo, LeiosSeatId))
-  -- ^ The slots and seats this peer has sent votes for.
+  -- ^ The slots and seats this peer has had a vote accepted into the node's
+  -- 'Ouroboros.Consensus.Leios.VoteState.VoteState' for.
+  --
+  -- Only 'rememberLeiosVoteAdded' adds to this, once the vote has cleared
+  -- every check, cryptographic ones included; see 'checkLeiosVotes'.
   }
   deriving stock Generic
 
@@ -449,10 +454,16 @@ leiosVoteWindow MkLeiosLedgerView{llvAnnouncementPeriod, llvVotePeriod, llvDiffu
 -- | Accept a peer's 'MsgLeiosVotes', or say why the peer must go; see
 -- 'ExnLeiosNotifyInvalidVotes'.
 --
--- This does not check a vote's seat or signature. The node's 'VoteState' will,
--- once per vote, unless copies arrive simultaneously, so a badly signed copy of
--- a vote the node already has costs it only the bytes; see
--- 'ExnLeiosInvalidVote'.
+-- This does not check a vote's seat or signature, nor does it touch the
+-- peer's state: the node's 'VoteState' checks those, once per vote, unless
+-- copies arrive simultaneously, so a badly signed copy of a vote the node
+-- already has costs it only the bytes; see 'ExnLeiosInvalidVote'. Only once a
+-- vote clears that check too does 'rememberLeiosVoteAdded' add it to the
+-- peer's state, so that a peer cannot grow its state with votes an honest
+-- peer never has accepted, however many of those it sends.
+--
+-- Two votes of the same seat and election within the one 'NonEmpty' are
+-- caught here all the same, an honest peer never sending them.
 checkLeiosVotes ::
   forall blk.
   ( LedgerSupportsProtocol blk
@@ -467,15 +478,15 @@ checkLeiosVotes ::
   RelativeTime ->
   NonEmpty LeiosVote ->
   LeiosNotifyPeerState blk ->
-  Except ExnLeiosNotifyInvalidVotes (LeiosNotifyPeerState blk, [AcceptedVote])
-checkLeiosVotes cfg skew immLedger now votes st0 =
-  fmap reverse <$> foldM checkOne (st0, []) votes
+  Except ExnLeiosNotifyInvalidVotes [AcceptedVote]
+checkLeiosVotes cfg skew immLedger now votes peerSt =
+  reverse . snd <$> foldM checkOne (Set.empty, []) votes
  where
-  checkOne (st, accepted) vote = do
+  checkOne (seenInBatch, accepted) vote = do
     slot <-
       maybe (throwError (ExnLeiosVoteWithoutAnnouncement rbHash)) pure $
-        Map.lookup rbHash (lnpsAnnouncedRbHashes st)
-    when (Set.member (slot, seat) (lnpsVotes st)) $
+        Map.lookup rbHash (lnpsAnnouncedRbHashes peerSt)
+    when (Set.member (slot, seat) (lnpsVotes peerSt) || Set.member (slot, seat) seenInBatch) $
       throwError (ExnLeiosRepeatedVote slot seat)
     (onset, _slotLength) <-
       liftEither . first (const (ExnLeiosVoteOutsideHorizon rbHash slot)) $
@@ -502,7 +513,7 @@ checkLeiosVotes cfg skew immLedger now votes st0 =
     when (now > addRelTime voteLateGrace (voteUntil window)) $
       throwError (ExnLeiosVoteTooLate rbHash slot age)
     pure
-      ( st{lnpsVotes = Set.insert (slot, seat) (lnpsVotes st)}
+      ( Set.insert (slot, seat) seenInBatch
       , MkAcceptedVote
           vote
           slot
@@ -514,6 +525,13 @@ checkLeiosVotes cfg skew immLedger now votes st0 =
    where
     rbHash = voteAnnouncingRbHash vote
     seat = voteSeatId vote
+
+-- | Remember that this peer's vote of this seat in this election was added to
+-- the node's 'VoteState', so that it may not send another of the same seat and
+-- election; see 'checkLeiosVotes'.
+rememberLeiosVoteAdded ::
+  SlotNo -> LeiosSeatId -> LeiosNotifyPeerState blk -> LeiosNotifyPeerState blk
+rememberLeiosVoteAdded slot seat st = st{lnpsVotes = Set.insert (slot, seat) (lnpsVotes st)}
 
 -- | How much later than its deadline a vote may arrive without the node
 -- disconnecting the peer: enough for transmission, clock skew, and votes queued
