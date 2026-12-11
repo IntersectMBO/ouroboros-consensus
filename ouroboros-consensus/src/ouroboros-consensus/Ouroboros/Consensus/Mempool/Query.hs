@@ -82,7 +82,7 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
  where
   computeSnapshot = do
     is@IS{isTip, isSlotNo, isTxValues, isLastTicketNo} <-
-      atomically $ readTMVar mpEnvStateVar
+      atomically $ readSVarSTM mpEnvStateVar
     let sameTip = pointHash isTip == castHash (getTipHash tickedLedgerSt)
     if sameTip && isSlotNo == slot && noDiffs
       then
