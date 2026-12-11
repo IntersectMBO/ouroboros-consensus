@@ -73,6 +73,7 @@ import Ouroboros.Network.Mux
   , MiniProtocolWithExpandedCtx
   , RunMiniProtocolWithExpandedCtx
   , StartOnDemandOrEagerly (..)
+  , symmetricLimits
   )
 
 -- | The node's LeiosFetch client, which sends the requests the node's
@@ -168,7 +169,7 @@ leiosFetchMiniProtocol run =
   MiniProtocol
     { miniProtocolNum = leiosFetchMiniProtocolNum
     , miniProtocolStart = StartOnDemand
-    , miniProtocolLimits = leiosFetchProtocolLimits
+    , miniProtocolLimits = symmetricLimits leiosFetchProtocolLimits
     , miniProtocolRun = run
     }
 

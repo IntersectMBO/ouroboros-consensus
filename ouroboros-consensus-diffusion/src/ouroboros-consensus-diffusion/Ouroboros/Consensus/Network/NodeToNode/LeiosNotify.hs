@@ -74,6 +74,7 @@ import Ouroboros.Network.Mux
   , MiniProtocolWithExpandedCtx
   , RunMiniProtocolWithExpandedCtx
   , StartOnDemandOrEagerly (..)
+  , symmetricLimits
   )
 
 -- | The node's LeiosNotify client. It checks each reply against the peer's
@@ -262,7 +263,7 @@ leiosNotifyMiniProtocol run =
   MiniProtocol
     { miniProtocolNum = leiosNotifyMiniProtocolNum
     , miniProtocolStart = StartOnDemand
-    , miniProtocolLimits = leiosNotifyProtocolLimits
+    , miniProtocolLimits = symmetricLimits leiosNotifyProtocolLimits
     , miniProtocolRun = run
     }
 
