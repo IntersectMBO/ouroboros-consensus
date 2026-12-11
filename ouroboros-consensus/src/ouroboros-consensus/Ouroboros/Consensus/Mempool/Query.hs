@@ -14,17 +14,12 @@ module Ouroboros.Consensus.Mempool.Query
 
 import Control.Tracer (traceWith)
 import qualified Data.Foldable as Foldable
-import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes)
 import qualified Data.Measure as Measure
-import qualified Data.Set as Set
-import Data.Traversable (mapAccumL)
 import Ouroboros.Consensus.Block.Abstract
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.SupportsMempool
-import Ouroboros.Consensus.Ledger.Tables.Diff (Delta (..), Diff (..))
 import qualified Ouroboros.Consensus.Ledger.Tables.Diff as Diff
-import Ouroboros.Consensus.Ledger.Tables.Utils (emptyLedgerTables, restrictValues')
+import Ouroboros.Consensus.Ledger.Tables.Utils (restrictValues')
 import Ouroboros.Consensus.Mempool.API
 import Ouroboros.Consensus.Mempool.Impl.Common
 import Ouroboros.Consensus.Mempool.TxSeq (TxSeq, TxTicket)
@@ -41,8 +36,7 @@ import Ouroboros.Consensus.Util.TimeBoundedLoop
 --
 -- NOTE: the reapplication stops once the transactions fill the given capacities
 -- or the time limit runs out, so they may be only a /prefix/ of the mempool's
--- transactions. Those spending an input that is gone are skipped without
--- reapplying them (see 'skipGone').
+-- transactions.
 implGetSnapshotFor ::
   ( IOLike m
   , LedgerSupportsMempool blk
@@ -120,7 +114,6 @@ implGetSnapshotFor mpEnv@MempoolEnv{mpEnvCapacityOverride, mpEnvLedgerCfg, mpEnv
             timeLimit
             snapshotTxsPerStep
             resolveValues
-            isTxValues
             filled
             initRevalidateTxsResult
             (TxSeq.toList (isTxs is))
@@ -153,8 +146,6 @@ snapshotTxsPerStep = 100
 
 -- | Reapply the given transactions against the given ticked ledger state,
 -- stopping early once they fill the capacity or the time limit is exceeded.
--- Those spending an input that is gone are skipped without reapplying them
--- (see 'skipGone').
 --
 -- Returns the @RevalidateTxsResult blk@ built so far, and whether the loop stopped
 -- because all transactions were processed or filled the capacity ('EndReached')
@@ -169,8 +160,6 @@ revalidateUntilTimeout ::
   Int ->
   -- | Read the values for the given keys at the (unticked) base ledger state.
   ReadLedgerTables m blk ->
-  -- | The values of the transactions' inputs on the mempool's tip.
-  LedgerTables blk ValuesMK ->
   -- | Whether the reapplied transactions fill the capacity.
   (TxSeq (MempoolMeasure blk) (ValidatedTxWithDiffs blk) -> Bool) ->
   -- | Revalidate state to step.
@@ -182,22 +171,20 @@ revalidateUntilTimeout ::
     , StepCount
     , DoneType
     )
-revalidateUntilTimeout MempoolEnv{mpEnvLedgerCfg, mpEnvCapacityOverride} budget txsPerStep readTables onMempoolTip filled revalidateTxsResultBefore txTickets = do
-  ((revalidateTxsResultAfter, _skippedOutputs, _remaining), stepCount, done) <-
+revalidateUntilTimeout MempoolEnv{mpEnvLedgerCfg, mpEnvCapacityOverride} budget txsPerStep readTables filled revalidateTxsResultBefore txTickets = do
+  ((revalidateTxsResultAfter, _remaining), stepCount, done) <-
     iterateUntilOrTimeout
       budget
-      (\(rtr, _, remaining) -> null remaining || filled (isTxs (newInternalState rtr)))
+      (\(rtr, remaining) -> null remaining || filled (isTxs (newInternalState rtr)))
       step
-      (revalidateTxsResultBefore, emptyLedgerTables, txTickets)
+      (revalidateTxsResultBefore, txTickets)
   pure (revalidateTxsResultAfter, stepCount, done)
  where
-  step (rtrBefore, skippedOutputs, remaining) = do
+  step (rtrBefore, remaining) = do
     let (txsForStep, remaining') = splitAt txsPerStep remaining
-        IS{isSlotNo, isLastTicketNo, isLedgerState} = newInternalState rtrBefore
+        IS{isSlotNo, isLastTicketNo} = newInternalState rtrBefore
         keys = Foldable.foldMap' (txKeys . TxSeq.txTicketTx) txsForStep
     values <- readTables keys
-    let onState = projectLedgerTables (applyMempoolDiffs values keys isLedgerState)
-        (live, skippedOutputs') = skipGone onMempoolTip onState skippedOutputs txsForStep
     -- Force the reapplication, so the step does the work it is timed for.
     rtrEnd' <-
       evaluate
@@ -208,47 +195,8 @@ revalidateUntilTimeout MempoolEnv{mpEnvLedgerCfg, mpEnvCapacityOverride} budget 
           isSlotNo
           rtrBefore
           isLastTicketNo
-          live
-    pure (rtrEnd', skippedOutputs', remaining')
-
--- | The transactions that spend no input that is gone, with the outputs of
--- those skipped added to the given ones. An input is gone if it has no value
--- on the ledger state, but had one on the mempool's tip or is an output of a
--- skipped transaction, such as one the chain holds already. A transaction
--- spending it cannot apply.
---
--- TODO: Consider the mempool sync skipping these too, to have a snapshot on the
--- new tip sooner.
-skipGone ::
-  LedgerSupportsMempool blk =>
-  -- | The values of the transactions' inputs on the mempool's tip.
-  LedgerTables blk ValuesMK ->
-  -- | The values of the transactions' inputs on the ledger state.
-  LedgerTables blk ValuesMK ->
-  -- | The outputs of transactions skipped before.
-  LedgerTables blk KeysMK ->
-  [TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)] ->
-  ([TxTicket (MempoolMeasure blk) (ValidatedTxWithDiffs blk)], LedgerTables blk KeysMK)
-skipGone onMempoolTip onState skippedOutputs0 txs = (catMaybes kept, skippedOutputs)
- where
-  (skippedOutputs, kept) = mapAccumL keepOrSkip skippedOutputs0 txs
-
-  keepOrSkip skipped ticket@(TxSeq.TxTicket tx _ _)
-    | gone = (skipped <> outputs (validatedTxDiffs tx), Nothing)
-    | otherwise = (skipped, Just ticket)
-   where
-    gone =
-      ltcollapse $
-        ltliftA4
-          ( \(KeysMK ks) (ValuesMK vs) (ValuesMK onTip) (KeysMK skippedKs) ->
-              K2 $ any (\k -> Map.notMember k vs && (Map.member k onTip || Set.member k skippedKs)) ks
-          )
-          (txKeys tx)
-          onState
-          onMempoolTip
-          skipped
-
-  outputs = ltmap $ \(DiffMK (Diff m)) -> KeysMK $ Map.keysSet $ Map.filter (\case Insert{} -> True; Delete -> False) m
+          txsForStep
+    pure (rtrEnd', remaining')
 
 -- | The inputs of the transaction.
 txKeys :: LedgerSupportsMempool blk => ValidatedTxWithDiffs blk -> LedgerTables blk KeysMK

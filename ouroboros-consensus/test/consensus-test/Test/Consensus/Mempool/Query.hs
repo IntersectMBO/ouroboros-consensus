@@ -434,7 +434,6 @@ runRevalidate stepSize baseSt slot tickets =
         unlimitedBudget
         stepSize
         (resolverFromState baseSt)
-        emptyLedgerTables
         (const False)
         seedCandidate
         tickets
