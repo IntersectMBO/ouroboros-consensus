@@ -72,6 +72,7 @@ import Data.SOP.Tails (Tails)
 import qualified Data.SOP.Tails as Tails
 import Data.SOP.Telescope (Telescope (..))
 import qualified Data.SOP.Telescope as Telescope
+import Data.Tuple (swap)
 import Data.Typeable
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks (..))
@@ -401,6 +402,67 @@ instance
             onTxValidated
             serialised
             st'
+
+  inlineEndorserBlockTxs serialised (HardForkBlock (OneEraBlock blk)) =
+    fmap (HardForkBlock . OneEraBlock) . hsequence' $
+      hcmap proxySingle (Comp . fmap I . inlineEndorserBlockTxs serialised . unI) blk
+
+  applyInlinedEndorserBlockTxs ::
+    forall m.
+    Monad m =>
+    ComputeLedgerEvents ->
+    LedgerConfig (HardForkBlock xs) ->
+    ReadLedgerTables m (HardForkBlock xs) ->
+    HardForkBlock xs ->
+    LedgerState (HardForkBlock xs) EmptyMK ->
+    m
+      ( Either
+          ApplyEndorserBlockError
+          ( LedgerResult (HardForkBlock xs) (LedgerState (HardForkBlock xs) DiffMK)
+          , HardForkBlock xs
+          )
+      )
+  applyInlinedEndorserBlockTxs evs cfg readTables hfBlk@(HardForkBlock (OneEraBlock blk)) hfSt@(HardForkLedgerState st)
+    -- Before matching the eras: the first block of an era meets a state from
+    -- the era before.
+    | Nothing <- blockLeiosCert hfBlk =
+        pure $ Right (pureLedgerResult (hfSt `withLedgerTables` emptyLedgerTables), hfBlk)
+    | otherwise = case State.match blk st of
+        Left _mismatch -> pure $ Left BlockFromOtherEraApplyEndorserBlock
+        Right matched ->
+          fmap (fmap swap)
+            . unComp
+            . fmap (fmap (fmap HardForkLedgerState . sequenceHardForkState) . sequenceHardForkState)
+            . sequenceHardForkState
+            $ hcizipWith proxySingle applyIn cfgs matched
+   where
+    cfgs = distribLedgerConfig (State.epochInfoLedger cfg st) cfg
+
+    applyIn ::
+      SingleEraBlock x =>
+      Index xs x ->
+      WrapLedgerConfig x ->
+      Product I (Flip LedgerState EmptyMK) x ->
+      ( (m :.: Either ApplyEndorserBlockError)
+          :.: (,) (HardForkBlock xs)
+          :.: LedgerResult (HardForkBlock xs)
+          :.: Flip LedgerState DiffMK
+      )
+        x
+    applyIn idx (WrapLedgerConfig cfg') (Pair (I blk') (Flip st')) =
+      Comp . Comp . fmap (fmap inject) $
+        applyInlinedEndorserBlockTxs
+          evs
+          cfg'
+          (readTablesOfEra idx readTables)
+          blk'
+          st'
+     where
+      inject (result, bare) =
+        Comp
+          ( HardForkBlock (OneEraBlock (injectNS idx (I bare)))
+          , Comp (Flip <$> embedLedgerResult (injectLedgerEvent idx) result)
+          )
 
 -- | 'ReadLedgerTables' of one era, through those of the hard fork combinator.
 readTablesOfEra ::

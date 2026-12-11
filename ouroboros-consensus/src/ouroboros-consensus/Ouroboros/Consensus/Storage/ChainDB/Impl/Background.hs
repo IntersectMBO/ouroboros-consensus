@@ -68,7 +68,7 @@ import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.Ledger.Inspect
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
-import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
 import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( AddBlockResult (..)
@@ -282,13 +282,8 @@ copyToImmutableDB cdb@CDB{..} = withWriteAccess cdbImmutableDBLock $ \() -> do
 
   certifiedBy :: Maybe (Header blk) -> Header blk -> Maybe LeiosPoint
   certifiedBy mbPredecessor hdr
-    | containsCert hdr = mbPredecessor >>= announcedEb
+    | containsCert hdr = mbPredecessor >>= announcedEb bcfg
     | otherwise = Nothing
-
-  announcedEb :: Header blk -> Maybe LeiosPoint
-  announcedEb hdr =
-    MkLeiosPoint (blockSlot hdr) . announcementEbHash
-      <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
 
   containsCert :: Header blk -> Bool
   containsCert = getContainsLeiosCert (Proxy @(BlockProtocol blk)) . validateView bcfg
