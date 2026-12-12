@@ -43,12 +43,12 @@ if os (windows)
 constraints:
   tasty <1.5.4,
 
--- Points to cardano-ledger master after https://github.com/IntersectMBO/cardano-ledger/pull/6304
+-- Points to cardano-ledger master after https://github.com/IntersectMBO/cardano-ledger/pull/6307
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-BoA1uNgrobBBACs72lsz9CtD47C1kKtTorsVzaWUntc=
-  tag: b79f9b26fecc4866084921acf0b86cadca3ccc43
+  --sha256: sha256-Sc1yjTp+kUxxiwjLb0mJtkxSdH9XL5D0fpiumOty41c=
+  tag: 75b521af870b8e1636e62f1d4ee9651128180795
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
