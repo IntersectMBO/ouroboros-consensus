@@ -270,6 +270,9 @@ data RunNodeArgs m addrNTN addrNTC blk = RunNodeArgs
   -- Should the node select another chain meanwhile, it forges on that chain
   -- without what it prepared, so preparing early never forges on a stale tip.
   -- Transactions arriving after preparing are not in the block.
+  --
+  -- A block forged without preparation certifies and announces no endorser
+  -- block, so 'NoPreparation' turns off Leios in the blocks the node forges.
   , rnTxSubmissionLogicVersion :: TxSubmissionLogicVersion
   -- ^ Version of the tx-submission logic to run.
   -- See the networking specs' section on tx-submission

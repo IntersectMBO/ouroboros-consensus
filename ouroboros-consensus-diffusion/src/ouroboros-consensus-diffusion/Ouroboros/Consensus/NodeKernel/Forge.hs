@@ -107,7 +107,8 @@ import Ouroboros.Network.Protocol.LocalStateQuery.Type (Target (..))
 -- block. One slot suffices up to medium endorser block sizes; a longer lead can
 -- come when larger ones need it.
 data PreparationLeadSlots
-  = -- | The node forges each block without preparing it.
+  = -- | The node forges each block without preparing it, so its blocks
+    -- certify and announce no endorser blocks.
     NoPreparation
   | OneSlotBefore
   deriving (Eq, Show)
