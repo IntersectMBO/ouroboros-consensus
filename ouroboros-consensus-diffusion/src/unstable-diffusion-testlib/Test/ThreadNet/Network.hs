@@ -269,6 +269,7 @@ data ThreadNetworkArgs m blk = ThreadNetworkArgs
   , tnaVersion :: NodeToNodeVersion
   , tnaBlockVersion :: BlockNodeToNodeVersion blk
   , tnaTxLogicVersion :: TxSubmissionLogicVersion
+  , tnaPreparationLeadSlots :: PreparationLeadSlots
   }
 
 {-------------------------------------------------------------------------------
@@ -358,6 +359,7 @@ runThreadNetwork
     , tnaVersion = version
     , tnaBlockVersion = blockVersion
     , tnaTxLogicVersion = txLogicVersion
+    , tnaPreparationLeadSlots = preparationLeadSlots
     } = withRegistry $ \sharedRegistry -> do
     mbRekeyM <- sequence mbMkRekeyM
 
@@ -1094,7 +1096,7 @@ runThreadNetwork
               , blockFetchSize = estimateBlockSize
               , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
               , mempoolTimeoutConfig = Nothing
-              , preparedForgingLeadSlots = OneSlotBefore
+              , preparedForgingLeadSlots = preparationLeadSlots
               , keepAliveRng = kaRng
               , peerSharingRng = psRng
               , leiosAcquisitions

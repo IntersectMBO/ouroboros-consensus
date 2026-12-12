@@ -90,12 +90,13 @@ import Test.QuickCheck
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.ThreadNet.General
-  ( TestConfig (..)
+  ( PreparationLeadSlots (..)
+  , TestConfig (..)
   , TestConfigB (..)
   , TestConfigMB (..)
   , TestOutput (..)
   , noCalcMessageDelay
-  , runTestNetwork
+  , runTestNetworkWith
   )
 import qualified Test.ThreadNet.Infra.Byron as Byron
 import Test.ThreadNet.Infra.Shelley
@@ -188,7 +189,8 @@ certifies = \case
 -- others.
 runThreadNet :: Seed -> NumCoreNodes -> NumSlots -> TestOutput (CardanoBlock StandardCrypto)
 runThreadNet initSeed numCoreNodes numSlots =
-  runTestNetwork
+  runTestNetworkWith
+    OneSlotBefore
     TestConfig
       { numSlots
       , numCoreNodes
