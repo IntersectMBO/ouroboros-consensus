@@ -31,7 +31,7 @@ import Cardano.Crypto.Leios (LeiosCert, LeiosSigningKey)
 import Cardano.Network.ConsensusMode (ConsensusMode (..))
 import Cardano.Network.LedgerStateJudgement (LedgerStateJudgement (..))
 import Cardano.Network.NodeToNode
-  ( ConnectionId
+  ( ConnectionId (..)
   , MiniProtocolParameters (..)
   , NodeToNodeVersion
   , mkNodeTxDecisionPolicy
@@ -62,6 +62,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe)
 import Data.Set (Set)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Time.Clock (NominalDiffTime)
 import Data.Void (Void)
@@ -193,7 +194,7 @@ import Ouroboros.Network.BlockFetch.Decision.Trace
   ( TraceDecisionEvent (..)
   )
 import Ouroboros.Network.PeerSelection.Governor.Types
-  ( PublicPeerSelectionState
+  ( PublicPeerSelectionState (..)
   )
 import Ouroboros.Network.PeerSharing
   ( PeerSharingAPI
@@ -344,6 +345,9 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   , gsmArgs :: GsmNodeKernelArgs m blk
   , getUseBootstrapPeers :: STM m UseBootstrapPeers
   , peerSharingRng :: StdGen
+  , txTierRng :: StdGen
+  -- ^ Seeds the inbound tx-submission registry: the coin that draws which
+  -- inbound peers are polled for txids at full speed, and the peers' jitter.
   , txSubmissionInitDelay :: TxSubmissionInitDelay
   , publicPeerSelectionStateVar ::
       StrictSTM.StrictTVar m (PublicPeerSelectionState addrNTN)
@@ -379,6 +383,7 @@ initNodeKernel
     , btime
     , gsmArgs
     , peerSharingRng
+    , txTierRng
     , publicPeerSelectionStateVar
     , genesisArgs
     , getDiffusionPipeliningSupport
@@ -471,7 +476,13 @@ initNodeKernel
 
     sharedTxStateVar <- newSharedTxStateVar emptySharedTxState
     txDecisionPolicy <- either throwIO pure (mkNodeTxDecisionPolicy miniProtocolParameters)
-    peerTxRegistry <- newPeerTxRegistry
+    -- A local root, as the governor's public state says, is polled at full speed.
+    peerTxRegistry <-
+      newPeerTxRegistry
+        txTierRng
+        ( (\pss -> (`Set.member` localRootAddrs pss) . remoteAddress)
+            <$> StrictSTM.readTVar publicPeerSelectionStateVar
+        )
     txCountersVar <- newTxSubmissionCountersVar mempty
 
     case gnkaLoEAndGDDArgs genesisArgs of
@@ -646,6 +657,7 @@ initNodeKernel
       forkLinkedThread registry "NodeKernel.txCountersThreadV2" $
         txCountersThreadV2
           txDecisionPolicy
+          (txSubmissionConfigForVersion maxBound miniProtocolParameters)
           (txCountersTracer tracers)
           (txLogicTracer tracers)
           txCountersVar

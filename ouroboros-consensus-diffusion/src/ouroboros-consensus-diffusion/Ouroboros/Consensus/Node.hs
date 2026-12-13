@@ -1137,7 +1137,8 @@ mkNodeKernelArgs
   txSubmissionInitDelay =
     do
       let (kaRng, rng') = splitGen rng
-          (psRng, lfRng) = splitGen rng'
+          (psRng, rng'') = splitGen rng'
+          (lfRng, ttRng) = splitGen rng''
           miniProtocolParameters =
             mkDefaultMiniProtocolParameters
               txLogicVersion
@@ -1175,6 +1176,7 @@ mkNodeKernelArgs
           , getUseBootstrapPeers
           , keepAliveRng = kaRng
           , peerSharingRng = psRng
+          , txTierRng = ttRng
           , leiosAcquisitions
           , nextNewLeiosValidClaims
           , leiosFetchRng = lfRng

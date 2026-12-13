@@ -37,7 +37,8 @@ module Test.Consensus.Leios.Environment
   ) where
 
 import Cardano.Network.NodeToNode
-  ( chainSyncMiniProtocolNum
+  ( blockFetchMiniProtocolNum
+  , chainSyncMiniProtocolNum
   , keepAliveMiniProtocolNum
   , nodeToNodeHandshakeCodec
   , nodeToNodeVersionDataCodec
@@ -46,8 +47,10 @@ import Cardano.Network.NodeToNode
 import Cardano.Network.NodeToNode.Version (NodeToNodeVersion, NodeToNodeVersionData)
 import Cardano.Network.PeerSelection.PeerTrustable (PeerTrustable (..))
 import Codec.CBOR.Read (DeserialiseFailure)
+import qualified Control.Concurrent.Class.MonadSTM as LazySTM
 import qualified Control.Concurrent.Class.MonadSTM.Strict as Strict
-import Control.Monad (when)
+import Control.Monad (void, when)
+import Control.Monad.Class.MonadTimer.SI (registerDelay)
 import Control.Monad.IOSim (IOSim)
 import Control.Tracer (nullTracer)
 import Data.ByteString.Lazy (ByteString)
@@ -92,6 +95,7 @@ import Ouroboros.Network.Context
   , ResponderContext (..)
   )
 import Ouroboros.Network.ControlMessage (ControlMessage (..))
+import Ouroboros.Network.Diffusion.Policies (deactivateTimeout)
 import Ouroboros.Network.Driver.Simple (runPeer)
 import Ouroboros.Network.KeepAlive (keepAliveServer)
 import Ouroboros.Network.Mock.Chain (ChainUpdate (..))
@@ -110,8 +114,10 @@ import Ouroboros.Network.Mux
   , MiniProtocolCb (..)
   , OuroborosApplication (..)
   , RunMiniProtocol (..)
+  , TemperatureBundle (..)
   , fromOuroborosBundle
   , mkMiniProtocolInfos
+  , withoutProtocolTemperature
   )
 import Ouroboros.Network.PeerSelection.Governor.Types (makePublicPeerSelectionStateVar)
 import Ouroboros.Network.PeerSelection.LedgerPeers.Type (IsBigLedgerPeer (..))
@@ -158,8 +164,12 @@ type LeiosFetchCodec s =
 
 -- | What a peer runs for the Leios mini-protocols.
 data EnvPeer m = EnvPeer
-  { epChainSyncServer :: ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) m ()
-  -- ^ Answers the node's ChainSync client.
+  { epChainSyncServer :: STM m () -> ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) m ()
+  -- ^ Answers the node's ChainSync client. Given what returns once
+  -- 'connTerminate' has told the node to wind down, as each server here uses it
+  -- to answer a request it would otherwise leave pending forever: a real peer
+  -- keeps sending headers, so the node's client sees the request to terminate
+  -- and ends rather than being killed.
   , epLeiosNotifyServer :: Channel m ByteString -> m ()
   -- ^ Answers the node's client.
   , epLeiosNotifyClient :: Maybe (Channel m ByteString -> m ())
@@ -174,8 +184,11 @@ data EnvPeer m = EnvPeer
 -- version.
 data NodeVsEnvConnection m = NodeVsEnvConnection
   { connTerminate :: m ()
-  -- ^ Tell the node's initiators to wind down, as when the node demotes the
-  -- peer.
+  -- ^ Tell the node's initiators to wind down, in the order the node demotes a
+  -- peer to cold: the hot ones, then the established ones once ChainSync and
+  -- BlockFetch have ended (or the node's 'deactivateTimeout' has passed). The
+  -- end of KeepAlive makes the node kill a ChainSync client still running, so
+  -- telling them all at once would kill it, which fails the connection.
   , connNodeInitiators ::
       Map Mx.MiniProtocolNum (STM m (Either SomeException NodeToNodeInitiatorResult))
   -- ^ The result of each of the node's initiators.
@@ -210,7 +223,8 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
         (Right (HandshakeNegotiationResult bundle version _), Right HandshakeNegotiationResult{}) ->
           pure (bundle, version)
         _ -> throwIO $ userError "the node and the peer did not agree on a version"
-  controlMessage <- Strict.newTVarIO Continue
+  hotControl <- Strict.newTVarIO Continue
+  establishedControl <- Strict.newTVarIO Continue
   peerSharingAPI <- do
     publicPeerSelectionStateVar <- makePublicPeerSelectionStateVar
     newPeerSharingAPI
@@ -218,7 +232,12 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
       (seedEnvPeerSharing (nodeSeeds node))
       ps_POLICY_PEER_SHARE_STICKY_TIME
       ps_POLICY_PEER_SHARE_MAX_PEERS
-  let protocols = getOuroborosApplication (fromOuroborosBundle bundle)
+  let terminating = Strict.readTVar hotControl >>= check . (== Terminate)
+      protocols = getOuroborosApplication (fromOuroborosBundle bundle)
+      hot = Set.fromList $ map miniProtocolNum $ withoutProtocolTemperature $ withHot bundle
+      controlOf num
+        | Set.member num hot = Strict.readTVar hotControl
+        | otherwise = Strict.readTVar establishedControl
       infos = mkMiniProtocolInfos (\_ _ -> Nothing) Outbound Duplex bundle
       codecs = envCodecs node version
   nodeMux <- Mx.new Mx.nullTracers Nothing infos
@@ -230,15 +249,13 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
           peerMux
           miniProtocolNum
           Mx.ResponderDirection
-          Mx.StartOnDemand
-          (peerResponder codecs peerSharingAPI envPeer miniProtocolNum)
+          (peerResponder codecs peerSharingAPI envPeer terminating miniProtocolNum)
       connPeerLeiosNotifyClient <-
         for (epLeiosNotifyClient envPeer) $ \client ->
           Mx.runMiniProtocol
             peerMux
             leiosNotifyMiniProtocolNum
             Mx.InitiatorDirection
-            Mx.StartEagerly
             (fmap (,Nothing) . client)
       connPeerLeiosFetchClient <-
         for (epLeiosFetchClient envPeer) $ \client ->
@@ -246,10 +263,9 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
             peerMux
             leiosFetchMiniProtocolNum
             Mx.InitiatorDirection
-            Mx.StartEagerly
             (fmap (,Nothing) . client)
       nodeProtocols <-
-        for protocols $ \MiniProtocol{miniProtocolNum, miniProtocolStart, miniProtocolRun} ->
+        for protocols $ \MiniProtocol{miniProtocolNum, miniProtocolRun} ->
           case miniProtocolRun of
             InitiatorAndResponderProtocol initiator responder -> do
               initiatorResult <-
@@ -257,12 +273,11 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
                   nodeMux
                   miniProtocolNum
                   Mx.InitiatorDirection
-                  Mx.StartEagerly
                   ( runMiniProtocolCb
                       initiator
                       ExpandedInitiatorContext
                         { eicConnectionId = nodeConnId
-                        , eicControlMessage = Strict.readTVar controlMessage
+                        , eicControlMessage = controlOf miniProtocolNum
                         , eicIsBigLedgerPeer = IsBigLedgerPeer
                         , eicExtraFlags = IsNotTrustable
                         }
@@ -272,13 +287,22 @@ withNodeVsEnvConnection node addr envPeer body = withOnlyConnection node addr $ 
                   nodeMux
                   miniProtocolNum
                   Mx.ResponderDirection
-                  miniProtocolStart
                   (runMiniProtocolCb responder ResponderContext{rcConnectionId = nodeConnId})
               pure ((miniProtocolNum, initiatorResult), (miniProtocolNum, responderResult))
       result <-
         body
           NodeVsEnvConnection
-            { connTerminate = atomically $ Strict.writeTVar controlMessage Terminate
+            { connTerminate = do
+                atomically $ Strict.writeTVar hotControl Terminate
+                deadline <- registerDelay deactivateTimeout
+                atomically $
+                  sequence_
+                    [ void result
+                    | ((num, result), _) <- nodeProtocols
+                    , num `elem` [chainSyncMiniProtocolNum, blockFetchMiniProtocolNum]
+                    ]
+                    `orElse` (LazySTM.readTVar deadline >>= check)
+                atomically $ Strict.writeTVar establishedControl Terminate
             , connNodeInitiators = Map.fromList (map fst nodeProtocols)
             , connNodeResponders = Map.fromList (map snd nodeProtocols)
             , connPeerLeiosNotifyClient
@@ -345,16 +369,18 @@ peerResponder ::
   NodeCodecs s ->
   PeerSharingAPI PeerAddr StdGen (IOSim s) ->
   EnvPeer (IOSim s) ->
+  -- | returns once the node has been told to wind the connection down
+  STM (IOSim s) () ->
   Mx.MiniProtocolNum ->
   Channel (IOSim s) ByteString ->
   IOSim s ((), Maybe ByteString)
-peerResponder codecs peerSharingAPI envPeer num chan
+peerResponder codecs peerSharingAPI envPeer terminating num chan
   | num == chainSyncMiniProtocolNum =
       runPeer
         nullTracer
         (NTN.cChainSyncCodec codecs)
         chan
-        (chainSyncServerPeer (epChainSyncServer envPeer))
+        (chainSyncServerPeer (epChainSyncServer envPeer terminating))
   | num == keepAliveMiniProtocolNum =
       runPeer nullTracer (NTN.cKeepAliveCodec codecs) chan (keepAliveServerPeer keepAliveServer)
   | num == peerSharingMiniProtocolNum =
@@ -376,7 +402,8 @@ peerResponder codecs peerSharingAPI envPeer num chan
 -- send its next header, and then disconnects, so a test that keeps a
 -- connection open longer than 135 seconds loses it. That is probably not what
 -- such a test intends, so it should serve a chain that grows instead.
-quietChainSyncServer :: ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
+quietChainSyncServer ::
+  STM (IOSim s) () -> ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
 quietChainSyncServer = scriptedChainSyncServer []
 
 -- | What 'scriptedChainSyncServer' answers a request for the next update with.
@@ -386,31 +413,44 @@ data ChainSyncStep
   | SendRollBackward (Point Blk) (Tip Blk)
 
 -- | A ChainSync server that finds the intersection at genesis, answers each
--- request for the next update with the next step, and then never answers
--- again.
+-- request for the next update with the next step, and then answers no more,
+-- but once: when the node is told to wind the connection down, with a roll
+-- back to the point the client already holds, which changes nothing.
 scriptedChainSyncServer ::
-  [ChainSyncStep] -> ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
-scriptedChainSyncServer steps = ChainSyncServer $ pure idle
+  [ChainSyncStep] ->
+  STM (IOSim s) () ->
+  ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
+scriptedChainSyncServer steps0 terminating = go GenesisPoint TipGenesis True steps0
  where
-  idle =
-    ServerStIdle
-      { recvMsgRequestNext = pure $ case steps of
-          [] -> Right $ atomically retry
-          SendRollForward hdr : rest ->
-            Left $
-              SendMsgRollForward
-                hdr
-                (Tip (blockSlot hdr) (headerHash hdr) (blockNo hdr))
-                (scriptedChainSyncServer rest)
-          SendRollBackward point tip : rest ->
-            Left $ SendMsgRollBackward point tip (scriptedChainSyncServer rest)
-      , recvMsgFindIntersect = \points ->
-          pure $
-            if any isGenesis points
-              then SendMsgIntersectFound GenesisPoint TipGenesis (scriptedChainSyncServer steps)
-              else SendMsgIntersectNotFound TipGenesis (scriptedChainSyncServer steps)
-      , recvMsgDoneClient = pure ()
-      }
+  -- the point the client holds and the tip told with it, and whether the
+  -- request at termination is still to be answered
+  go point tip pending steps =
+    ChainSyncServer $
+      pure $
+        ServerStIdle
+          { recvMsgRequestNext = pure $ case steps of
+              []
+                | pending ->
+                    Right $ do
+                      atomically terminating
+                      pure $ SendMsgRollBackward point tip (go point tip False [])
+                | otherwise -> Right $ atomically retry
+              SendRollForward hdr : rest ->
+                let tip' = Tip (blockSlot hdr) (headerHash hdr) (blockNo hdr)
+                 in Left $
+                      SendMsgRollForward
+                        hdr
+                        tip'
+                        (go (BlockPoint (blockSlot hdr) (headerHash hdr)) tip' pending rest)
+              SendRollBackward point' tip' : rest ->
+                Left $ SendMsgRollBackward point' tip' (go point' tip' pending rest)
+          , recvMsgFindIntersect = \points ->
+              pure $
+                if any isGenesis points
+                  then SendMsgIntersectFound GenesisPoint TipGenesis (go GenesisPoint TipGenesis pending steps)
+                  else SendMsgIntersectNotFound TipGenesis (go point tip pending steps)
+          , recvMsgDoneClient = pure ()
+          }
   isGenesis = \case
     GenesisPoint -> True
     BlockPoint{} -> False
@@ -431,46 +471,56 @@ serveChain (EnvChain var) blks =
   atomically $ Strict.modifyTVar var $ switchFork (Chain.fromOldestFirst blks)
 
 -- | A ChainSync server of the chain, which says nothing once the node holds
--- all of it, until the chain changes.
+-- all of it, until the chain changes, but once: when the node is told to wind
+-- the connection down, with a roll back to the chain's head, which the client
+-- already holds.
 --
 -- A real peer would say that it has no more headers for now, and ChainSync
 -- jumping stops relying on a peer that says so. But the node gives the peer
 -- only 10 seconds to say something, so a test must change the chain within
 -- that time to keep the connection.
 chainSyncServerOf ::
-  EnvChain (IOSim s) -> ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
-chainSyncServerOf (EnvChain var) = ChainSyncServer $ idle <$> newFollower
+  EnvChain (IOSim s) ->
+  STM (IOSim s) () ->
+  ChainSyncServer (Header Blk) (Point Blk) (Tip Blk) (IOSim s) ()
+chainSyncServerOf (EnvChain var) terminating = ChainSyncServer $ (\r -> idle r True) <$> newFollower
  where
   newFollower = atomically $ do
     (cps, r) <- initFollower GenesisPoint <$> Strict.readTVar var
     Strict.writeTVar var cps
     pure r
 
-  idle r =
+  -- whether the request at termination is still to be answered
+  idle r pending =
     ServerStIdle
-      { recvMsgRequestNext = Left <$> atomically (nextUpdate r)
+      { recvMsgRequestNext = Left <$> atomically (nextUpdate r pending)
       , recvMsgFindIntersect = \points -> atomically $ do
           cps <- Strict.readTVar var
           case findFirstPoint points cps of
-            Nothing -> pure $ SendMsgIntersectNotFound (tipOf cps) (next r)
+            Nothing -> pure $ SendMsgIntersectNotFound (tipOf cps) (next r pending)
             Just point -> do
               let cps' = updateFollower r point cps
               Strict.writeTVar var cps'
-              pure $ SendMsgIntersectFound point (tipOf cps') (next r)
+              pure $ SendMsgIntersectFound point (tipOf cps') (next r pending)
       , recvMsgDoneClient = pure ()
       }
 
-  next = ChainSyncServer . pure . idle
+  next r pending = ChainSyncServer $ pure $ idle r pending
 
-  nextUpdate r = do
+  nextUpdate r pending = do
     cps <- Strict.readTVar var
     case followerInstruction r cps of
-      Nothing -> retry
+      Nothing
+        | pending -> do
+            -- with no instruction the follower is at the chain's head
+            terminating
+            pure $ SendMsgRollBackward (Chain.headPoint (chainState cps)) (tipOf cps) (next r False)
+        | otherwise -> retry
       Just (update, cps') -> do
         Strict.writeTVar var cps'
         pure $ case update of
-          AddBlock blk -> SendMsgRollForward (getHeader blk) (tipOf cps') (next r)
-          RollBack point -> SendMsgRollBackward point (tipOf cps') (next r)
+          AddBlock blk -> SendMsgRollForward (getHeader blk) (tipOf cps') (next r pending)
+          RollBack point -> SendMsgRollBackward point (tipOf cps') (next r pending)
 
   tipOf = Chain.headTip . chainState
 
