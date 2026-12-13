@@ -81,7 +81,8 @@ instance
     summaryFields summary =
       "txCache"
         .= Aeson.object
-          [ "acquired" .= ibsAcquired summary
+          [ "txsInEb" .= ibsTxsInEb summary
+          , "acquired" .= ibsAcquired summary
           , "validated" .= ibsValidated summary
           , "txCount" .= ibsCacheTxCount summary
           , "load" .= txCacheLoad summary
