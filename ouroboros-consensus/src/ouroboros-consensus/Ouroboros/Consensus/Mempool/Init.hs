@@ -114,11 +114,11 @@ mkMempool mpEnv =
   Mempool
     { addTx = fmap runIdentity .: implAddTx mpEnv ProductionAddTx
     , removeTxsEvenIfValid = implRemoveTxsEvenIfValid mpEnv
-    , getSnapshot = snapshotFromIS <$> readTMVar istate
+    , getSnapshot = snapshotFromIS <$> readSVarSTM istate
     , getSnapshotFor = implGetSnapshotFor mpEnv
-    , getCapacity = isCapacity <$> readTMVar istate
+    , getCapacity = isCapacity <$> readSVarSTM istate
     , getLeiosTxIndex = do
-        is <- readTMVar istate
+        is <- readSVarSTM istate
         pure $!
           MkLeiosMempoolTxs
             (isLeiosTxs is)

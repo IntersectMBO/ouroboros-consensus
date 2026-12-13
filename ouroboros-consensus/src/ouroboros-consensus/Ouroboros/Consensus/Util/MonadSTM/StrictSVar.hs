@@ -1,5 +1,6 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE TupleSections #-}
@@ -24,6 +25,8 @@ module Ouroboros.Consensus.Util.MonadSTM.StrictSVar
   , tryTakeSVar
   , updateSVar
   , updateSVar_
+  , withSVar
+  , withSVarAnd
 
     -- * constructors exported for benefit of tests
   , StrictSVar (..)
@@ -38,10 +41,54 @@ import Control.Monad (when)
 import Control.Monad.Class.MonadThrow
   ( ExitCase (..)
   , MonadCatch
+  , MonadEvaluate
+  , evaluate
   , generalBracket
   )
 import GHC.Stack
 import NoThunks.Class (NoThunks (..))
+
+{-------------------------------------------------------------------------------
+  withSVar / withSVarAnd
+-------------------------------------------------------------------------------}
+
+-- | Apply @f@ with the content of @sv@ as state, restoring the original value
+-- when an exception occurs. Pure readers using 'readSVarSTM' never block even
+-- while @f@ holds the lock.
+withSVar ::
+  (MonadSTM m, MonadCatch m, MonadEvaluate m) =>
+  StrictSVar m a ->
+  (a -> m (c, a)) ->
+  m c
+withSVar sv = withSVarAnd sv pure
+
+-- | Like 'withSVar' but also runs an additional STM action atomically in the
+-- same transaction as the acquire (useful for STM retry conditions). @guard@
+-- can fold the acquired state into @b@ if @f@ needs it.
+withSVarAnd ::
+  (MonadSTM m, MonadCatch m, MonadEvaluate m) =>
+  StrictSVar m a ->
+  (a -> STM m b) ->
+  (b -> m (c, a)) ->
+  m c
+withSVarAnd sv guard f =
+  fst . fst
+    <$> generalBracket
+      ( atomically $ do
+          a <- Lazy.takeTMVar (tmvar sv)
+          b <- guard a
+          pure (a, b)
+      )
+      ( \(origState, _) -> \case
+          ExitCaseSuccess (_, newState) -> putSVar sv newState
+          ExitCaseException _ -> putSVar sv origState
+          ExitCaseAbort -> putSVar sv origState
+      )
+      ( \(_, b) -> do
+          (c, a') <- f b
+          _ <- evaluate a'
+          pure (c, a')
+      )
 
 {-------------------------------------------------------------------------------
   Strict SVar
