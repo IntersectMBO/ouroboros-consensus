@@ -116,20 +116,6 @@ decodeEndorserBlock (MkSerialisedEndorserBlock (Serialised ebBytes) txsBytes) = 
       & referencesEndorserBlockL .~ references
       & transactionsEndorserBlockL .~ EbTransactions (StrictSeq.fromList txs)
 
--- | The inputs of the transactions of an endorser block it does not produce
--- itself, like 'Core.neededTxInsForBlock'.
---
--- TODO Upstream to the ledger, next to 'Core.neededTxInsForBlock'.
-endorserBlockKeys ::
-  EraEndorserBlock era => EndorserBlock era -> LedgerTables (ShelleyBlock proto era) KeysMK
-endorserBlockKeys eb =
-  LedgerTables . KeysMK . Set.mapMonotonic BigEndianTxIn $
-    Set.filter (\(SL.TxIn txId _) -> txId `Set.notMember` ownTxIds) allTxIns
- where
-  txs = transactionsOf eb
-  allTxIns = foldMap (^. Core.bodyTxL . Core.allInputsTxBodyF) txs
-  ownTxIds = foldMap (Set.singleton . Core.txIdTx) txs
-
 -- | 'applyEndorserBlock' in an era with endorser blocks.
 applyEraEndorserBlock ::
   forall m proto era.
@@ -150,7 +136,7 @@ applyEraEndorserBlock cfg readTables serialised st =
   case decodeEndorserBlock serialised of
     Left err -> pure . Left $ UndecodableEndorserBlock err
     Right eb -> do
-      values <- readTables $ endorserBlockKeys eb
+      values <- readTables $ neededTxInsForEndorserBlock eb
       let applied = apply eb values
           txs = StrictSeq.fromList $ transactionsOf eb
       applied `seq` pure (Right (applied, txsTotals txs))
