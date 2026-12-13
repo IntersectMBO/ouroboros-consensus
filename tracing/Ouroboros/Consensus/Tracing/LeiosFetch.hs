@@ -116,6 +116,20 @@ instance
         <> ", and is at load "
         <> showT (txCacheLoad summary)
 
+  asMetrics = \case
+    TraceLeiosFetchClientBlockArrived _peer _point arrival -> arrivalMetrics "leiosFetchBody" arrival
+    TraceLeiosFetchClientTxsArrived _peer _point arrival -> arrivalMetrics "leiosFetchTxs" arrival
+    TraceLeiosFetchClientBlockTxSources{} -> []
+    TraceLeiosFetchClientBlockAcquired{} -> []
+    TraceLeiosFetchClientBlockTxsAcquired{} -> []
+   where
+    arrivalMetrics prefix (MkFetchArrivalBytes invalid evicted good extra) =
+      [ CounterM (prefix <> "InvalidBytes") (Just (fromIntegral invalid))
+      , CounterM (prefix <> "EvictedBytes") (Just (fromIntegral evicted))
+      , CounterM (prefix <> "GoodBytes") (Just (fromIntegral good))
+      , CounterM (prefix <> "ExtraBytes") (Just (fromIntegral extra))
+      ]
+
 -- | How full the LeiosTxCache was: the txs it held over those it is sized for.
 txCacheLoad :: LeiosTxCacheInsertBodySummary -> Double
 txCacheLoad summary =
