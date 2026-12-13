@@ -18,7 +18,6 @@ module Ouroboros.Consensus.Network.NodeToNode.LeiosNotify
 import Cardano.Network.NodeToNode (addSafetyMargin)
 import Cardano.Network.PeerSelection (PeerTrustable)
 import Control.Monad.Except (Except, runExcept, runExceptT)
-import Control.Tracer (Tracer, traceWith)
 import Data.Foldable (for_)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
@@ -58,7 +57,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Server
-import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Trace (TraceLeiosNotifyClientEvent (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type
 import Ouroboros.Consensus.Network.LeiosNotify
   ( leiosNotifyMiniProtocolNum
@@ -86,7 +84,6 @@ leiosNotifyClient ::
   , ConvertRawHash blk
   , HasHardForkHistory blk
   ) =>
-  Tracer m TraceLeiosNotifyClientEvent ->
   TopLevelConfig blk ->
   ChainDB m blk ->
   AnnounceState m blk ->
@@ -104,7 +101,6 @@ leiosNotifyClient ::
   StrictTVar m (LeiosNotifyPeerState blk) ->
   LeiosNotifyClientPeerPipelined LeiosPoint (Header blk) LeiosVote m ()
 leiosNotifyClient
-  tracer
   cfg
   chainDB
   announceState
@@ -162,12 +158,10 @@ leiosNotifyClient
               checkAndUpdate $ checkLeiosVotes cfg maxClockSkew immLedger now votes
             for_ accepted $ \vote@MkAcceptedVote{acceptedVote, voteElectionSlot} ->
               addVote voteState systemTime vote >>= \case
-                Added weight tally ->
-                  traceWith tracer $ TraceLeiosNotifyClientVoteAdded acceptedVote weight tally
+                Added{} -> pure ()
                 VoteInvalid reason ->
                   throwIO $ ExnLeiosInvalidVote acceptedVote voteElectionSlot reason
-                ArrivedTooLate ->
-                  traceWith tracer $ TraceLeiosNotifyClientVoteArrivedTooLate acceptedVote
+                ArrivedTooLate -> pure ()
                 AlreadyKnown -> pure ()
                 NotAnnounced -> pure ()
           MsgCanceled -> pure ()

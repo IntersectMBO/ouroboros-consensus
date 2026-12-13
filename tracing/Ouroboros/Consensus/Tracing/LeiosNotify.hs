@@ -10,11 +10,10 @@
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
--- | How the node's LeiosNotify client's events, and the LeiosNotify messages it
--- sends and receives, are logged.
+-- | How the LeiosNotify messages a node sends and receives are logged.
 --
--- The messages' fields follow the Leios prototype's, so that tools reading its
--- logs, like the Leios visualizer, read these too.
+-- The fields follow the Leios prototype's, so that tools reading its logs, like
+-- the Leios visualizer, read these too.
 module Ouroboros.Consensus.Tracing.LeiosNotify
   ( HasLeiosAnnouncement (..)
   ) where
@@ -41,7 +40,6 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosVote (..)
   , RankingBlockHash (..)
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Trace (TraceLeiosNotifyClientEvent (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type (LeiosNotify, Message (..))
 import Ouroboros.Consensus.Shelley.Ledger.Block (Header (..), ShelleyBlock)
 import Ouroboros.Consensus.Shelley.Protocol.Abstract
@@ -70,62 +68,6 @@ instance All HasLeiosAnnouncement xs => HasLeiosAnnouncement (HardForkBlock xs) 
       . hcmap (Proxy @HasLeiosAnnouncement) (K . headerLeiosAnnouncement)
       . getOneEraHeader
       . getHardForkHeader
-
-instance LogFormatting TraceLeiosNotifyClientEvent where
-  forMachine _dtal = \case
-    TraceLeiosNotifyClientVoteAdded vote weight tally ->
-      mconcat
-        [ "kind" .= String "VoteAdded"
-        , voteFields vote
-        , "weight" .= (fromRational weight :: Double)
-        , "tally" .= (fromRational tally :: Double)
-        ]
-    TraceLeiosNotifyClientVoteArrivedTooLate vote ->
-      mconcat ["kind" .= String "VoteArrivedTooLate", voteFields vote]
-   where
-    voteFields MkLeiosVote{voteAnnouncingRbHash, voteSeatId} =
-      mconcat
-        [ "rbHash" .= String (Text.pack (hashToStringAsHex (unRankingBlockHash voteAnnouncingRbHash)))
-        , "seat" .= leiosSeatIndex voteSeatId
-        ]
-
-  forHuman = \case
-    TraceLeiosNotifyClientVoteAdded vote _weight tally ->
-      "Added "
-        <> prettyVote vote
-        <> ", which brings its tally to "
-        <> showT (fromRational tally :: Double)
-    TraceLeiosNotifyClientVoteArrivedTooLate vote ->
-      "Dropped " <> prettyVote vote <> ", which arrived after its deadline"
-   where
-    prettyVote MkLeiosVote{voteAnnouncingRbHash, voteSeatId} =
-      "the vote of seat "
-        <> showT (leiosSeatIndex voteSeatId)
-        <> " for the announcement of "
-        <> Text.pack (hashToStringAsHex (unRankingBlockHash voteAnnouncingRbHash))
-
-instance MetaTrace TraceLeiosNotifyClientEvent where
-  namespaceFor = \case
-    TraceLeiosNotifyClientVoteAdded{} -> Namespace [] ["VoteAdded"]
-    TraceLeiosNotifyClientVoteArrivedTooLate{} -> Namespace [] ["VoteArrivedTooLate"]
-
-  -- One per vote the node adds.
-  severityFor (Namespace _ ["VoteAdded"]) _ = Just Debug
-  severityFor (Namespace _ ["VoteArrivedTooLate"]) _ = Just Info
-  severityFor _ _ = Nothing
-
-  documentFor (Namespace _ ["VoteAdded"]) =
-    Just
-      "The node added a vote, which the peer was the first to send: with the weight of its seat, and the tally, the weight now voting for its announcement."
-  documentFor (Namespace _ ["VoteArrivedTooLate"]) =
-    Just
-      "The node had a vote only after its deadline, so it neither keeps nor relays it. Many of these mean the diffusion period is too short for the network, or that the node verifies votes too slowly."
-  documentFor _ = Nothing
-
-  allNamespaces =
-    [ Namespace [] ["VoteAdded"]
-    , Namespace [] ["VoteArrivedTooLate"]
-    ]
 
 instance
   (HasHeader (Header blk), HasLeiosAnnouncement blk) =>

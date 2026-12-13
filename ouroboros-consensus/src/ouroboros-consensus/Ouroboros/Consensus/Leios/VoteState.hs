@@ -173,8 +173,7 @@ currentVotes ::
 currentVotes st = Map.map slotVotes . votesBySlot <$> readTVar (votes st)
 
 -- | What the node's 'VoteState' traces, for each vote it adds or does not, so
--- these are frequent. What 'addVote' did with a vote is up to its caller to
--- trace.
+-- these are frequent.
 data TraceLeiosVoteState
   = -- | The node starts to add a vote, and to check whether it should.
     TraceLeiosVoteAdding !LeiosVote
@@ -183,6 +182,8 @@ data TraceLeiosVoteState
     TraceLeiosVoteAwaitingWindow !LeiosVote !NominalDiffTime
   | -- | The node validated a vote, its seat and signature, and has yet to add it.
     TraceLeiosVoteValidated !LeiosVote
+  | -- | What 'addVote' did with a vote.
+    TraceLeiosVoteResult !LeiosVote !AddVoteResult
   | -- | The votes for the announcement in this election slot reached quorum,
     -- and the node aggregated them into its certificate.
     TraceLeiosCertified !SlotNo !RankingBlockHash !LeiosCert
@@ -257,6 +258,7 @@ addVote st systemTime accepted = do
                 recordVote st validVote >>= \case
                   Left notAdded -> pure (notAdded, Nothing)
                   Right (tally, quorum) -> pure (Added (validatedSeatWeight validVote) tally, quorum)
+  traceWith (tracer st) (TraceLeiosVoteResult acceptedVote result)
   -- Aggregate outside the STM transaction that recorded a vote. We often
   -- receive many votes in quick succession, even duplicates via different
   -- peers. Having it recorded early will not have them validated again. Every

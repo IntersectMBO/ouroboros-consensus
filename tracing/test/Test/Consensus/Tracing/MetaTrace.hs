@@ -48,7 +48,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchServerEvent
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch)
-import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Trace (TraceLeiosNotifyClientEvent)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type (LeiosNotify)
 import Ouroboros.Consensus.MiniProtocol.LocalTxSubmission.Server
   ( TraceLocalTxSubmissionServerEvent
@@ -145,7 +144,6 @@ tests =
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
         , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
         , metaTrace @TraceLeiosVoteState "TraceLeiosVoteState"
-        , metaTrace @TraceLeiosNotifyClientEvent "TraceLeiosNotifyClientEvent"
         , metaTrace @(AnyMessage (LeiosNotify LeiosPoint (Header Blk) LeiosVote))
             "AnyMessage LeiosNotify"
         , metaTrace @(AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx))

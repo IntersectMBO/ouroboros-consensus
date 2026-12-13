@@ -48,7 +48,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( TraceLeiosFetchClientEvent
   , TraceLeiosFetchServerEvent
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Trace (TraceLeiosNotifyClientEvent)
 import Ouroboros.Consensus.MiniProtocol.LocalTxSubmission.Server
   ( TraceLocalTxSubmissionServerEvent (..)
   )
@@ -89,7 +88,6 @@ data Tracers' remotePeer localPeer blk f = Tracers
   , blockFetchServerTracer :: f (TraceLabelPeer remotePeer (TraceBlockFetchServerEvent blk))
   , leiosFetchClientTracer :: f (TraceLeiosFetchClientEvent remotePeer)
   , leiosFetchServerTracer :: f (TraceLabelPeer remotePeer TraceLeiosFetchServerEvent)
-  , leiosNotifyClientTracer :: f (TraceLabelPeer remotePeer TraceLeiosNotifyClientEvent)
   , leiosDbTracer :: f TraceLeiosDb
   , leiosVoteStateTracer :: f TraceLeiosVoteState
   , leiosVotingTracer :: f TraceLeiosVoting
@@ -140,7 +138,6 @@ instance
       , blockFetchServerTracer = f blockFetchServerTracer
       , leiosFetchClientTracer = f leiosFetchClientTracer
       , leiosFetchServerTracer = f leiosFetchServerTracer
-      , leiosNotifyClientTracer = f leiosNotifyClientTracer
       , leiosDbTracer = f leiosDbTracer
       , leiosVoteStateTracer = f leiosVoteStateTracer
       , leiosVotingTracer = f leiosVotingTracer
@@ -191,7 +188,6 @@ nullTracers =
     , blockFetchServerTracer = nullTracer
     , leiosFetchClientTracer = nullTracer
     , leiosFetchServerTracer = nullTracer
-    , leiosNotifyClientTracer = nullTracer
     , leiosDbTracer = nullTracer
     , leiosVoteStateTracer = nullTracer
     , leiosVotingTracer = nullTracer
@@ -252,7 +248,6 @@ showTracers tr =
     , blockFetchServerTracer = show >$< tr
     , leiosFetchClientTracer = show >$< tr
     , leiosFetchServerTracer = show >$< tr
-    , leiosNotifyClientTracer = show >$< tr
     , leiosDbTracer = show >$< tr
     , leiosVoteStateTracer = show >$< tr
     , leiosVotingTracer = show >$< tr
