@@ -168,6 +168,23 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
       "The node acquired all the transactions of an endorser block it fetched; its age is how long after its point's slot began."
   documentFor _ = Nothing
 
+  metricsDocFor (Namespace _ ["BlockArrived"]) =
+    [ ("leiosFetchBodyInvalidBytes", "Bytes of endorser blocks that failed their checks")
+    ,
+      ( "leiosFetchBodyEvictedBytes"
+      , "Bytes of endorser blocks whose point was pruned before their write settled"
+      )
+    , ("leiosFetchBodyGoodBytes", "Bytes of endorser blocks the node needed")
+    , ("leiosFetchBodyExtraBytes", "Bytes of endorser blocks whose point another reply had written first")
+    ]
+  metricsDocFor (Namespace _ ["TxsArrived"]) =
+    [ ("leiosFetchTxsInvalidBytes", "Bytes of transaction replies that failed their checks")
+    , ("leiosFetchTxsEvictedBytes", "Bytes of transactions the node no longer tracked")
+    , ("leiosFetchTxsGoodBytes", "Bytes of transactions the node needed")
+    , ("leiosFetchTxsExtraBytes", "Bytes of transactions the node already had")
+    ]
+  metricsDocFor _ = []
+
   allNamespaces =
     [ Namespace [] ["BlockArrived"]
     , Namespace [] ["BlockTxSources"]
