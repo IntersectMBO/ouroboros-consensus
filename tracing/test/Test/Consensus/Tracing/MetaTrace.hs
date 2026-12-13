@@ -36,6 +36,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Util (TraceBlockchainTimeEve
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
 import Ouroboros.Consensus.Leios.Types (EndorserBlock, LeiosPoint, LeiosTx, LeiosVote)
+import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server (TraceBlockFetchServerEvent)
@@ -47,6 +48,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchServerEvent
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch)
+import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Trace (TraceLeiosNotifyClientEvent)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type (LeiosNotify)
 import Ouroboros.Consensus.MiniProtocol.LocalTxSubmission.Server
   ( TraceLocalTxSubmissionServerEvent
@@ -142,6 +144,8 @@ tests =
         , metaTrace @TraceLeiosFetchServerEvent "TraceLeiosFetchServerEvent"
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
         , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
+        , metaTrace @TraceLeiosVoteState "TraceLeiosVoteState"
+        , metaTrace @TraceLeiosNotifyClientEvent "TraceLeiosNotifyClientEvent"
         , metaTrace @(AnyMessage (LeiosNotify LeiosPoint (Header Blk) LeiosVote))
             "AnyMessage LeiosNotify"
         , metaTrace @(AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx))
