@@ -250,6 +250,4 @@ knownUndocumented =
     , ("KESAgentClientTrace", "ServiceClientStopped")
     , ("KESAgentClientTrace", "ServiceClientVersionHandshakeFailed")
     , ("KESAgentClientTrace", "ServiceClientVersionHandshakeTrace")
-    , ("TraceForgeEvent", "ForgeTickedLedgerState")
-    , ("TraceForgeEvent", "ForgingMempoolSnapshot")
     ]

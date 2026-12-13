@@ -85,16 +85,18 @@ import Test.QuickCheck
   ( Property
   , conjoin
   , counterexample
+  , (==>)
   )
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.ThreadNet.General
-  ( TestConfig (..)
+  ( PreparationLeadSlots (..)
+  , TestConfig (..)
   , TestConfigB (..)
   , TestConfigMB (..)
   , TestOutput (..)
   , noCalcMessageDelay
-  , runTestNetwork
+  , runTestNetworkWith
   )
 import qualified Test.ThreadNet.Infra.Byron as Byron
 import Test.ThreadNet.Infra.Shelley
@@ -130,27 +132,32 @@ tests =
 
 -- | Three nodes in Dijkstra with equal stake, loaded beyond what fits in
 -- their ranking blocks, announce endorser blocks, vote for each other's and
--- certify them in later blocks.
+-- certify them in later blocks, which announce endorser blocks too.
 --
 -- No node holds enough stake to certify alone, so a certificate on the chain
 -- means votes of several nodes diffused. Every node must end on the same
 -- chain, and accept every block of it.
 propLeiosCertify :: Seed -> Property
 propLeiosCertify seed =
-  conjoin
-    [ all (Map.null . nodeOutputInvalids) nodeOutputs
-        & counterexample
-          ("invalid blocks: " <> show (Map.keys . nodeOutputInvalids <$> nodeOutputs))
-    , all ((== chain) . nodeChain) nodeOutputs
-        & counterexample "the nodes ended on different chains"
-    , all (\blk -> blockMatchesHeader (getHeader blk) blk) chain
-        & counterexample "a block does not match its header"
-    , any announces chain
-        & counterexample "no block announces an endorser block"
-    , any certifies chain
-        & counterexample "no block certifies an endorser block"
-    ]
-    & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
+  -- A leader schedule too thin to forge 'minBlocks' leaves too few blocks to
+  -- certify any endorser block, so such a run tests next to nothing.
+  length chain >= minBlocks ==>
+    conjoin
+      [ all (Map.null . nodeOutputInvalids) nodeOutputs
+          & counterexample
+            ("invalid blocks: " <> show (Map.keys . nodeOutputInvalids <$> nodeOutputs))
+      , all ((== chain) . nodeChain) nodeOutputs
+          & counterexample "the nodes ended on different chains"
+      , all (\blk -> blockMatchesHeader (getHeader blk) blk) chain
+          & counterexample "a block does not match its header"
+      , any announces chain
+          & counterexample "no block announces an endorser block"
+      , any certifies chain
+          & counterexample "no block certifies an endorser block"
+      , any (\blk -> certifies blk && announces blk) chain
+          & counterexample "no certifying block announces an endorser block"
+      ]
+      & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
  where
   nodeOutputs = Map.elems (testOutputNodes testOutput)
 
@@ -182,7 +189,8 @@ certifies = \case
 -- others.
 runThreadNet :: Seed -> NumCoreNodes -> NumSlots -> TestOutput (CardanoBlock StandardCrypto)
 runThreadNet initSeed numCoreNodes numSlots =
-  runTestNetwork
+  runTestNetworkWith
+    OneSlotBefore
     TestConfig
       { numSlots
       , numCoreNodes
@@ -265,6 +273,11 @@ dijkstraProtVer = ProtVer (eraProtVerLow @DijkstraEra) 0
 
 securityParam :: SecurityParam
 securityParam = SecurityParam $ knownNonZeroBounded @10
+
+-- | The fewest blocks a run needs for its checks to mean something. At
+-- 'activeSlotCoeff', the 200 slots of a run hold about ten.
+minBlocks :: Int
+minBlocks = 5
 
 activeSlotCoeff :: Rational
 activeSlotCoeff = 1 / 20

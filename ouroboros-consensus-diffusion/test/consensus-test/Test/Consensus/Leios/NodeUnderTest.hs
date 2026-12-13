@@ -30,6 +30,8 @@ module Test.Consensus.Leios.NodeUnderTest
   , decodePeerAddr
   , encodePeerAddr
   , nodeVersionData
+  , nodeSystemTime
+  , slotOnset
   , defaultNodeUnderTestConfig
   , maxEbBodySize
   , withJumpingNode
@@ -40,6 +42,7 @@ module Test.Consensus.Leios.NodeUnderTest
   , withNodeOver
   , withNodeOverDBs
   , withNodeOverDBsAfterUncleanShutdown
+  , withNodeTracers
   , withNodeUnderTest
   ) where
 
@@ -74,11 +77,12 @@ import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Network.Mux as Mux
-import Ouroboros.Consensus.Block (SlotNo, WithOrigin (..), blockSlot, getHeader)
+import Ouroboros.Consensus.Block (SlotNo (..), WithOrigin (..), blockSlot, getHeader)
 import Ouroboros.Consensus.BlockchainTime
   ( BackoffDelay (..)
   , BlockchainTime
   , HardForkBlockchainTimeArgs (..)
+  , RelativeTime (..)
   , SystemTime
   , hardForkBlockchainTime
   , slotLengthFromSec
@@ -135,6 +139,7 @@ import Ouroboros.Consensus.Node.Tracers (Tracers, nullTracers)
 import Ouroboros.Consensus.NodeKernel
   ( NodeKernel
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , initNodeKernel
   )
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
@@ -406,6 +411,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               DiffusionPipeliningOn
               Nothing
               defaultTxSubmissionLogicVersion
+              OneSlotBefore
               NoTxSubmissionInitDelay
         kernel <- initNodeKernel kernelArgs
         peerMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration
@@ -466,6 +472,21 @@ withNodeForecastingOnly range body = do
   withNodeUnderTest
     (forecastingOnly testCommittee testQuorumStakeThreshold range)
     nullTracers
+    nodeDBs
+    leiosDB
+    body
+
+-- | 'withNode', but with these tracers.
+withNodeTracers ::
+  Tracers (IOSim s) (ConnectionId PeerAddr) (ConnectionId ()) Blk ->
+  (NodeUnderTest (IOSim s) -> IOSim s a) ->
+  IOSim s a
+withNodeTracers tracers body = do
+  nodeDBs <- emptyNodeDBs
+  leiosDB <- newLeiosDBInMemory
+  withNodeUnderTest
+    (forecastingOnly testCommittee testQuorumStakeThreshold 100000)
+    tracers
     nodeDBs
     leiosDB
     body
@@ -598,6 +619,10 @@ topLevelConfigOf NodeUnderTestConfig{nodeConfigSecurityParam, nodeConfigLedger} 
 mountedIn :: StrictTMVar (IOSim s) MockFS -> ChainDB.RelativeMountPoint -> SomeHasFS (IOSim s)
 mountedIn mockFS (ChainDB.RelativeMountPoint path) =
   SomeHasFS $ subdirectoryHasFS (mkFsPath [path]) (simHasFS mockFS)
+
+-- | The wall-clock onset of the slot on 'nodeSystemTime': slots last a second.
+slotOnset :: SlotNo -> RelativeTime
+slotOnset = RelativeTime . fromIntegral . unSlotNo
 
 -- | The node's wall clock, from its block's system start, as a running node's.
 nodeSystemTime :: SystemTime (IOSim s)

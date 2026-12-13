@@ -46,6 +46,7 @@ module Ouroboros.Consensus.Node
   , nonImmutableDbPath
   , NodeKernel (..)
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , ProtocolInfo (..)
   , RunNode
   , RunNodeArgs (..)
@@ -262,6 +263,16 @@ data RunNodeArgs m addrNTN addrNTC blk = RunNodeArgs
   , rnFeatureFlags :: Set CardanoFeatureFlag
   -- ^ Enabled experimental features
   , rnMempoolTimeoutConfig :: Maybe Mempool.MempoolTimeoutConfig
+  , rnPreparedForgingLeadSlots :: PreparationLeadSlots
+  -- ^ How many slots ahead the node looks for a slot it leads, to prepare the
+  -- block.
+  --
+  -- Should the node select another chain meanwhile, it forges on that chain
+  -- without what it prepared, so preparing early never forges on a stale tip.
+  -- Transactions arriving after preparing are not in the block.
+  --
+  -- A block forged without preparation certifies and announces no endorser
+  -- block, so 'NoPreparation' turns off Leios in the blocks the node forges.
   , rnTxSubmissionLogicVersion :: TxSubmissionLogicVersion
   -- ^ Version of the tx-submission logic to run.
   -- See the networking specs' section on tx-submission
@@ -654,6 +665,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   DiffusionPipeliningOn
                   rnMempoolTimeoutConfig
                   rnTxSubmissionLogicVersion
+                  rnPreparedForgingLeadSlots
                   rnTxSubmissionInitDelay
             nodeKernel <- initNodeKernel nodeKernelArgs
             rnNodeKernelHook registry nodeKernel
@@ -1091,6 +1103,7 @@ mkNodeKernelArgs ::
   DiffusionPipeliningSupport ->
   Maybe Mempool.MempoolTimeoutConfig ->
   TxSubmissionLogicVersion ->
+  PreparationLeadSlots ->
   TxSubmissionInitDelay ->
   m (NodeKernelArgs m addrNTN (ConnectionId addrNTC) blk)
 mkNodeKernelArgs
@@ -1120,6 +1133,7 @@ mkNodeKernelArgs
   getDiffusionPipeliningSupport
   mempoolTimeoutConfig
   txLogicVersion
+  preparedForgingLeadSlots
   txSubmissionInitDelay =
     do
       let (kaRng, rng') = splitGen rng
@@ -1146,6 +1160,7 @@ mkNodeKernelArgs
           , blockFetchSize = estimateBlockSize
           , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
           , mempoolTimeoutConfig = mempoolTimeoutConfig
+          , preparedForgingLeadSlots
           , miniProtocolParameters
           , blockFetchConfiguration =
               Diffusion.mkDefaultBlockFetchConfiguration miniProtocolParameters bfcSalt

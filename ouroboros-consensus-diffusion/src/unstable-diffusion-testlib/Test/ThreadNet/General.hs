@@ -15,6 +15,7 @@ module Test.ThreadNet.General
   , prop_general_semisync
   , prop_inSync
   , runTestNetwork
+  , runTestNetworkWith
 
     -- * TestConfig
   , TestConfig (..)
@@ -29,6 +30,7 @@ module Test.ThreadNet.General
 
     -- * Re-exports
   , ForgeEbbEnv (..)
+  , PreparationLeadSlots (..)
   , TestOutput (..)
   , noCalcMessageDelay
   , plainTestNodeInitialization
@@ -53,6 +55,7 @@ import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.NodeId
+import Ouroboros.Consensus.NodeKernel (PreparationLeadSlots (..))
 import Ouroboros.Consensus.Protocol.Abstract (LedgerView)
 import Ouroboros.Consensus.Protocol.LeaderSchedule
 import Ouroboros.Consensus.Protocol.Praos.AgentClient (MonadKESAgent)
@@ -214,6 +217,9 @@ data TestConfigMB m blk = TestConfigMB
 -------------------------------------------------------------------------------}
 
 -- | Thin wrapper around 'runThreadNetwork'
+--
+-- The nodes forge without preparation: looking a slot ahead misses the block of
+-- the slot before, on which PBFT's leadership depends.
 runTestNetwork ::
   forall blk.
   ( RunNode blk
@@ -225,7 +231,24 @@ runTestNetwork ::
   TestConfigB blk ->
   (forall m. (IOLike m, MonadKESAgent m) => TestConfigMB m blk) ->
   TestOutput blk
-runTestNetwork
+runTestNetwork = runTestNetworkWith NoPreparation
+
+-- | 'runTestNetwork' with the nodes preparing their blocks the given lead time
+-- ahead.
+runTestNetworkWith ::
+  forall blk.
+  ( RunNode blk
+  , TxGen blk
+  , TracingConstraints blk
+  , HasCallStack
+  ) =>
+  PreparationLeadSlots ->
+  TestConfig ->
+  TestConfigB blk ->
+  (forall m. (IOLike m, MonadKESAgent m) => TestConfigMB m blk) ->
+  TestOutput blk
+runTestNetworkWith
+  preparationLeadSlots
   TestConfig
     { numCoreNodes
     , numSlots
@@ -271,6 +294,7 @@ runTestNetwork
           , tnaVersion = networkVersion
           , tnaBlockVersion = blockVersion
           , tnaTxLogicVersion = txLogicVersion
+          , tnaPreparationLeadSlots = preparationLeadSlots
           }
 
 {-------------------------------------------------------------------------------

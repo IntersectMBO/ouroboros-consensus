@@ -47,7 +47,8 @@ class BlockSupportsLeios blk where
   -- next block vouches for them.
   --
   -- The endorser block decodes in the era of the state, which is at the slot
-  -- of the block that announced it.
+  -- of the block that announced it. The action applies it, so a caller can
+  -- bound the work.
   applyEndorserBlock ::
     Monad m =>
     LedgerConfig blk ->

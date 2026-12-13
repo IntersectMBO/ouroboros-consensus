@@ -269,6 +269,7 @@ data ThreadNetworkArgs m blk = ThreadNetworkArgs
   , tnaVersion :: NodeToNodeVersion
   , tnaBlockVersion :: BlockNodeToNodeVersion blk
   , tnaTxLogicVersion :: TxSubmissionLogicVersion
+  , tnaPreparationLeadSlots :: PreparationLeadSlots
   }
 
 {-------------------------------------------------------------------------------
@@ -358,6 +359,7 @@ runThreadNetwork
     , tnaVersion = version
     , tnaBlockVersion = blockVersion
     , tnaTxLogicVersion = txLogicVersion
+    , tnaPreparationLeadSlots = preparationLeadSlots
     } = withRegistry $ \sharedRegistry -> do
     mbRekeyM <- sequence mbMkRekeyM
 
@@ -987,7 +989,8 @@ runThreadNetwork
       -- have been added.
       --
       -- Key facts: The thread that adds the crucial transactions updates this
-      -- variable, and the forge tracer for 'TraceNodeIsLeader' blocks on it.
+      -- variable, and the forge tracer for 'TraceStartForgePrepared' and
+      -- 'TraceStartForgeUnprepared' blocks on it.
       (unblockForge, blockOnCrucial) <- do
         var <- uncheckedNewTVarM 0
         pure
@@ -1015,8 +1018,11 @@ runThreadNetwork
                 _ -> pure ()
             , forgeTracer = mkTracer $ \(TraceLabelCreds _ ev) -> do
                 traceWith (nodeEventsForges nodeInfoEvents) ev
+                -- At the slot, right before forging: on the prepared block, or
+                -- without preparation, before reading the mempool.
                 case ev of
-                  TraceNodeIsLeader s -> atomically $ blockOnCrucial s
+                  TraceStartForgePrepared s -> atomically $ blockOnCrucial s
+                  TraceStartForgeUnprepared s -> atomically $ blockOnCrucial s
                   _ -> pure ()
             }
 
@@ -1090,6 +1096,7 @@ runThreadNetwork
               , blockFetchSize = estimateBlockSize
               , mempoolCapacityOverride = NoMempoolCapacityBytesOverride
               , mempoolTimeoutConfig = Nothing
+              , preparedForgingLeadSlots = preparationLeadSlots
               , keepAliveRng = kaRng
               , peerSharingRng = psRng
               , leiosAcquisitions
