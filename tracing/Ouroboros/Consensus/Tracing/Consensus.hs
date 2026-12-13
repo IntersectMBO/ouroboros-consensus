@@ -1502,13 +1502,6 @@ instance
       , "current slot" .= toJSON (unSlotNo currentSlot)
       , "tip" .= toJSON (unSlotNo tip)
       ]
-  forMachine dtal (TraceBlockContext currentSlot tipBlkNo tipPoint) =
-    mconcat
-      [ "kind" .= String "TraceBlockContext"
-      , "current slot" .= toJSON (unSlotNo currentSlot)
-      , "tip" .= renderPointForDetails dtal tipPoint
-      , "tipBlockNo" .= toJSON (unBlockNo tipBlkNo)
-      ]
   forMachine _dtal (TraceNoLedgerState slotNo _pt) =
     mconcat
       [ "kind" .= String "TraceNoLedgerState"
@@ -1517,16 +1510,6 @@ instance
   forMachine _dtal (TraceLedgerState slotNo _pt) =
     mconcat
       [ "kind" .= String "TraceLedgerState"
-      , "slot" .= toJSON (unSlotNo slotNo)
-      ]
-  forMachine _dtal (TraceNoLedgerView slotNo _) =
-    mconcat
-      [ "kind" .= String "TraceNoLedgerView"
-      , "slot" .= toJSON (unSlotNo slotNo)
-      ]
-  forMachine _dtal (TraceLedgerView slotNo) =
-    mconcat
-      [ "kind" .= String "TraceLedgerView"
       , "slot" .= toJSON (unSlotNo slotNo)
       ]
   forMachine dtal (TraceForgeStateUpdateError slotNo reason) =
@@ -1712,14 +1695,6 @@ instance
       <> showT (unSlotNo tipSlot)
       <> ", current slot: "
       <> showT (unSlotNo currentSlot)
-  forHuman (TraceBlockContext currentSlot tipBlockNo tipPoint) =
-    "New block will fit onto: "
-      <> "tip: "
-      <> renderPointAsPhrase tipPoint
-      <> ", tip block no: "
-      <> showT (unBlockNo tipBlockNo)
-      <> ", current slot: "
-      <> showT (unSlotNo currentSlot)
   forHuman (TraceNoLedgerState slotNo pt) =
     "Could not obtain ledger state for point "
       <> renderPointAsPhrase pt
@@ -1730,10 +1705,6 @@ instance
       <> renderPointAsPhrase pt
       <> ", current slot: "
       <> showT (unSlotNo slotNo)
-  forHuman (TraceNoLedgerView slotNo _) =
-    "Could not obtain ledger view for slot " <> showT (unSlotNo slotNo)
-  forHuman (TraceLedgerView slotNo) =
-    "Obtained a ledger view for slot " <> showT (unSlotNo slotNo)
   forHuman (TraceForgeStateUpdateError slotNo reason) =
     "Updating the forge state in slot "
       <> showT (unSlotNo slotNo)
@@ -1861,10 +1832,6 @@ instance
     [CounterM "Forge.block-from-future" Nothing]
   asMetrics (TraceNoLedgerState _slot _) =
     [CounterM "Forge.could-not-forge" Nothing]
-  asMetrics (TraceNoLedgerView _slot _) =
-    [CounterM "Forge.could-not-forge" Nothing]
-  asMetrics (TraceLedgerView _) = []
-  asMetrics TraceBlockContext{} = []
   asMetrics (TraceLedgerState _ _) = []
   asMetrics (TraceNodeCannotForge _slot _reason) =
     [CounterM "Forge.could-not-forge" Nothing]
@@ -1905,16 +1872,10 @@ instance MetaTrace (TraceForgeEvent blk) where
     Namespace [] ["SlotIsImmutable"]
   namespaceFor TraceBlockFromFuture{} =
     Namespace [] ["BlockFromFuture"]
-  namespaceFor TraceBlockContext{} =
-    Namespace [] ["BlockContext"]
   namespaceFor TraceNoLedgerState{} =
     Namespace [] ["NoLedgerState"]
   namespaceFor TraceLedgerState{} =
     Namespace [] ["LedgerState"]
-  namespaceFor TraceNoLedgerView{} =
-    Namespace [] ["NoLedgerView"]
-  namespaceFor TraceLedgerView{} =
-    Namespace [] ["LedgerView"]
   namespaceFor TraceForgeStateUpdateError{} =
     Namespace [] ["ForgeStateUpdateError"]
   namespaceFor TraceNodeCannotForge{} =
@@ -1963,11 +1924,8 @@ instance MetaTrace (TraceForgeEvent blk) where
   severityFor (Namespace _ ["StartLeadershipCheck"]) _ = Just Info
   severityFor (Namespace _ ["SlotIsImmutable"]) _ = Just Error
   severityFor (Namespace _ ["BlockFromFuture"]) _ = Just Error
-  severityFor (Namespace _ ["BlockContext"]) _ = Just Debug
   severityFor (Namespace _ ["NoLedgerState"]) _ = Just Error
   severityFor (Namespace _ ["LedgerState"]) _ = Just Debug
-  severityFor (Namespace _ ["NoLedgerView"]) _ = Just Error
-  severityFor (Namespace _ ["LedgerView"]) _ = Just Debug
   severityFor (Namespace _ ["ForgeStateUpdateError"]) _ = Just Critical
   severityFor (Namespace _ ["NodeCannotForge"]) _ = Just Error
   severityFor (Namespace _ ["NodeNotLeader"]) _ = Just Info
@@ -2001,13 +1959,9 @@ instance MetaTrace (TraceForgeEvent blk) where
     [("Forge.slot-is-immutable", "")]
   metricsDocFor (Namespace _ ["BlockFromFuture"]) =
     [("Forge.block-from-future", "")]
-  metricsDocFor (Namespace _ ["BlockContext"]) = []
   metricsDocFor (Namespace _ ["NoLedgerState"]) =
     [("Forge.could-not-forge", "")]
   metricsDocFor (Namespace _ ["LedgerState"]) = []
-  metricsDocFor (Namespace _ ["NoLedgerView"]) =
-    [("Forge.could-not-forge", "")]
-  metricsDocFor (Namespace _ ["LedgerView"]) = []
   metricsDocFor (Namespace _ ["ForgeStateUpdateError"]) =
     [ ("operationalCertificateStartKESPeriod", "")
     , ("operationalCertificateExpiryKESPeriod", "")
@@ -2073,18 +2027,6 @@ instance MetaTrace (TraceForgeEvent blk) where
         , " "
         , "  See also <https://github.com/IntersectMBO/ouroboros-consensus/issues/732>"
         ]
-  documentFor (Namespace _ ["BlockContext"]) =
-    Just $
-      mconcat
-        [ "We found out to which block we are going to connect the block we are about"
-        , "  to forge."
-        , " "
-        , "  We record the current slot number, the block number of the block to"
-        , "  connect to and its point."
-        , " "
-        , "  Note that block number of the block we will try to forge is one more than"
-        , "  the recorded block number."
-        ]
   documentFor (Namespace _ ["NoLedgerState"]) =
     Just $
       mconcat
@@ -2109,24 +2051,6 @@ instance MetaTrace (TraceForgeEvent blk) where
         , "  We record both the current slot number as well as the point of the block"
         , "  we attempt to connect the new block to (that we requested the ledger"
         , "  state for)."
-        ]
-  documentFor (Namespace _ ["NoLedgerView"]) =
-    Just $
-      mconcat
-        [ "Leadership check failed: we were unable to get the ledger view for the"
-        , "  current slot number"
-        , " "
-        , "  This will only happen if there are many missing blocks between the tip of"
-        , "  our chain and the current slot."
-        , " "
-        , "  We record also the failure returned by 'forecastFor'."
-        ]
-  documentFor (Namespace _ ["LedgerView"]) =
-    Just $
-      mconcat
-        [ "We obtained a ledger view for the current slot number"
-        , " "
-        , "  We record the current slot number."
         ]
   documentFor (Namespace _ ["ForgeStateUpdateError"]) =
     Just $
@@ -2298,11 +2222,8 @@ instance MetaTrace (TraceForgeEvent blk) where
     [ Namespace [] ["StartLeadershipCheck"]
     , Namespace [] ["SlotIsImmutable"]
     , Namespace [] ["BlockFromFuture"]
-    , Namespace [] ["BlockContext"]
     , Namespace [] ["NoLedgerState"]
     , Namespace [] ["LedgerState"]
-    , Namespace [] ["NoLedgerView"]
-    , Namespace [] ["LedgerView"]
     , Namespace [] ["ForgeStateUpdateError"]
     , Namespace [] ["NodeCannotForge"]
     , Namespace [] ["NodeNotLeader"]

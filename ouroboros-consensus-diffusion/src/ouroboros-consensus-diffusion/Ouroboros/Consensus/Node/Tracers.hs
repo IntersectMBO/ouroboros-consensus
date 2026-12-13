@@ -25,7 +25,6 @@ import Data.Text (Text)
 import Data.Time (UTCTime)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime
-import Ouroboros.Consensus.Forecast (OutsideForecastRange)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
 import Ouroboros.Consensus.Ledger.Extended (ExtValidationError)
 import Ouroboros.Consensus.Ledger.SupportsMempool
@@ -290,38 +289,42 @@ showTracers tr =
 --
 -- The flow of trace events here can be visualized as follows:
 --
--- > TraceStartLeadershipCheck
--- >          |
--- >          +--- TraceSlotIsImmutable (leadership check failed)
--- >          |
--- >          +--- TraceBlockFromFuture (leadership check failed)
--- >          |
--- >  TraceBlockContext
--- >          |
--- >          +--- TraceNoLedgerState (leadership check failed)
--- >          |
--- >   TraceLedgerState
--- >          |
--- >          +--- TraceNoLedgerView (leadership check failed)
--- >          |
--- >   TraceLedgerView
--- >          |
--- >          +--- TraceForgeStateUpdateError (leadership check failed)
--- >          |
--- >          +--- TraceNodeCannotForge (leadership check failed)
--- >          |
+-- > TraceStartLeadershipCheck            (each slot within the lead time,
+-- >          |                            on the current tip)
+-- >          +--- TraceForgeStateUpdateError
+-- >          +--- TraceNodeCannotForge
 -- >          +--- TraceNodeNotLeader
 -- >          |
 -- >   TraceNodeIsLeader
 -- >          |
+-- >          |  (a slot ahead: prepare the block)
+-- >          +- TraceStartPreparing
+-- >          |  TraceForgeTickedLedgerState
+-- >          |  TraceNotCertifiable | TraceNoLeiosCert | TraceNoEndorserBlock
+-- >          |    | TraceEndorserBlockNotApplicable | TraceEndorserBlockCutShort
+-- >          |    | TraceCertifying
+-- >          |  TraceForgingMempoolSnapshot
+-- >          |  TracePreparedTxs
+-- >          |
+-- >          |  (the slot begins)
+-- >          +--- TraceSlotIsImmutable
+-- >          +--- TraceBlockFromFuture
+-- >          |
+-- >  TraceStartForgePrepared | TraceStartForgeUnprepared
+-- >          |                    +--- TraceNoLedgerState
+-- >          |                    TraceLedgerState
+-- >          |                    TraceForgeTickedLedgerState
+-- >          |                    TraceForgingMempoolSnapshot
+-- >          |                    TracePreparedTxs
+-- >          |
+-- >          +--- TraceForgeStateUpdateError
+-- >          +--- TraceNodeCannotForge
 -- >          +--- TraceForgedInvalidBlock (invalid header)
 -- >          |
--- >    TraceForgedBlock
--- >          |
+-- >  [TraceForgedEndorserBlock]
+-- >   TraceForgedBlock
 -- >          +--- TraceDidntAdoptBlock
--- >          |
 -- >          +--- TraceForgedInvalidBlock
--- >          |
 -- >  TraceAdoptedBlock
 data TraceForgeEvent blk
   = -- | Start of the leadership check
@@ -356,15 +359,6 @@ data TraceForgeEvent blk
     --
     -- See also <https://github.com/IntersectMBO/ouroboros-network/issues/1462>
     TraceBlockFromFuture SlotNo SlotNo
-  | -- | We found out to which block we are going to connect the block we are about
-    -- to forge.
-    --
-    -- We record the current slot number, the block number of the block to
-    -- connect to and its point.
-    --
-    -- Note that block number of the block we will try to forge is one more than
-    -- the recorded block number.
-    TraceBlockContext SlotNo BlockNo (Point blk)
   | -- | Leadership check failed: we were unable to get the ledger state for the
     -- point of the block we want to connect to
     --
@@ -384,18 +378,6 @@ data TraceForgeEvent blk
     -- we attempt to connect the new block to (that we requested the ledger
     -- state for).
     TraceLedgerState SlotNo (Point blk)
-  | -- | Leadership check failed: we were unable to get the ledger view for the
-    -- current slot number
-    --
-    -- This will only happen if there are many missing blocks between the tip of
-    -- our chain and the current slot.
-    --
-    -- We record also the failure returned by 'forecastFor'.
-    TraceNoLedgerView SlotNo OutsideForecastRange
-  | -- | We obtained a ledger view for the current slot number
-    --
-    -- We record the current slot number.
-    TraceLedgerView SlotNo
   | -- | Updating the forge state failed.
     --
     -- For example, the KES key could not be evolved anymore.
@@ -415,8 +397,8 @@ data TraceForgeEvent blk
     TraceNodeNotLeader SlotNo
   | -- | We did the leadership check and concluded we /are/ the leader
     --
-    -- The node will soon forge; it is about to read its transactions from the
-    -- Mempool. This will be followed by TraceForgedBlock.
+    -- The node prepares the block if the slot is ahead, and forges it once the
+    -- slot begins.
     TraceNodeIsLeader SlotNo
   | -- | We ticked the ledger state for the slot of the to-be-forged block.
     --
