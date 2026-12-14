@@ -8,10 +8,14 @@ module Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.PerasCert
   , PerasCertDiffusionInboundPipelined
   , PerasCertDiffusionOutbound
   , PerasCertDiffusion
+  , PerasCertDiffusionInboundHandleCollection
   ) where
 
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.Inbound
+import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.Inbound.State
+  ( ObjectDiffusionInboundHandleCollection
+  )
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.API
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.Outbound
 import Ouroboros.Network.Protocol.ObjectDiffusion.Inbound (ObjectDiffusionInboundPipelined)
@@ -38,3 +42,6 @@ type PerasCertDiffusionOutbound blk m a =
 
 type PerasCertDiffusion blk =
   ObjectDiffusion PerasRoundNo (PerasCert blk)
+
+type PerasCertDiffusionInboundHandleCollection peer m blk =
+  ObjectDiffusionInboundHandleCollection peer m blk
