@@ -19,6 +19,7 @@ module Ouroboros.Consensus.Peras.Params
   , PerasCooldownRounds (..)
   , PerasBlockMaxSlots (..)
   , PerasBlockMinSlots (..)
+  , PerasBlockMaxSlots (..)
   , PerasCertMaxRounds (..)
   , PerasCertArrivalThreshold (..)
   , PerasRoundLength (..)
@@ -225,6 +226,8 @@ data PerasParams blk = PerasParams
   { perasIgnoranceRounds :: !PerasIgnoranceRounds
   , perasCooldownRounds :: !PerasCooldownRounds
   , perasBlockMinSlots :: !PerasBlockMinSlots
+  , perasBlockMaxSlots :: !PerasBlockMaxSlots
+  -- ^ TODO: plug in the voting rules
   , perasCertMaxRounds :: !PerasCertMaxRounds
   , -- This is a pseudo-parameter related to
     -- https://github.com/tweag/cardano-peras/issues/88 and
@@ -261,6 +264,7 @@ instance Typeable blk => ToCBOR (PerasParams blk) where
       <> toCBOR (perasIgnoranceRounds params)
       <> toCBOR (perasCooldownRounds params)
       <> toCBOR (perasBlockMinSlots params)
+      <> toCBOR (perasBlockMaxSlots params)
       <> toCBOR (perasCertMaxRounds params)
       <> toCBOR (perasCertArrivalThreshold params)
       <> toCBOR (perasWeight params)
@@ -390,8 +394,6 @@ defaultPerasParams =
       , plvBootstrapRound = SNothing
       , plvQuorumThresholdSafetyMargin = fromMaybe (error "impossible") (boundRational (2 % 100))
       }
-
--- * Era-dependent default values
 
 -- | Default value for 'PerasRoundLength' in the Dijkstra eras.
 dijkstraPerasRoundLength :: PerasRoundLength
