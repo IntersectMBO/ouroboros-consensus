@@ -14,7 +14,9 @@
 --
 -- The node's node-to-node applications and the versions it offers them at are
 -- built by the node's own 'mkNodeToNodeApps' and
--- 'mkNodeToNodeInitiatorResponderVersions', as a running node builds them.
+-- 'mkNodeToNodeInitiatorResponderVersions', as a running node builds them. Its
+-- node-to-client applications are built by the node's own 'NTC.mkApps', over
+-- typed messages rather than bytes.
 --
 -- Everything outside the node is the test's: the environment runs the other
 -- end of each of the node's connections itself.
@@ -22,6 +24,7 @@ module Test.Consensus.Leios.NodeUnderTest
   ( Blk
   , NodeUnderTest (..)
   , NodeUnderTestConfig (..)
+  , NodeToClientApps
   , NodeVersions
   , PeerAddr (..)
   , Seeds (..)
@@ -77,7 +80,9 @@ import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Network.Mux as Mux
-import Ouroboros.Consensus.Block (SlotNo (..), WithOrigin (..), blockSlot, getHeader)
+import Network.TypedProtocol.Codec (AnyMessage)
+import qualified Network.TypedProtocol.Stateful.Codec as Stateful
+import Ouroboros.Consensus.Block (Point, SlotNo (..), WithOrigin (..), blockSlot, getHeader)
 import Ouroboros.Consensus.BlockchainTime
   ( BackoffDelay (..)
   , BlockchainTime
@@ -99,6 +104,8 @@ import Ouroboros.Consensus.Config.SupportsNode (getNetworkMagic, getSystemStart)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HeaderValidation (certRbInfo)
 import Ouroboros.Consensus.Ledger.Extended (ledgerState)
+import Ouroboros.Consensus.Ledger.Query (Query)
+import Ouroboros.Consensus.Ledger.SupportsMempool (ApplyTxErr, GenTxId)
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions, newLeiosAcquisitions)
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
 import Ouroboros.Consensus.Leios.NewValidClaims (NewLeiosValidClaims (..), mkNewLeiosValidClaims)
@@ -114,6 +121,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   ( LeiosAnnouncementAgeLimits
   , defaultLeiosAnnouncementAgeLimits
   )
+import qualified Ouroboros.Consensus.Network.NodeToClient as NTC
 import qualified Ouroboros.Consensus.Network.NodeToNode as NTN
 import Ouroboros.Consensus.Node
   ( delaySnapshotsOnceCaughtUp
@@ -149,6 +157,7 @@ import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory (mkInMemoryArgs)
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, newLeiosDBInMemory)
 import Ouroboros.Consensus.Util.IOLike
+import Ouroboros.Network.Block (Serialised, Tip)
 import Ouroboros.Network.ConnectionId (ConnectionId)
 import qualified Ouroboros.Network.Diffusion.Policies as Diffusion
 import Ouroboros.Network.Hashable (mkUnsafeSalt)
@@ -158,7 +167,12 @@ import Ouroboros.Network.PeerSelection.Governor.Types
   )
 import Ouroboros.Network.PeerSelection.PeerMetric (newPeerMetric)
 import Ouroboros.Network.PeerSelection.PeerSharing (PeerSharing (..))
+import Ouroboros.Network.Protocol.ChainSync.Type (ChainSync)
 import Ouroboros.Network.Protocol.Handshake.Version (Versions)
+import Ouroboros.Network.Protocol.LocalStateQuery.Type (LocalStateQuery)
+import qualified Ouroboros.Network.Protocol.LocalStateQuery.Type as LocalStateQuery
+import Ouroboros.Network.Protocol.LocalTxMonitor.Type (LocalTxMonitor)
+import Ouroboros.Network.Protocol.LocalTxSubmission.Type (LocalTxSubmission)
 import Ouroboros.Network.TxSubmission.Inbound.V1 (TxSubmissionInitDelay (..))
 import System.FS.API (SomeHasFS (..))
 import System.FS.API.Types (mkFsPath)
@@ -231,6 +245,7 @@ data NodeUnderTest m = NodeUnderTest
   , nodeTopLevelConfig :: TopLevelConfig Blk
   , nodeKernel :: NodeKernel m PeerAddr (ConnectionId ()) Blk
   , nodeApps :: BlockNodeToNodeVersion Blk -> NodeApps m
+  , nodeToClientApps :: NodeToClientApps m
   , nodeVersions :: NodeVersions m
   , nodeSeeds :: Seeds StdGen
   , nodeLeiosAcquisitions :: LeiosAcquisitions m
@@ -292,6 +307,18 @@ type NodeApps m =
     ByteString
     ByteString
     NodeToNodeInitiatorResult
+    ()
+
+-- | The node's node-to-client applications, at every mini-protocol's typed
+-- messages ('NTC.identityCodecs').
+type NodeToClientApps m =
+  NTC.Apps
+    m
+    (ConnectionId ())
+    (AnyMessage (ChainSync (Serialised Blk) (Point Blk) (Tip Blk)))
+    (AnyMessage (LocalTxSubmission (GenTx Blk) (ApplyTxErr Blk)))
+    (Stateful.AnyMessage (LocalStateQuery Blk (Point Blk) (Query Blk)) LocalStateQuery.State)
+    (AnyMessage (LocalTxMonitor (GenTxId Blk) (GenTx Blk) SlotNo))
     ()
 
 -- | The node's node-to-node applications for each version it supports, as it
@@ -433,6 +460,8 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
             , nodeTopLevelConfig = topLevelConfigOf cfg
             , nodeKernel = kernel
             , nodeApps = apps
+            , nodeToClientApps =
+                NTC.mkApps kernel NTC.nullTracers NTC.identityCodecs (NTC.mkHandlers kernelArgs kernel)
             , nodeVersions =
                 mkNodeToNodeInitiatorResponderVersions
                   (featureFlags kernelArgs)
