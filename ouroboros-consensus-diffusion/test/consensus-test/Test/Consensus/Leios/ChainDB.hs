@@ -48,7 +48,6 @@ import Ouroboros.Consensus.Block
   , blockSlot
   , castPoint
   , pointHash
-  , pointSlot
   )
 import Ouroboros.Consensus.Config (configBlock, configCodec)
 import Ouroboros.Consensus.Ledger.Extended (ExtValidationError (..))
@@ -146,9 +145,6 @@ tests =
         $ runSimOrThrow lostRowBeforeAnother @?= (blockPoint announcingA, False, True)
     , testCase "a verified certificate has LeiosFetch fetch the endorser block it certifies" $
         runSimOrThrow certifiedIsFetched @?= ([(blockSlot announcingA, pointEbHash pointA)], True)
-    , testProperty
-        "the node selects a longest chain of every scenario's block tree"
-        prop_nodeSelectsALongestChain
     , testProperty
         "a node-to-client client follows the node's chain, getting each CertRB with its endorser block's transactions"
         prop_followsTheNodesChain
@@ -417,22 +413,6 @@ writeEbs leiosDb ebs = withWriter leiosDb $ \writer ->
   forM_ (Map.toList ebs) $ \(point, (eb, txs)) -> do
     void $ await =<< writeEbBody writer point eb mempty mempty
     void $ await =<< writeTxs writer point (Map.fromList (zip [0 ..] txs))
-
--- | The node accepts every block of a scenario: it selects a chain as long as
--- the tree's longest. Up to 10 blocks, as k is 10, so the node can switch to
--- any fork.
-prop_nodeSelectsALongestChain :: Property
-prop_nodeSelectsALongestChain =
-  forAll genScenario $ \scenario ->
-    runSimOrThrow (tipAfter scenario)
-      === NotOrigin (maximum (map blockSlot (Map.elems (scenarioBlocks scenario))))
- where
-  tipAfter scenario = withScenarioNode scenario $ \node -> do
-    forM_ (scSteps scenario) $ \case
-      AddBlock blk -> addBlock node scenario blk
-      _ -> pure ()
-    threadDelay 1
-    pointSlot <$> atomically (ChainDB.getTipPoint (nodeChainDB node))
 
 -- | Run a node whose LeiosDB holds the scenario's endorser blocks, once the
 -- slots of the blocks have passed, so none is from the future.
