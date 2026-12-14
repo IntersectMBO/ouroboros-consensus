@@ -14,8 +14,9 @@ module Test.Consensus.Leios.Forge (tests) where
 
 import Cardano.Crypto.DSIGN.Class (genKeyDSIGN)
 import Cardano.Crypto.Leios (LeiosCert)
+import Cardano.Crypto.Seed (mkSeedFromBytes)
 import qualified Control.Concurrent.Class.MonadSTM.Strict as S
-import Control.Monad (unless, void)
+import Control.Monad (unless, void, when)
 import Control.Monad.Class.MonadThrow (finally)
 import Control.Monad.Class.MonadTimer.SI (threadDelay, timeout)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
@@ -26,7 +27,9 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.Foldable (for_, toList)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (isJust, isNothing, maybeToList)
+import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, isNothing)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (RelativeTime, SystemTime (..))
 import Ouroboros.Consensus.BlockchainTime.API (waitForSlot)
@@ -62,11 +65,15 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbHandle (..)
   , LeiosDbReader (..)
   , LeiosDbWriter (..)
+  , Promise (..)
   , withReader
+  , withWriter
   )
 import Ouroboros.Consensus.Util.EarlyExit (withEarlyExit_)
 import Ouroboros.Consensus.Util.IOLike
-  ( atomically
+  ( DiffTime
+  , StrictTVar
+  , atomically
   , check
   , modifyTVar
   , newTVarIO
@@ -95,6 +102,15 @@ tests =
     , testProperty
         "the block contains a Leios certificate exactly when its predecessor announces and the node has a certificate and the endorser block"
         prop_certifiesExactlyWhenAllowed
+    , testCase
+        "preparing fills the block, and the endorser block with the transactions after the block's"
+        unit_preparingFillsBlockThenEb
+    , testProperty
+        "despite a slow tick, the node forges in each slot it leads that it has time for, and prepares when it can"
+        prop_slowTick
+    , testCase
+        "the node checks each slot it does not lead once, in order and at most the lead time early, updating the forge state"
+        unit_checksSlotsNotLed
     , testCase "the ranking block reaches ChainDB while its EB writer is blocked" $
         runSimOrThrow rankingBlockBeforeEbWrite @?= True
     ]
@@ -137,10 +153,10 @@ prop_slowTick slowTick@SlowTick{tickTime} =
                   === []
             , counterexample "the node does not check each slot it forges in once, at most the lead time early" $
                 conjoin
-                  [ [ check
+                  [ [ checked
                     | (_, event) <- events
-                    , let check = checkOf event
-                    , Just slot <- [checkedSlot check]
+                    , let checked = checkOf event
+                    , Just slot <- [checkedSlot checked]
                     , slot <= lastSlot
                     ]
                       === concat [[Started slot, Led slot] | (slot, _) <- forgedAt]

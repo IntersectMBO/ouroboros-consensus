@@ -249,13 +249,13 @@ testFillPriority stale badProjection = bounded $ do
           }
       cache =
         oldCache
-          { Cache.insertBodyAndFoldl' = \h packed nil step ->
-              Cache.insertBodyAndFoldl'
-                oldCache
-                h
-                packed
-                nil
-                (\acc off txh size _ -> step acc off txh size (Just (MkTxLocation prior off)))
+          { Cache.insertBody = \h body -> do
+              (summary, _) <- Cache.insertBody oldCache h body
+              pure
+                ( summary
+                , Map.fromList
+                    [(off, MkTxLocation prior off) | off <- [0 .. length (endorserBlockReferences body) - 1]]
+                )
           }
       writer =
         original
@@ -353,14 +353,14 @@ propQueuedAbort = exploreSimTrace id (exploreRaces >> queuedAbort) $ \_ trace ->
 -- consumes them. Only collecting the source bytes may turn those fills into
 -- misses; a miss must leave jobs fetchable rather than imply possession.
 testEvictedFill ::
-  IO (Cache.LeiosTxCache IO () VersionWord16 Cache.PackedEndorserBlock) -> Bool -> Assertion
+  IO (Cache.LeiosTxCache IO () VersionWord16) -> Bool -> Assertion
 testEvictedFill makeCache retired = bounded $ do
   db <- newLeiosDBInMemory
   cache <- makeCache
   let (point, eb, txs) = Fixtures.fixture
       source = point{pointSlotNo = pointSlotNo point - 1}
       filler = endorserBlockFromTxBytes (BS.pack [99] :| [])
-      insert p body = void $ Cache.insertBody cache p (Cache.packEndorserBlock body)
+      insert p body = void $ Cache.insertBody cache p body
   (base, notes) <- Fixtures.newContextOver db point (pure (pure ()))
   let original = lfcWriter base
       writer =

@@ -141,7 +141,6 @@ import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Storage.LeiosDB.API
   ( BodyWriteReceipt (..)
   , LeiosDbWriter (..)
-  , LocalFills
   , Promise (..)
   , TxWriteReceipt (..)
   )
@@ -261,7 +260,7 @@ data LeiosFetchClientContext m peer = MkLeiosFetchClientContext
   -- ^ Wake the planner when a state change might unblock a fetch decision.
   , lfcRuntime :: !(R.Runtime m peer)
   -- ^ Physical request, FIFO service and pending-write ownership facts.
-  , lfcTxCache :: !(LeiosTxCache m () VersionWord16 PackedEndorserBlock)
+  , lfcTxCache :: !(LeiosTxCache m () VersionWord16)
   -- ^ Records each validated tx with the major protocol version it was
   -- validated under. The Mempool and LeiosVoting validate a tx only under the
   -- current major version, so a recorded validation still holds exactly when
@@ -659,14 +658,11 @@ runUsefulBody ctx peer point eb now ownership = do
         then traceUnusedBody ctx peer point eb
         else do
           let supplied = IntSet.fromList (map fst preparedBytes)
-              collect acc off _hash _size loc
-                | IntSet.member off supplied = acc
-                | otherwise = snocLocated acc off loc
           -- Retain this body-bearing point after preparation and the relevance
           -- recheck. Its cache entry is not proof that the write below landed.
           -- See @docs/fetch-policy/leiosfetch-improved.md#cache-retention@.
-          (summary, fills) <-
-            insertBodyAndFoldl' (lfcTxCache ctx) point (packEndorserBlock eb) Map.empty collect
+          (summary, located) <- insertBody (lfcTxCache ctx) point eb
+          let fills = Map.filterWithKey (\off _ -> not (IntSet.member off supplied)) located
           validated <- evaluate $ Map.fromList preparedValidated
           written <- writeEbBody (lfcWriter ctx) point eb fills (Map.fromList preparedBytes)
           at <- getMonotonicTime
@@ -820,7 +816,7 @@ submitForgedEb ::
 submitForgedEb ctx point forged = Receipts.withReceiptSubmissionResult (lfcReceiptTasks ctx) $ do
   completed <- S.newEmptyTMVarIO
   now <- systemTimeCurrent lfcSystemTime
-  _ <- insertBody lfcTxCache point (packEndorserBlock eb)
+  _ <- insertBody lfcTxCache point eb
   version <- evaluate (forgedEbTxsProtVer forged)
   written <-
     writeEbBody lfcWriter point eb Map.empty (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
@@ -934,7 +930,7 @@ settleForgedEb ctx point eb now version written = do
 -- See @docs/fetch-policy/leiosfetch-improved.md#local-materialization-and-confirmation@.
 recordConfirmedBodyTxs ::
   Monad m =>
-  LeiosTxCache m () v b ->
+  LeiosTxCache m () v ->
   LeiosPoint ->
   IntMap.IntMap (TxHash, BytesSize) ->
   Map TxHash v ->
@@ -949,12 +945,6 @@ recordConfirmedBodyTxs cache point refs validated held = do
       -- Force the metadata spine and strict records before the cache takes its lock.
       !() = foldl' (\() !_ -> ()) () landed
   void $ insertLandedTxs cache point landed
-
--- | Record a reusable location for the given transaction offset.
-snocLocated :: LocalFills -> TxOffset -> Maybe TxLocation -> LocalFills
-snocLocated acc off = \case
-  Just loc -> Map.insert off loc acc
-  Nothing -> acc
 
 -- | Submission ownership is fixed before cache/tracer work runs. An accepted
 -- write whose receipt cannot be installed belongs to fatal teardown, not to

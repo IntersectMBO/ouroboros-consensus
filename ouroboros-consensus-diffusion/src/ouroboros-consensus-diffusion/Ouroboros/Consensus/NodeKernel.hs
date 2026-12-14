@@ -98,7 +98,6 @@ import Ouroboros.Consensus.Leios.Protocol
   )
 import Ouroboros.Consensus.Leios.TxCache
   ( LeiosTxCache
-  , PackedEndorserBlock
   , defaultLeiosTxCacheShift
   , newHashTableLeiosTxCache
   , worstCaseCacheTxCount
@@ -106,6 +105,7 @@ import Ouroboros.Consensus.Leios.TxCache
 import Ouroboros.Consensus.Leios.TxCache.Optimized (ExnLeiosTxCacheConfig (..))
 import Ouroboros.Consensus.Leios.Types
   ( ForgedEndorserBlock
+  , LeiosPoint
   , toRankingBlockHash
   )
 import Ouroboros.Consensus.Leios.VoteState (VoteState, getCertificate, newVoteState, pruneVotes)
@@ -357,7 +357,7 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   }
 
 -- | Cache shared by forging, fetching, validation and database retirement.
-type NodeLeiosTxCache m = LeiosTxCache m () VersionWord16 PackedEndorserBlock
+type NodeLeiosTxCache m = LeiosTxCache m () VersionWord16
 
 -- | Allocate before opening ChainDB so no background promotion can predate cache
 -- retirement. The standard IO startup supplies an independent, OS-generated
@@ -553,6 +553,18 @@ initNodeKernel
 
     -- Keep the existing decision stream independent of the cache secret.
     let (leiosFetchPrng, _) = splitGen leiosFetchRng
+    let votingEnv =
+          MkVotingEnv
+            { votingConfig = cfg
+            , votingChainDB = chainDB
+            , votingLeiosDb = leiosDB
+            , votingTxCache = leiosTxCache
+            , votingAnnounceState = leiosAnnounceState
+            , votingVoteState = leiosVoteState
+            , votingSystemTime = systemTime
+            , votingTracer = leiosVotingTracer tracers
+            , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
+            }
     receiptTasks <- Receipts.newReceiptTasks
     leiosWriter <- allocateWriter registry leiosDB
     let localReuse = newLocalReuse (mempoolLocalSource mempool)
@@ -638,6 +650,12 @@ initNodeKernel
           -- A forged header announces the endorser block forged with it.
           for_ mbValid $ \valid -> do
             onForgedLeiosEb leiosFetchKernel leiosAnnounceState valid forged
+    -- Each forging thread adds the keys of its credentials, once it holds
+    -- them.
+    votingKeys <- newTVarIO []
+    void $
+      forkLinkedThread registry "NodeKernel.leiosVoting" $
+        runLeiosVoting votingEnv (concat <$> readTVar votingKeys)
     void $
       forkLinkedThread registry "NodeKernel.blockForging" $
         blockForgingController

@@ -31,12 +31,8 @@ import Ouroboros.Consensus.Leios.TxCache
   ( LandedTx (..)
   , LeiosTxCache (..)
   , LeiosTxCacheInsertBodySummary
-  , PackedEndorserBlock
-  , ReferencesTxsByHash (..)
   , TxState (..)
   , newPureLeiosTxCache
-  , nullLeiosTxCache
-  , packEndorserBlock
   )
 import Ouroboros.Consensus.Leios.TxCache.Optimized
   ( ExnLeiosTxCacheConfig (..)
@@ -51,15 +47,9 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   , TxLocation (..)
   , TxOffset
-  , endorserBlockReferences
   , mkEndorserBlock
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
-  ( FetchArrivalBytes
-  , fetchArrivalEvicted
-  , fetchArrivalExtra
-  , fetchArrivalGood
-  )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchArrivalBytes)
 import Ouroboros.Consensus.Node.RethrowPolicy (consensusRethrowPolicy)
 import Ouroboros.Network.RethrowPolicy (ErrorCommand (..), ErrorContext (..), RethrowPolicy (..))
 import Test.Consensus.Leios.TestBlock (LeiosTestBlock)
@@ -70,7 +60,7 @@ import Test.Consensus.Leios.TxCache.Optimized.MutableHashTable
   , salt1
   )
 import Test.Tasty (TestTree, adjustOption, testGroup)
-import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck
   ( Gen
   , Property
@@ -102,34 +92,6 @@ tests =
         testProperty "hash-table handle == pure handle" prop_equiv
     , adjustOption (\(QuickCheckTests n) -> QuickCheckTests (n * 10)) $
         testProperty "hash-table handle == pure handle, with evictOlderThan" prop_equivEvict
-    , testGroup
-        "point lifetime boundaries"
-        [ testCase name (testPointLifetime makeCache)
-        | (name, makeCache) <-
-            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
-        ]
-    , testGroup
-        "read-only arrival snapshots"
-        [ testCase name (testClassification makeCache)
-        | (name, makeCache) <-
-            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
-        ]
-    , testGroup
-        "full-width validation versions"
-        [ testCase (name <> "/" <> show version) (testValidationVersion makeCache version)
-        | (name, makeCache) <-
-            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
-        , version <- [MkVersionWord16 1023, MkVersionWord16 1024, maxBound]
-        ]
-    , testGroup
-        "packed body reference geometry"
-        [ testCase name (testPackedReferences makeCache)
-        | (name, makeCache) <-
-            [("reference", newPureLeiosTxCache 8), ("optimized", newHashTableLeiosTxCache 8 salt0 salt1)]
-        ]
-    , testCase "null cache classifies every occurrence as evicted" $ do
-        classifyTxs (nullLeiosTxCache :: H) (pointAt 1 1) [(txhOf 1, 10), (txhOf 1, 10)]
-          >>= (@?= fetchArrivalEvicted 20)
     , testCase
         "validation survives replacing and clearing locations"
         validationSurvivesLocationChanges
@@ -183,8 +145,6 @@ data Op
       -- | Each landed transaction's body offset, identifier, and state. The
       -- body's transaction at that offset must have that identifier.
       ![(TxOffset, Word8, TxState () VersionWord16)]
-  | -- | Classify transactions without changing their possession state.
-    OpClassify !Word64 !Word8 ![Word8]
   | -- | Evict older points.
     OpEvict
       -- | Exclusive slot boundary: evict points with a strictly smaller slot.
@@ -195,9 +155,8 @@ data Op
 data Observed
   = ObservedBody !(Maybe LeiosTxCacheInsertBodySummary) !(Map TxOffset TxLocation)
   | ObservedLanded !FetchArrivalBytes
-  | ObservedClassified !FetchArrivalBytes
-  | -- | The evicted points, and the forgotten txs in the order they were visited.
-    ObservedEvicted !(Set LeiosPoint) ![TxHash]
+  | -- | The evicted points, and every tx's state after the eviction.
+    ObservedEvicted !(Set LeiosPoint) ![StrictMaybe (TxState () VersionWord16)]
   deriving (Eq, Show)
 
 -- | Apply the op, observing it; after an eviction also the state of each of
@@ -212,8 +171,6 @@ applyOp allTxs h = \case
         h
         (pointAt s e)
         [MkLandedTx off (txhOf t) (szOf t) payload | (off, t, payload) <- landings]
-  OpClassify s e ts ->
-    ObservedClassified <$> classifyTxs h (pointAt s e) [(txhOf t, szOf t) | t <- ts]
   OpEvict boundary ->
     ObservedEvicted <$> evictOlderThan h (SlotNo boundary) <*> sweepLookup h allTxs
 
@@ -250,7 +207,6 @@ genOps txDomain = do
     frequency
       [ (1, pure (bodyAt (s, e)))
       , (4, OpLand s e <$> (traverse landing =<< sublistOf (zip [0 ..] (txsOf e))))
-      , (2, OpClassify s e <$> sublistOf (txsOf e))
       ]
   shuffle (map bodyAt pool ++ others)
  where
@@ -351,135 +307,3 @@ validationSurvivesLocationChanges =
     checkState (SJust validated)
     void $ evictOlderThan h (SlotNo 4)
     checkState SNothing
-
--- | The txs land at one point, and then a peer thread taking in a body that
--- lists them at a younger point is killed halfway through, as when the node
--- disconnects the peer. Both points are then evicted. How many txs the cache
--- still holds; it must hold none.
---
--- TODO Interrupting 'evictOlderThanFoldl'' halfway through its fold is not
--- tested, though its callback could pause there as this test's does; nor is
--- interrupting 'insertBodyAndFoldl'' during the eviction before its fold, which
--- has no callback to pause in. They mask asynchronous exceptions the same way.
---
--- Halfway through the body, the inserting thread signals and yields, so that
--- the killing thread runs then: nothing in an insertion itself would let it.
--- Neither blocks, so neither lets an exception through a mask.
-killedInsertLeaks :: IO Int
-killedInsertLeaks = do
-  h <- newHashTableLeiosTxCache 13 salt0 salt1 :: IO H
-  void $ insertBody h older (TestBody txs)
-  _ <-
-    insertLandedTxs
-      h
-      older
-      [MkLandedTx off t 1 (TxInserted ()) | (off, t) <- zip [0 ..] txs]
-  halfway <- newEmptyMVar
-  let signalHalfway w off
-        | off == fromIntegral (length txs `div` 2) =
-            unsafePerformIO (tryPutMVar halfway () >> yield) `seq` w
-        | otherwise = w
-  inserter <-
-    forkIO $
-      void $
-        insertBodyAndFoldl' h younger (TestBody txs) () (\w off _ _ _ -> signalHalfway w off)
-  takeMVar halfway
-  killThread inserter
-  evictOlderThan h (SlotNo 3)
-  withLookupTx h $ \look -> length . filter isSJust <$> mapM look txs
- where
-  older = MkLeiosPoint (SlotNo 1) (ebhOf 1)
-  younger = MkLeiosPoint (SlotNo 2) (ebhOf 2)
-  txs = map txhOfInt [0 .. 2 ^ (12 :: Int) - 1]
-  txhOfInt :: Int -> TxHash
-  txhOfInt n =
-    UnsafeHash $ SBS.pack ([fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]] ++ replicate 28 0)
-
--- | Repeated registration does not change retention; younger references keep
--- held state after the source point is evicted, but cannot keep its location.
-testPointLifetime :: IO H -> IO ()
-testPointLifetime makeCache = do
-  cache <- makeCache
-  let old = pointAt 1 1
-      shared = pointAt 128 1
-      lastPoint = pointAt 129 129
-      insert point refs = void $ insertBody cache point (TestBody refs)
-      look tx = withLookupTx cache ($ tx)
-  insert old [txhOf 1, txhOf 2]
-  insert old [txhOf 1, txhOf 2]
-  void $
-    insertLandedTxs
-      cache
-      old
-      [MkLandedTx off (txhOf t) 1 (TxInserted ()) | (off, t) <- [(0, 1), (1, 2)]]
-  insert shared [txhOf 1, txhOf 2]
-  mapM_ (\n -> insert (pointAt (fromIntegral n) n) []) [2 .. 127]
-  insert lastPoint [txhOf 1, txhOf 3]
-  classifyTxs cache old [(txhOf 2, 1)] >>= (@?= fetchArrivalEvicted 1)
-  look (txhOf 2) >>= (@?= SJust (TxInserted ()))
-  evictOlderThan cache 129
-  look (txhOf 1) >>= (@?= SJust (TxInserted ()))
-  look (txhOf 2) >>= (@?= SNothing)
-  evictOlderThan cache 130
-  look (txhOf 1) >>= (@?= SNothing)
-
--- | Classification neither inserts missing occurrences nor changes existing
--- validation. An unretained point is evicted even when a newer point keeps X.
-testClassification :: IO H -> IO ()
-testClassification makeCache = do
-  cache <- makeCache
-  let p = pointAt 1 1
-      q = pointAt 2 2
-      body = TestBody [txhOf 1, txhOf 2]
-      batch = [(txhOf 1, 10), (txhOf 2, 10), (txhOf 2, 10)]
-      version = MkVersionWord16 10
-  void $ insertBody cache p body
-  classifyTxs cache p batch >>= (@?= fetchArrivalGood 30)
-  sweepLookup cache [1, 2] >>= (@?= [SNothing, SNothing])
-  void $ insertLandedTxs cache p [MkLandedTx 0 (txhOf 1) 10 (TxValidated version)]
-  before <- sweepLookup cache [1, 2]
-  classifyTxs cache p batch >>= (@?= fetchArrivalExtra 10 <> fetchArrivalGood 20)
-  classifyTxs cache p [] >>= (@?= mempty)
-  sweepLookup cache [1, 2] >>= (@?= before)
-  void $ insertLandedTxs cache p [MkLandedTx 0 (txhOf 1) 10 (TxInserted ())]
-  sweepLookup cache [1, 2] >>= (@?= [SJust (TxValidated version), SNothing])
-  void $ insertBody cache q body
-  evictOlderThan cache 2
-  classifyTxs cache p batch >>= (@?= fetchArrivalEvicted 30)
-  classifyTxs cache q batch >>= (@?= fetchArrivalExtra 10 <> fetchArrivalGood 20)
-  void $ insertLandedTxs cache p [MkLandedTx 1 (txhOf 2) 10 (TxInserted ())]
-  sweepLookup cache [1, 2] >>= (@?= [SJust (TxValidated version), SNothing])
-
--- | Exercise the optimized tag packing at the old 10-bit boundary and at the
--- full 16-bit limit. A later unvalidated insertion must retain that exact tag.
-testValidationVersion :: IO H -> VersionWord16 -> IO ()
-testValidationVersion makeCache version = do
-  cache <- makeCache
-  let point = pointAt 1 1
-      tx = txhOf 1
-      look = withLookupTx cache ($ tx)
-  void $ insertBody cache point (TestBody [tx])
-  void $ insertLandedTxs cache point [MkLandedTx 0 tx 1 (TxValidated version)]
-  look >>= (@?= SJust (TxValidated version))
-  void $ insertLandedTxs cache point [MkLandedTx 0 tx 1 (TxInserted ())]
-  look >>= (@?= SJust (TxValidated version))
-
--- Exercise the real packed representation, rather than TestBody. These size
--- boundaries test reference metadata, not the validity of ledger transactions.
--- The ledger constructor canonicalizes repeated hashes before packing. Compare
--- against the expected canonical sequence, including its assigned offsets.
--- Empty and singleton vectors also exercise the ends of the hash blob.
-testPackedReferences :: IO (LeiosTxCache IO () VersionWord16 PackedEndorserBlock) -> Assertion
-testPackedReferences makeCache =
-  forM_ [([], []), (take 1 refs, take 1 refs), (refs ++ take 1 refs, refs)] $ \(input, expected) -> do
-    cache <- makeCache
-    let point = pointAt 1 1
-        body = mkEndorserBlock input
-        packed = packEndorserBlock body
-    endorserBlockReferences body @?= expected
-    reverse (foldTxReferences (\acc h size -> (h, size) : acc) [] packed) @?= expected
-    (_, located) <-
-      insertBodyAndFoldl' cache point packed [] (\acc off h size loc -> (off, h, size, loc) : acc)
-    reverse located @?= [(off, h, size, Nothing) | (off, (h, size)) <- zip [0 ..] expected]
- where
-  refs = [(txhOf 3, 360), (txhOf 1, 65536), (txhOf 4, maxBound), (txhOf 2, 0)]

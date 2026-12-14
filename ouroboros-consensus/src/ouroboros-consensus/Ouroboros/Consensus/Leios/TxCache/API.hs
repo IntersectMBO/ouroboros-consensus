@@ -119,14 +119,9 @@ data LeiosTxCache m a v = LeiosTxCache
   -- Otherwise, when 'maxLeiosPointCount' points are retained, it first evicts
   -- the oldest (least slot, then least EB hash).
   --
-  -- Either way, fold a caller-supplied accumulator over /every/ referenced tx:
-  -- starting from the nil @w@ and extending it with the snoc @w -> offset ->
-  -- 'TxHash' -> 'BytesSize' -> 'Maybe' 'TxLocation' -> w@, where @offset@ is the
-  -- tx's position in the body and the location is 'Just' iff the tx landed at
-  -- some retained point ('insertLandedTxs'), i.e. it can serve a cross-EB
-  -- fill. The fold lets the caller build what it needs without a list of every
-  -- referenced tx in between. It is a strict left fold: it evaluates each
-  -- accumulator, the final one included, to WHNF before it returns.
+  -- Either way, also return, by offset in the body, where each referenced tx
+  -- landed at some retained point ('insertLandedTxs'), i.e. those that can
+  -- serve a cross-EB fill.
   , classifyTxs :: LeiosPoint -> [(TxHash, BytesSize)] -> m FetchArrivalBytes
   -- ^ Classify selected payload at one read-only snapshot, before writer
   -- admission. An unretained point is evicted; otherwise an absent tx is

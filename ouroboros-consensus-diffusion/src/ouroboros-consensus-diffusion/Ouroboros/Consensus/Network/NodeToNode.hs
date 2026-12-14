@@ -19,7 +19,7 @@ module Ouroboros.Consensus.Network.NodeToNode
   , identityCodecs
 
     -- * Byte Limits
-  , ByteLimits
+  , ByteLimits (..)
   , byteLimits
   , noByteLimits
   , byteLimitsPerasCertDiffusion

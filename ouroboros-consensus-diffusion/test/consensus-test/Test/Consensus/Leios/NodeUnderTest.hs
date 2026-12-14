@@ -154,6 +154,7 @@ import Ouroboros.Consensus.Node.Tracers (Tracers, nullTracers)
 import Ouroboros.Consensus.NodeKernel
   ( NodeKernel
   , NodeKernelArgs (..)
+  , PreparationLeadSlots (..)
   , getLeiosFetchKernel
   , initNodeKernel
   , newNodeLeiosTxCache
@@ -527,6 +528,21 @@ withNodeForecastingOnly range body = do
   withNodeUnderTest
     (forecastingOnly testCommittee testQuorumStakeThreshold range)
     nullTracers
+    nodeDBs
+    leiosDB
+    body
+
+-- | 'withNode', but with these tracers.
+withNodeTracers ::
+  Tracers (IOSim s) (ConnectionId PeerAddr) (ConnectionId ()) Blk ->
+  (NodeUnderTest (IOSim s) -> IOSim s a) ->
+  IOSim s a
+withNodeTracers tracers body = do
+  nodeDBs <- emptyNodeDBs
+  leiosDB <- newLeiosDBInMemory
+  withNodeUnderTest
+    (forecastingOnly testCommittee testQuorumStakeThreshold 100000)
+    tracers
     nodeDBs
     leiosDB
     body

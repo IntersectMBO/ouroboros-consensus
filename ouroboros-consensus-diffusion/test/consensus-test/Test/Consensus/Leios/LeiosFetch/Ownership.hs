@@ -62,7 +62,6 @@ import Ouroboros.Consensus.Leios.TxCache.API
   , bucketTxArrival
   , evictOlderThan
   , insertBody
-  , packEndorserBlock
   )
 import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
@@ -1012,7 +1011,7 @@ delayedCertifiedNotification = do
     await
       =<< writeEbBody writer source body Map.empty (Map.fromList (zip [0 ..] (map leiosTxBytes txs)))
   assertM "warm source did not commit" (receipt == BodyPresent (Set.fromList [0, 1]))
-  _ <- insertBody cache source (packEndorserBlock body)
+  _ <- insertBody cache source body
   let landed =
         [ MkLandedTx off h size (TxInserted ())
         | (off, (h, size)) <- zip [0 ..] (endorserBlockReferences body)
@@ -1320,7 +1319,7 @@ announcementRetention = do
       other = point{pointEbHash = UnsafeHash (SBS.replicate 32 77)}
       valid n = validAt other{pointSlotNo = pointSlotNo point + fromIntegral n} n
       cache = lfcTxCache (lfkContext kernel)
-  void $ insertBody cache point (packEndorserBlock eb)
+  void $ insertBody cache point eb
   withLeiosFetchWorkers kernel $ do
     forM_ [1 .. 129] $ \n -> atomically (accept kernel announcements (valid n)) >>= assertM "first announcement rejected"
     waitMetadata kernel (valid 129)
