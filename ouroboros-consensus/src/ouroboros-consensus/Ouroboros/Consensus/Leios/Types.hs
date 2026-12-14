@@ -126,7 +126,8 @@ import Control.Monad (when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Foldable (foldl', toList)
+import Data.Foldable (toList)
+import qualified Data.Foldable as Foldable
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
@@ -560,7 +561,11 @@ leiosEbByteSizes :: EndorserBlock -> LeiosEbByteSizes SizeActual
 leiosEbByteSizes eb =
   MkLeiosEbByteSizes
     (encodeEndorserBlockSize eb)
-    (foldl' (\largest (_txHash, size) -> max largest (fromIntegral size)) 0 (endorserBlockReferences eb))
+    ( Foldable.foldl'
+        (\largest (_txHash, size) -> max largest (fromIntegral size))
+        0
+        (endorserBlockReferences eb)
+    )
     (sum [fromIntegral size | (_txHash, size) <- endorserBlockReferences eb])
 
 -- | 'id', to fix the index where a 'LeiosEbByteSizes' is built and nothing else
