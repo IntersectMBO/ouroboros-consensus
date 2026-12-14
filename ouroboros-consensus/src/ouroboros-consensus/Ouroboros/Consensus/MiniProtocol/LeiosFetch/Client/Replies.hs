@@ -856,7 +856,8 @@ settleForgedEb ::
 settleForgedEb ctx point eb now version written = do
   labelThisThread "LeiosFetch.settleForgedEb"
   receipt <- await written
-  (confirmed, acquired) <- modifyMVar lfcOutstanding $ \outstanding ->
+  -- Mask notification and state installation together, as in 'settleBody'.
+  (confirmed, acquired) <- modifyMVarMasked lfcOutstanding $ \outstanding ->
     -- Check the current logical lifetime before classifying confirmation. A
     -- pruned receipt cannot recreate work or publish locations, even if partial.
     -- Election focus controls network selection, not a locally owned forge.
@@ -878,7 +879,14 @@ settleForgedEb ctx point eb now version written = do
                     ageAt now $ maybe SNothing ebStateOnset $ Map.lookup point (ebState outstanding)
                   (notifications, traces) = case toEmit of
                     Just EmittedNothing ->
-                      ( [AcquiredEb point (encodeEndorserBlockSize eb), AcquiredEbTxs point]
+                      (
+                        [ AcquiredEb
+                            point
+                            (encodeEndorserBlockSize eb)
+                            (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+                            AcquiredForged
+                        , AcquiredEbTxs point
+                        ]
                       ,
                         [ TraceLeiosFetchClientBlockAcquired point age
                         , TraceLeiosFetchClientBlockTxsAcquired point age

@@ -128,6 +128,8 @@ instance
     TraceLeiosFetchClientBlockTxSources{} -> []
     TraceLeiosFetchClientBlockAcquired{} -> []
     TraceLeiosFetchClientBlockTxsAcquired{} -> []
+    TraceLeiosFetchClientClosureSummary{} -> []
+    TraceLeiosFetchClientPolicy{} -> []
    where
     arrivalMetrics prefix (MkFetchArrivalBytes invalid evicted good extra) =
       [ CounterM (prefix <> "InvalidBytes") (Just (fromIntegral invalid))

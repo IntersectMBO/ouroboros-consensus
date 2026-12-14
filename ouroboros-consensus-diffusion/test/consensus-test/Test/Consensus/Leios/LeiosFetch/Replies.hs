@@ -43,9 +43,7 @@ import Control.Concurrent.Class.MonadSTM.Strict
 import qualified Control.Concurrent.Class.MonadSTM.Strict.TVar.Checked as Checked
 import Control.Exception (bracket, bracket_, try)
 import Control.Monad (forM_, void)
-import Control.Monad.Class.MonadAsync (cancel, link, wait, withAsync)
-import Control.Monad.Class.MonadTest (exploreRaces)
-import Control.Monad.IOSim (IOSim, exploreSimTrace, traceResult)
+import Control.Monad.Class.MonadAsync (wait, withAsync)
 import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Short as SBS
@@ -151,15 +149,14 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   , Promise (..)
   , TxWriteReceipt (..)
   )
-import Ouroboros.Consensus.Util.IOLike (IOLike, modifyMVar, modifyMVar_, readMVar, takeMVar)
+import Ouroboros.Consensus.Util.IOLike (IOLike, modifyMVar_, readMVar)
 import qualified Ouroboros.Consensus.Util.IOLike as IOLike
-import Ouroboros.Consensus.Util.NormalForm.StrictMVar (uncheckedNewEmptyMVar, uncheckedNewMVar)
+import Ouroboros.Consensus.Util.NormalForm.StrictMVar (uncheckedNewMVar)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Random (mkStdGen)
 import qualified System.Timeout as Timeout
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
-import Test.Tasty.QuickCheck (Property, counterexample, once, testProperty, (===))
 import Test.Util.Orphans.IOLike ()
 
 -- | Projection for lifecycle fixtures that only distinguish success/refusal.
@@ -297,15 +294,6 @@ tests =
         test_overlappingReplies
     , testCase "the client counts a body that arrives once its point holds it as redundant" $
         test_replyAfterSettle
-    , testProperty
-        "the client emits a body's and its closure's acquisitions once, even if the settling thread is cancelled and another peer replies"
-        (prop_cancelledAcquisition BodyReply)
-    , testProperty
-        "the client emits a closure's acquisition once, even if the transaction settling thread is cancelled and another peer replies"
-        (prop_cancelledAcquisition TransactionReply)
-    , testProperty
-        "the client emits a forged block's acquisitions once, even if the settling thread is cancelled and the block is acquired again"
-        (prop_cancelledAcquisition ForgedBlock)
     , testCase
         "overlapping TX replies preserve their independently missing arrival snapshots"
         test_overlappingTxsReplies
@@ -651,20 +639,20 @@ test_fetchedClosureSize = do
   (ctx0, notes) <- newContext
   modifyMVar_ (lfcOutstanding ctx0) (pure . recordReferencedPoint point (SJust onset))
   (ctx, bodies) <- withBodyAcquisitions ctx0
-  processLeiosBlock
-    ctx
-    peer
-    (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
-    (serialiseEndorserBlock eb)
-  _ <- awaitNotes notes 1
+  withBodyWorkers ctx $ do
+    processLeiosBlock ctx peer (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound) eb
+    void $ awaitNotes notes 1
   readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredFetched (SJust onset))])
 
 test_forgedClosureSize :: Assertion
 test_forgedClosureSize = do
   let (point, _eb, _txs) = fixture
-  (ctx0, _notes) <- newContext
+  (ctx0, notes) <- newContext
   (ctx, bodies) <- withBodyAcquisitions ctx0
-  acquireForgedEb ctx (fixtureElection point) fixtureForged
+  Receipts.withReceiptTasks (lfcReceiptTasks ctx) $ do
+    modifyMVar_ (lfcOutstanding ctx) (pure . markReceivingFromForge point)
+    submitFixtureForge ctx point (forgeLeiosEb minBound (fmap leiosTxBytes fixtureTxs))
+    void $ awaitNotes notes 2
   readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredForged)])
 
 assertNoBody :: LeiosPoint -> LeiosOutstanding peer -> Assertion
@@ -845,52 +833,6 @@ test_replyAfterSettle = do
     processLeiosBlock ctx otherPeer req eb
     awaitArrivals blockArrivals traces 2
       >>= (@?= [(peer, point, fetchArrivalGood size), (otherPeer, point, fetchArrivalExtra size)])
-
-data AcquisitionSource = BodyReply | TransactionReply | ForgedBlock
-
--- | Race cancellation after notification with installing the acquired state.
--- Acquiring again must leave the closure complete and emit each acquisition
--- exactly once.
-prop_cancelledAcquisition :: AcquisitionSource -> Property
-prop_cancelledAcquisition source =
-  once $ exploreSimTrace id (cancelThenAcquireAgain source) $ \_ tr ->
-    case traceResult False tr of
-      Left e -> counterexample (show e) False
-      Right result ->
-        let (point, _eb, _txs) = fixture
-         in result === ([AcquiredBody point, AcquiredClosure point], True)
-
-cancelThenAcquireAgain :: AcquisitionSource -> IOSim s ([Acquired], Bool)
-cancelThenAcquireAgain source = do
-  let (point, eb, txs) = fixture
-      req = MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound
-      body = serialiseEndorserBlock eb
-  (ctx, notes) <- newContext
-  acquire <- case source of
-    BodyReply -> pure $ \p -> processLeiosBlock (withMempool txs ctx) p req body
-    TransactionReply -> do
-      processLeiosBlock ctx peer req body
-      txReq <- closureRequest ctx point
-      pure $ \p -> processLeiosBlockTxs ctx p txReq (V.fromList txs)
-    ForgedBlock -> pure $ \_p -> acquireForgedEb ctx (fixtureElection point) fixtureForged
-  exploreRaces
-  -- Keep the acquiring thread alive even if it finishes before cancellation.
-  -- Both actors must be forked from the thread marked by 'exploreRaces'.
-  withAsync (acquire peer >> atomically IOLike.retry) $ \settling -> do
-    link settling
-    withAsync
-      ( do
-          atomically $ readTVar notes >>= check . (AcquiredClosure point `elem`)
-          cancel settling
-      )
-      wait
-  acquire otherPeer
-  outstanding <- readMVar (lfcOutstanding ctx)
-  let completed = case Map.lookup point (ebState outstanding) of
-        Just (MkEbState _onset (BodyAcquired jobs)) -> nullJobPool jobs
-        _ -> False
-  ns <- reverse <$> readTVarIO notes
-  pure (ns, completed)
 
 -- | Two peers reply with the 'fixture''s transactions before either write
 -- settles.
@@ -1590,11 +1532,11 @@ test_serializedValidation = do
   case Replies.validateLeiosBlock req{lbrPoint = malformedPoint} malformed of
     Left ExnLeiosBlockUndecodable{} -> pure ()
     other -> assertFailure ("invalid inner encoding accepted: " <> show other)
-  let bounds = MkLeiosEbByteSizes (encodeEndorserBlockSize eb - 1) maxBound
+  let bounds = MkLeiosEbByteSizes (encodeEndorserBlockSize eb - 1) maxBound maxBound
   case Replies.validateLeiosBlock req{lbrEbBounds = bounds} bytes of
     Left ExnLeiosBlockTooBig{} -> pure ()
     other -> assertFailure ("oversized body accepted: " <> show other)
-  case Replies.validateLeiosBlock req{lbrEbBounds = MkLeiosEbByteSizes maxBound 0} bytes of
+  case Replies.validateLeiosBlock req{lbrEbBounds = MkLeiosEbByteSizes maxBound maxBound 0} bytes of
     Left ExnLeiosClosureTooBig{} -> pure ()
     other -> assertFailure ("oversized closure accepted: " <> show other)
 

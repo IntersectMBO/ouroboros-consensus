@@ -184,7 +184,7 @@ makeFixture elections variants peerCount jobs mode stride = do
       bodyCount = if density==1 then variants else elections*variants
       bodies = [mkEndorserBlock (refs ++ [(txhash (jobs+v+1),extraKnownRefBytes) | v>0 || density>1]) | v<-[0..bodyCount-1]]
       bodyMap = IM.fromList (zip [0..] bodies)
-      limits = MkLeiosEbByteSizes 600000 12000000
+      limits = MkLeiosEbByteSizes 600000 maxBound 12000000
       mkPoint e v = MkLeiosPoint (SlotNo (fromIntegral (slotFor e))) (endorserBlockHash (bodyMap IM.! (if density==1 then v else (e-1)*variants+v)))
       pool = J.mkJobPool 20000 20000 (IM.fromList (zip [0..] refs))
       keys = [mkPoint e v | e <- [1..elections], v <- [0..variants-1]]
@@ -286,7 +286,7 @@ prepareMixed elections peers inputRefs mode spec f = do
       shapeOffers offered=M.foldlWithKey' (\acc point _->case policyFor point of
         KeepOffers->acc
         AbsentOffers->M.delete point acc
-        _->M.insert point (D.MkPeerOffer (SJust (MkLeiosEbByteSizes 600000 12000000)) (newHalf point)) acc)
+        _->M.insert point (D.MkPeerOffer (SJust (MkLeiosEbByteSizes 600000 maxBound 12000000)) (newHalf point)) acc)
         offered (D.ebState (current f))
       shapedOffers=onlySources (if changedPolicies then M.map shapeOffers (offers f) else offers f)
       toOld (D.MkPeerOffer bounds halves)=Old.MkPeerOffer bounds $ case halves of

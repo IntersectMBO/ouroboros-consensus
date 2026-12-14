@@ -147,6 +147,7 @@ validAt point branch =
       , llvVotePeriod = Milliseconds32 4000
       , llvDiffusionPeriod = Milliseconds32 1000
       , llvMaxEbBodySize = 5000
+      , llvMaxTxSize = maxBound
       , llvMaxEbTxsSize = 5000
       }
   config =

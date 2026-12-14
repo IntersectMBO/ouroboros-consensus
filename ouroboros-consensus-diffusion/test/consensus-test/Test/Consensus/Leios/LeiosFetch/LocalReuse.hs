@@ -204,7 +204,7 @@ testTraceFailure = bounded $ do
     MkLeiosBlockRequest
       point
       (encodeEndorserBlockSize eb)
-      (MkLeiosEbByteSizes maxBound maxBound)
+      (MkLeiosEbByteSizes maxBound maxBound maxBound)
 
 testForgeBodyOwner :: IO ()
 testForgeBodyOwner = bounded $ do
@@ -258,7 +258,7 @@ testBodyIntegration = bounded $ forM_ [[], take 1 txs, txs] $ \localTxs -> do
     MkLeiosBlockRequest
       point
       (encodeEndorserBlockSize eb)
-      (MkLeiosEbByteSizes maxBound maxBound)
+      (MkLeiosEbByteSizes maxBound maxBound maxBound)
 
 testPreparationComparison :: IO ()
 testPreparationComparison = bounded $ forM_ [0, 100, 200] $ \overlap -> do
