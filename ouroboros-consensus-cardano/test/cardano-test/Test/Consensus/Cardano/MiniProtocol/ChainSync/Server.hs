@@ -8,14 +8,29 @@ module Test.Consensus.Cardano.MiniProtocol.ChainSync.Server (tests) where
 
 import Cardano.Ledger.BaseTypes (StrictMaybe (..))
 import qualified Cardano.Ledger.BaseTypes as SL (ProtVer (..))
+import Cardano.Ledger.Block (EbReferencesAnnouncement (..))
+import qualified Cardano.Ledger.Block as SL
+import Cardano.Ledger.Core (Tx, TxLevel (TopTx))
 import qualified Cardano.Ledger.Core as Core
+import Cardano.Ledger.Hashes (originalBytes)
+import qualified Cardano.Ledger.TxIn as SL (TxId)
+import Cardano.Protocol.Leios.BlockHeader
+  ( HeaderBody (..)
+  , HeaderBodyRaw (..)
+  , headerBody
+  , headerSig
+  , mkHeaderBody
+  )
+import qualified Cardano.Protocol.Leios.BlockHeader as Leios (Header (..))
 import qualified Codec.CBOR.Read as CBOR
 import qualified Codec.CBOR.Write as CBOR
 import Control.Exception (throwIO, try)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as Lazy
+import Data.Foldable (toList)
 import Data.List (find)
 import qualified Data.Map.Strict as Map
+import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Cardano.Block
 import Ouroboros.Consensus.Cardano.Node ()
@@ -33,17 +48,12 @@ import Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 import Ouroboros.Consensus.Storage.Serialisation (EncodeDisk (..))
 import Ouroboros.Network.Block (Serialised (..))
 import Test.Cardano.Ledger.Core.Arbitrary ()
+import Test.Cardano.Ledger.Dijkstra.Arbitrary
+  ( genSmallDijkstraCertBlockBody
+  , genSmallDijkstraTxsBlockBody
+  )
 import qualified Test.Consensus.Byron.Examples as Byron
 import qualified Test.Consensus.Cardano.Examples as Cardano
-import Test.Consensus.Cardano.SupportsLeios
-  ( bodyHashMatches
-  , firstExample
-  , genCertRb
-  , genEbTxs
-  , genLeiosRb
-  , serialisedEb
-  , txIdsOf
-  )
 import qualified Test.Consensus.Shelley.Examples as Shelley
 import Test.QuickCheck
 import Test.QuickCheck.Gen (unGen)
@@ -51,6 +61,7 @@ import Test.QuickCheck.Random (mkQCGen)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
+import Test.Util.Serialisation.Examples (Examples (..))
 
 tests :: TestTree
 tests =
@@ -326,3 +337,81 @@ dijkstraOnly gen =
 -- | The block as the ChainDB stores it.
 encode :: EncodeDisk blk blk => CodecConfig blk -> blk -> Serialised blk
 encode ccfg = Serialised . CBOR.toLazyByteString . encodeDisk ccfg
+
+-- | A CertRB in the form the node stores it: a certificate in its body and no
+-- transactions.
+genCertRb :: Gen (CardanoBlock StandardCrypto)
+genCertRb = genLeiosRb True SNothing
+
+-- | A Dijkstra block built on the example block's header, with the given
+-- certificate flag and announcement. Its body holds a certificate if the flag
+-- is set, and transactions otherwise.
+genLeiosRb ::
+  Bool ->
+  StrictMaybe EbReferencesAnnouncement ->
+  Gen (CardanoBlock StandardCrypto)
+genLeiosRb containsCert ann = do
+  body <-
+    if containsCert
+      then genSmallDijkstraCertBlockBody @DijkstraEra
+      else genSmallDijkstraTxsBlockBody @DijkstraEra
+  pure . BlockDijkstra . mkShelleyBlock $
+    SL.Block (Leios.Header (hb' body) (headerSig hdr)) body
+ where
+  SL.Block hdr _ = shelleyBlockRaw (firstExample Shelley.examplesDijkstra)
+  hb = headerBody hdr
+  hb' body =
+    mkHeaderBody (Proxy @DijkstraEra) $
+      HeaderBodyRaw
+        { hbrBlockNo = hbBlockNo hb
+        , hbrSlotNo = hbSlotNo hb
+        , hbrPrev = hbPrev hb
+        , hbrVk = hbVk hb
+        , hbrVrfVk = hbVrfVk hb
+        , hbrVrfRes = hbVrfRes hb
+        , hbrBodySize = hbBodySize hb
+        , hbrBodyHash = Core.hashBlockBody body
+        , hbrOCert = hbOCert hb
+        , hbrVersionInfo = hbVersionInfo hb
+        , hbrBlockBodyContainsLeiosCert = containsCert
+        , hbrEbReferencesAnnouncement = ann
+        }
+
+-- | 1 to 5 small transactions, in order.
+genEbTxs :: Gen [Tx TopTx DijkstraEra]
+genEbTxs = do
+  n <- choose (1, 5)
+  (concat <$> vectorOf n (resize 5 genTxs)) `suchThat` (not . null)
+ where
+  genTxs = toList . (^. Core.txSeqBlockBodyL) <$> genSmallDijkstraTxsBlockBody @DijkstraEra
+
+-- | An EB with these transactions, as the LeiosDB stores it.
+-- 'inlineEndorserBlockTxs' reads only the transactions, so the endorsement is
+-- left empty.
+serialisedEb :: [Tx TopTx DijkstraEra] -> SerialisedEndorserBlock
+serialisedEb txs =
+  MkSerialisedEndorserBlock
+    { serialisedEndorsement = Serialised mempty
+    , serialisedTransactions = map (MkLeiosTx . originalBytes) txs
+    }
+
+-- | The transaction IDs in a Dijkstra block's body, in order.
+txIdsOf :: CardanoBlock StandardCrypto -> [SL.TxId]
+txIdsOf = \case
+  BlockDijkstra blk ->
+    let SL.Block _ body = shelleyBlockRaw blk
+     in map Core.txIdTx (toList (body ^. Core.txSeqBlockBodyL))
+  _ -> []
+
+-- | Whether the body hash in the header matches the body.
+bodyHashMatches :: CardanoBlock StandardCrypto -> Bool
+bodyHashMatches = \case
+  BlockDijkstra blk ->
+    let SL.Block hdr body = shelleyBlockRaw blk
+     in Core.hashBlockBody body == hbBodyHash (headerBody hdr)
+  _ -> True
+
+firstExample :: Examples blk -> blk
+firstExample examples = case exampleBlock examples of
+  (_, blk) : _ -> blk
+  [] -> error "firstExample: no example block"
