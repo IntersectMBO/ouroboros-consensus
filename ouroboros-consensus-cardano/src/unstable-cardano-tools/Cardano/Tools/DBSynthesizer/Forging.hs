@@ -181,7 +181,7 @@ runForge epochSize_ nextSlot opts chainDB blockForging cfg genTxs = do
             withEarlyExit $ do
               (_, _, isLeader) <-
                 maybe exitEarly pure
-                  =<< lift (firstLeadingSlot nullTracer nullTracer cfg chainDB bf currentSlot currentSlot)
+                  =<< lift (firstLeadingSlot nullTracer nullTracer cfg chainDB bf currentSlot currentSlot currentSlot)
               forge
                 nullTracer
                 nullTracer

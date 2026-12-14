@@ -1485,10 +1485,11 @@ instance
   ) =>
   LogFormatting (TraceForgeEvent blk)
   where
-  forMachine _dtal (TraceStartLeadershipCheck slotNo) =
+  forMachine _dtal (TraceStartLeadershipCheck slotNo currentSlot) =
     mconcat
       [ "kind" .= String "TraceStartLeadershipCheck"
       , "slot" .= toJSON (unSlotNo slotNo)
+      , "currentSlot" .= toJSON (unSlotNo currentSlot)
       ]
   forMachine dtal (TraceSlotIsImmutable slotNo tipPoint tipBlkNo) =
     mconcat
@@ -1680,8 +1681,11 @@ instance
       , "blockSize" .= toJSON (getSizeInBytes $ estimateBlockSize (getHeader blk))
       ]
 
-  forHuman (TraceStartLeadershipCheck slotNo) =
-    "Checking for leadership in slot " <> showT (unSlotNo slotNo)
+  forHuman (TraceStartLeadershipCheck slotNo currentSlot) =
+    "Checking for leadership in slot "
+      <> showT (unSlotNo slotNo)
+      <> ", current slot "
+      <> showT (unSlotNo currentSlot)
   forHuman (TraceSlotIsImmutable slotNo immutableTipPoint immutableTipBlkNo) =
     "Couldn't forge block because current slot is immutable: "
       <> "immutable tip: "
@@ -1825,7 +1829,7 @@ instance
                   0
               ]
         )
-  asMetrics (TraceStartLeadershipCheck _slot) =
+  asMetrics (TraceStartLeadershipCheck _slot _currentSlot) =
     [CounterM "Forge.about-to-lead" Nothing]
   asMetrics (TraceSlotIsImmutable _slot _tipPoint _tipBlkNo) =
     [CounterM "Forge.slot-is-immutable" Nothing]
@@ -1992,8 +1996,11 @@ instance MetaTrace (TraceForgeEvent blk) where
   metricsDocFor _ = []
 
   documentFor (Namespace _ ["StartLeadershipCheck"]) =
-    Just
-      "Start of the leadership check."
+    Just $
+      mconcat
+        [ "Start of the leadership check. The slot is the slot for which we check"
+        , " leadership, which can be ahead of the current slot."
+        ]
   documentFor (Namespace _ ["SlotIsImmutable"]) =
     Just $
       mconcat

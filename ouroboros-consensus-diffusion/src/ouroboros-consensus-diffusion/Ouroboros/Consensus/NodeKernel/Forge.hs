@@ -156,7 +156,7 @@ runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leio
   -- Forge in the first slot from this one on that the node leads, within the
   -- lead time after the current slot.
   lookAhead from current =
-    leadingSlotBetween (max from current) (current + leadSlots) >>= \case
+    leadingSlotBetween current (max from current) (current + leadSlots) >>= \case
       Nothing -> do
         next <- atomically $ waitForSlot btime (current + 1)
         lookAhead (current + leadSlots + 1) next
@@ -505,10 +505,14 @@ firstLeadingSlot ::
   TopLevelConfig blk ->
   ChainDB m blk ->
   BlockForging m blk ->
+  -- | The current slot, for the traces.
   SlotNo ->
+  -- | The first slot to check.
+  SlotNo ->
+  -- | The last slot to check.
   SlotNo ->
   m (Maybe (SlotNo, RelativeTime, IsLeader (BlockProtocol blk)))
-firstLeadingSlot forgeEventTracer forgeStateInfoTracer cfg chainDB blockForging from to = do
+firstLeadingSlot forgeEventTracer forgeStateInfoTracer cfg chainDB blockForging current from to = do
   st <- atomically $ ChainDB.getCurrentLedger chainDB
   let forecast = ledgerViewForecastAt (configLedger cfg) (ledgerState st)
       onset slot =
@@ -527,7 +531,7 @@ firstLeadingSlot forgeEventTracer forgeStateInfoTracer cfg chainDB blockForging 
       checkInTurn = \case
         [] -> pure Nothing
         (slot, ticked) : rest -> do
-          trace $ TraceStartLeadershipCheck slot
+          trace $ TraceStartLeadershipCheck slot current
           checkShouldForge blockForging stateInfoTracer cfg slot ticked >>= \case
             ShouldForge isLeader -> do
               trace $ TraceNodeIsLeader slot

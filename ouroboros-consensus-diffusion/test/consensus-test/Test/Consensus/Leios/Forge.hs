@@ -154,7 +154,7 @@ prop_slowTick slowTick@SlowTick{tickTime} =
                     ]
                       === concat [[Started slot, Led slot] | (slot, _) <- forgedAt]
                   , [ slot
-                    | (time, TraceStartLeadershipCheck slot) <- events
+                    | (time, TraceStartLeadershipCheck slot _) <- events
                     , slot > 0
                     , time < slotOnset (pred slot)
                     ]
@@ -233,7 +233,7 @@ data Check = Started SlotNo | Led SlotNo | NotLed SlotNo | Other String
 
 checkOf :: TraceForgeEvent Blk -> Check
 checkOf = \case
-  TraceStartLeadershipCheck slot -> Started slot
+  TraceStartLeadershipCheck slot _ -> Started slot
   TraceNodeIsLeader slot -> Led slot
   TraceNodeNotLeader slot -> NotLed slot
   event -> Other (takeWhile (/= ' ') (show event))

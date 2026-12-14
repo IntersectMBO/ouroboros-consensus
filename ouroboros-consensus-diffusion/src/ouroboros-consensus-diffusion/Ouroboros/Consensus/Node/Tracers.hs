@@ -323,9 +323,11 @@ showTracers tr =
 -- >  TraceAdoptedBlock
 data TraceForgeEvent blk
   = -- | Start of the leadership check
-    --
-    -- We record the current slot number.
-    TraceStartLeadershipCheck SlotNo
+    TraceStartLeadershipCheck
+      -- | The slot for which we check leadership.
+      SlotNo
+      -- | The current slot.
+      SlotNo
   | -- | Leadership check failed: the tip of the ImmutableDB inhabits the
     -- current slot
     --
@@ -349,11 +351,12 @@ data TraceForgeEvent blk
     --
     -- This can only happen if the system is under heavy load.
     --
-    -- We record both the current slot number as well as the slot number of the
-    -- block at the tip of the chain.
-    --
     -- See also <https://github.com/IntersectMBO/ouroboros-network/issues/1462>
-    TraceBlockFromFuture SlotNo SlotNo
+    TraceBlockFromFuture
+      -- | The current slot.
+      SlotNo
+      -- | The slot of the block at the tip of the chain.
+      SlotNo
   | -- | Leadership check failed: we were unable to get the ledger state for the
     -- point of the block we want to connect to
     --
@@ -401,10 +404,16 @@ data TraceForgeEvent blk
     -- to connect the new block to.
     TraceForgeTickedLedgerState SlotNo (Point blk)
   | -- | We acquired a mempool snapshot.
-    --
-    -- We record the the point of the state we are starting from (ie the point
-    -- from 'TraceLedgerState') and point the mempool had most last synced wrt.
-    TraceForgingMempoolSnapshot SlotNo (Point blk) (ChainHash blk) SlotNo
+    TraceForgingMempoolSnapshot
+      -- | The slot of the block.
+      SlotNo
+      -- | The point of the state we are starting from (ie the point from
+      -- 'TraceLedgerState').
+      (Point blk)
+      -- | The tip the mempool last synced with.
+      (ChainHash blk)
+      -- | The slot the mempool ticked that tip to.
+      SlotNo
   | -- | We start preparing the block for this slot, on this tip.
     TraceStartPreparing SlotNo (Point blk)
   | -- | We selected the transactions of the block for this slot and of the
