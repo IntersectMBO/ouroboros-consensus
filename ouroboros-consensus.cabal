@@ -1425,6 +1425,7 @@ library diffusion
     Ouroboros.Consensus.Node.ExitPolicy
     Ouroboros.Consensus.Node.Genesis
     Ouroboros.Consensus.Node.GSM
+    Ouroboros.Consensus.Node.GSM.PeerState
     Ouroboros.Consensus.Node.Recovery
     Ouroboros.Consensus.Node.RethrowPolicy
     Ouroboros.Consensus.Node.Tracers
@@ -1462,8 +1463,10 @@ library diffusion
     random ^>=1.3,
     resource-registry,
     safe-wild-cards ^>=1.0,
+    semialign,
     serialise,
     text,
+    these,
     time,
     transformers,
     typed-protocols:{stateful, typed-protocols} ^>=1.2.2,
@@ -1603,6 +1606,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Genesis.TestSuite.SmallKey
     Test.Consensus.Genesis.TestSuite.SmallKey.Tests
     Test.Consensus.GSM
+    Test.Consensus.GSM.PeerState
     Test.Consensus.HardFork.Combinator
     Test.Consensus.HardFork.Combinator.A
     Test.Consensus.HardFork.Combinator.B

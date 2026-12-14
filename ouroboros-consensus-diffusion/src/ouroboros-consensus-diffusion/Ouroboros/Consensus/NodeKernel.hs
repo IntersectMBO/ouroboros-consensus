@@ -60,6 +60,7 @@ import Data.Hashable (Hashable)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import Data.Maybe.Strict (StrictMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -164,6 +165,7 @@ import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
 import Ouroboros.Consensus.Node.GSM (GsmNodeKernelArgs (..))
 import qualified Ouroboros.Consensus.Node.GSM as GSM
+import Ouroboros.Consensus.Node.GSM.PeerState (gsmPeerIsIdle, maybeChainSyncState, mkGsmPeerStates)
 import Ouroboros.Consensus.Node.Genesis
   ( GenesisNodeKernelArgs (..)
   , LoEAndGDDConfig (..)
@@ -437,26 +439,31 @@ initNodeKernel
               GSM.GsmView
                 { GSM.antiThunderingHerd = Just gsmAntiThunderingHerd
                 , GSM.getCandidateOverSelection = do
-                    weights <- ChainDB.getPerasWeightSnapshot chainDB
-                    pure $ \(headers, _lst) state ->
-                      case AF.intersectionPoint headers (csCandidate state) of
-                        Nothing -> GSM.CandidateDoesNotIntersect
-                        Just{} ->
-                          GSM.WhetherCandidateIsBetter $ -- precondition requires intersection
-                            shouldSwitch
-                              ( preferAnchoredCandidate
-                                  (configBlock cfg)
-                                  (forgetFingerprint weights)
-                                  headers
-                                  (csCandidate state)
-                              )
-                , GSM.peerIsIdle = csIdling
+                    weights <- forgetFingerprint <$> ChainDB.getPerasWeightSnapshot chainDB
+                    pure $ \(headers, _lst) peerState -> do
+                      case csCandidate <$> maybeChainSyncState peerState of
+                        Just candidate
+                          -- The candidate does not intersect with our current chain.
+                          -- This is a precondition for 'WhetherCandidateIsBetter'.
+                          | isNothing (AF.intersectionPoint headers candidate) ->
+                              GSM.CandidateDoesNotIntersect
+                          -- The candidate is better than our current chain.
+                          | shouldSwitch $ preferAnchoredCandidate (configBlock cfg) weights headers candidate ->
+                              GSM.WhetherCandidateIsBetter True
+                          -- The candidate is not better than our current chain.
+                          | otherwise ->
+                              GSM.WhetherCandidateIsBetter False
+                        Nothing ->
+                          -- We don't have an established ChainSync connection with this peer.
+                          -- We conservatively assume that its candidate is not better than ours.
+                          GSM.WhetherCandidateIsBetter False
+                , GSM.peerIsIdle = gsmPeerIsIdle
                 , GSM.durationUntilTooOld =
                     gsmDurationUntilTooOld
                       <&> \wd (_headers, lst) ->
                         GSM.getDurationUntilTooOld wd (getTipSlot lst)
                 , GSM.equivalent = (==) `on` (AF.headPoint . fst)
-                , GSM.getChainSyncStates = fmap cschState <$> cschcMap varChainSyncHandles
+                , GSM.getPeerStates = mkGsmPeerStates varChainSyncHandles varPerasCertDiffusionHandles
                 , GSM.getCurrentSelection = do
                     headers <- ChainDB.getCurrentChainWithTime chainDB
                     extLedgerState <- ChainDB.getCurrentLedger chainDB
