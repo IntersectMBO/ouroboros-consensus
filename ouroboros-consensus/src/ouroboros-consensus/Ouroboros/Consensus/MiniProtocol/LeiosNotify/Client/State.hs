@@ -30,7 +30,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   , pruneLeiosNotifyPeerState
   ) where
 
-import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId, Weight)
+import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId, Weight, resolveLeiosSeat)
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Control.Monad (foldM, when)
 import Control.Monad.Except (Except, ExceptT, liftEither, throwError, withExcept, withExceptT)
@@ -40,6 +40,7 @@ import qualified Data.Foldable as Foldable
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -120,7 +121,8 @@ data LeiosNotifyPeerState blk = MkLeiosNotifyPeerState
   -- ^ The announcing blocks this peer has sent, with their election slots, so
   -- that its votes can be held to them.
   , lnpsVotes :: !(Set (SlotNo, LeiosSeatId))
-  -- ^ The slots and seats this peer has sent votes for.
+  -- ^ The slots and seats this peer has sent votes for. Each seat exists in
+  -- its slot's committee, bounding the entries per slot by the committee size.
   }
   deriving stock Generic
 
@@ -382,7 +384,7 @@ data ExnLeiosNotifyInvalidVotes
       !RankingBlockHash
       -- | the election slot
       !SlotNo
-  | -- | An accepted vote turned out to be invalid.
+  | -- | An invalid vote.
     ExnLeiosInvalidVote
       -- | the vote
       !LeiosVote
@@ -449,8 +451,13 @@ leiosVoteWindow MkLeiosLedgerView{llvAnnouncementPeriod, llvVotePeriod, llvDiffu
 -- | Accept a peer's 'MsgLeiosVotes', or say why the peer must go; see
 -- 'ExnLeiosNotifyInvalidVotes'.
 --
--- This does not check a vote's seat or signature. The node's 'VoteState' will,
--- once per vote, unless copies arrive simultaneously, so a badly signed copy of
+-- This checks that each seat exists in its slot's committee before remembering
+-- it, bounding the peer's votes per slot even when the node's 'VoteState'
+-- ignores them. Repeats are rejected regardless of whether 'VoteState' added
+-- the first vote.
+--
+-- This does not check signatures. 'VoteState' checks those when adding a new
+-- vote, once unless copies arrive simultaneously, so a badly signed copy of
 -- a vote the node already has costs it only the bytes; see
 -- 'ExnLeiosInvalidVote'.
 checkLeiosVotes ::
@@ -501,6 +508,8 @@ checkLeiosVotes cfg skew immLedger now votes st0 =
       throwError (ExnLeiosVoteTooEarly rbHash slot age)
     when (now > addRelTime voteLateGrace (voteUntil window)) $
       throwError (ExnLeiosVoteTooLate rbHash slot age)
+    when (isNothing (resolveLeiosSeat llvCommittee seat)) $
+      throwError (ExnLeiosInvalidVote vote slot SeatNotResolvable)
     pure
       ( st{lnpsVotes = Set.insert (slot, seat) (lnpsVotes st)}
       , MkAcceptedVote
