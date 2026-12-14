@@ -90,13 +90,8 @@ class BlockSupportsLeios blk where
   -- The header stays the same, so its body hash and body size don't match the
   -- body.
   --
-  -- The transactions are decoded in the era of the block: an endorser block
-  -- is always certified in the same era it was announced in. The protocol
-  -- makes sure of it: crossing an era boundary marks a pending announcement
-  -- as @AnnouncedInPreviousEra@ (the @TranslateProto@ instance of @Praos2@),
-  -- and a header that then sets its certificate bit is invalid
-  -- (@LeiosCertWithoutAnnouncement@). The @Praos2@ tests in @protocol-test@
-  -- check both.
+  -- The transactions are decoded in the block's era: an endorser block is
+  -- always certified in the era it was announced in.
   --
   -- By default this returns 'Left', which suits block types that have no
   -- endorser blocks.

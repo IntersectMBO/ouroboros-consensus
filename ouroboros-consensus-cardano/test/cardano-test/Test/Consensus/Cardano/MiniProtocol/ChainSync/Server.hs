@@ -115,7 +115,6 @@ test_notCertRb = do
       (\_ -> throwIO $ userError "a header was looked up")
       noResolver
       (blockPoint announcer)
-      (blockPoint blk)
       (getHeader blk)
       notBytes
   got @?= notBytes
@@ -181,7 +180,6 @@ prop_clientDecodesCertRb =
           (headersOf [BlockDijkstra announcer])
           (resolveTo (serialisedEb ebTxs))
           (blockPoint (BlockDijkstra announcer))
-          (blockPoint certRb)
           (getHeader certRb)
           (encode Cardano.codecConfig certRb)
       pure $
@@ -235,7 +233,6 @@ send resolveEb prev blk =
     (headersOf [announcer, plain])
     resolveEb
     prev
-    (blockPoint blk)
     (getHeader blk)
 
 -- | A header lookup that finds the headers of these blocks, and no others.

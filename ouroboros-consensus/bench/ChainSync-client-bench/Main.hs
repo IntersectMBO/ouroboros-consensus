@@ -171,7 +171,7 @@ oneBenchRun
       chainSyncServerForFollower
         nullTracer
         (readTVar varServerTip)
-        (\_ _ -> pure)
+        (\_ -> pure)
         follower
 
 -----

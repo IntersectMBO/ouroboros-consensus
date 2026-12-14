@@ -94,15 +94,15 @@ chainSyncHeadersServer ::
   Follower m blk (WithPoint blk (SerialisedHeader blk)) ->
   ChainSyncServer (SerialisedHeader blk) (Point blk) (Tip blk) m ()
 chainSyncHeadersServer tracer chainDB flr =
-  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) (\_ _ -> pure) flr
+  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) (\_ -> pure) flr
 
 -- | Chain Sync Server for blocks for a given 'ChainDB'.
 --
 -- The local node-to-client protocol uses the chain sync mini-protocol with
 -- chains of full blocks (rather than a header \/ body split).
 --
--- Each block is sent as 'inlineCertifiedEbTxs' prepares it, which says what is
--- sent and when it throws.
+-- A CertRB is sent with its endorser block's transactions; see
+-- 'inlineCertifiedEbTxs'.
 chainSyncBlocksServer ::
   forall m blk.
   ( IOLike m
@@ -123,7 +123,7 @@ chainSyncBlocksServer tracer chainDB bcfg ccfg lookupEb =
   chainSyncServerForFollower
     tracer
     (ChainDB.getCurrentTip chainDB)
-    (\prev pt (hdr, stored) -> inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev pt hdr stored)
+    (\prev (hdr, stored) -> inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev hdr stored)
  where
   getHeaderAt = ChainDB.getBlockComponent chainDB GetHeader
 
@@ -158,12 +158,10 @@ inlineCertifiedEbTxs ::
   LookupEndorserBlock m ->
   -- | The point of the block before this one.
   Point blk ->
-  -- | The point of this block.
-  Point blk ->
   Header blk ->
   Serialised blk ->
   m (Serialised blk)
-inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev pt hdr stored
+inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev hdr stored
   | not (containsLeiosCert bcfg hdr) = pure stored
   | otherwise = do
       prevHdr <- withOrigin (pure Nothing) getHeaderAt (pointToWithOriginRealPoint prev)
@@ -178,7 +176,7 @@ inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev pt hdr stored
       pure . Serialised . CBOR.toLazyByteString $ encodeDisk ccfg certRb
  where
   failWith :: CertRbWithoutEbTxsReason -> m a
-  failWith = throwIO . CertRbWithoutEbTxs pt
+  failWith = throwIO . CertRbWithoutEbTxs (headerPoint hdr)
 
   decodeStored :: Serialised blk -> Either DecoderError blk
   decodeStored (Serialised bytes) =
@@ -237,16 +235,16 @@ data CertRbWithoutEbTxsReason
 -- All the hard work is done by the 'Follower's provided by the 'ChainDB'.
 --
 -- Each block is prepared before it is sent. The preparation gets the point sent
--- before the block (the last block sent, or the point rolled back to) and the
--- block's own point. A follower moved by an intersection always rolls back
--- next, so that point is always the block's predecessor.
+-- before the block: the last block sent, or the point rolled back to. A
+-- follower moved by an intersection always rolls back next, so that point is
+-- always the block's predecessor.
 chainSyncServerForFollower ::
   forall m blk b c.
   IOLike m =>
   Tracer m (TraceChainSyncServerEvent blk) ->
   STM m (Tip blk) ->
-  -- | Prepares a block, given the point before it and its own point.
-  (Point blk -> Point blk -> b -> m c) ->
+  -- | Prepares a block, given the point before it.
+  (Point blk -> b -> m c) ->
   Follower m blk (WithPoint blk b) ->
   ChainSyncServer c (Point blk) (Tip blk) m ()
 chainSyncServerForFollower tracer getCurrentTip prepare flr =
@@ -296,7 +294,7 @@ chainSyncServerForFollower tracer getCurrentTip prepare flr =
     m (ServerStNext c (Point blk) (Tip blk) m ())
   sendNext prev mkTraceEvent tip = \case
     AddBlock (WithPoint b pt) -> do
-      c <- prepare prev pt b
+      c <- prepare prev b
       pure $ SendMsgRollForward c tip (traceThenIdle pt)
     RollBack pt -> pure $ SendMsgRollBackward pt tip (traceThenIdle pt)
    where
