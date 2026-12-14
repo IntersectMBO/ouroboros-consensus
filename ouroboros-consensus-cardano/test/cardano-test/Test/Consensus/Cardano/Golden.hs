@@ -57,4 +57,5 @@ instance
   toGoldenDirectory (queryVersion, blockVersion) =
     show queryVersion </> case blockVersion of
       CardanoNodeToClientVersion19 -> "CardanoNodeToClientVersion19"
+      CardanoNodeToClientVersion20 -> "CardanoNodeToClientVersion20"
       _ -> error $ "Unknown version: " <> show blockVersion

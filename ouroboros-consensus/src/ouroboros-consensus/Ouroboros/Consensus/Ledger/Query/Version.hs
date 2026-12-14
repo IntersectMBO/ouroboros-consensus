@@ -18,3 +18,4 @@ data QueryVersion
 nodeToClientVersionToQueryVersion :: NodeToClientVersion -> QueryVersion
 nodeToClientVersionToQueryVersion x = case x of
   NodeToClientV_23 -> QueryVersion3
+  NodeToClientV_24 -> QueryVersion3
