@@ -70,7 +70,6 @@ import Ouroboros.Consensus.HeaderValidation (HeaderWithTime)
 import Ouroboros.Consensus.Ledger.Abstract (EmptyMK)
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Peras (PerasState (..))
-import Ouroboros.Consensus.Leios.Types (SerialisedEndorserBlock (..))
 import Ouroboros.Consensus.Peras.Cert.Inclusion
   ( PerasCertInclusionView
   , mkPerasCertInclusionView
@@ -105,7 +104,8 @@ import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.LeiosDB.API
-  ( LeiosDbReader (..)
+  ( LeiosDbReader
+  , lookupEndorserBlock
   )
 import qualified Ouroboros.Consensus.Storage.PerasCertDB as PerasCertDB
 import Ouroboros.Consensus.Storage.PerasCertDB.API
@@ -569,11 +569,9 @@ getKnownEndorserBlock ::
   proxy blk ->
   LeiosDbReader m ->
   ResolveEndorserBlock m
-getKnownEndorserBlock _ reader point = do
-  body <- lookupEbBody reader point
-  txs <- lookupEbClosure reader point
-  maybe (throwIO $ ChainDbMissingEndorserBlock @blk point) pure $
-    MkSerialisedEndorserBlock <$> body <*> txs
+getKnownEndorserBlock _ reader point =
+  lookupEndorserBlock reader point
+    >>= maybe (throwIO $ ChainDbMissingEndorserBlock @blk point) pure
 
 -- | Wrapper around 'getAnyBlockComponent' for blocks we know should exist.
 --
