@@ -43,13 +43,12 @@ if os (windows)
 constraints:
   tasty <1.5.4,
 
--- TEMP: cardano-ledger#6226, type-level BLS proof of possession, and the
--- cardano-base it pins.
+-- cardano-ledger leios-main: master with #6226, and cardano-base master.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-1Vg2HATbgEp2PUktnfXuQD09vdhFu0YBlxg3eVy2plo=
-  tag: ed210768ede6fe807a3f0338b6c223ae9f44029a
+  --sha256: sha256-a3JiXrbWpjYy5Hoj1c58zlFx5knxYfhNfImjhKn34Qs=
+  tag: 5c12db1f993fff4c4428924b4d90fbe8b722ad38
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
@@ -74,13 +73,13 @@ source-repository-package
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-base
-  tag: 8fc9b8199ce6f7c480a33bad973f8bde1d34ab28
-  --sha256: sha256-Xmsk+N+HmDaKVXPvlLwwXpj5NUa5gkSCs/3Qb9D+YjI=
+  tag: 0e09588551fc519720cba17d1016c2f25666aff6
+  --sha256: sha256-TA3c9D4YPWzNE7HF/xNe7o2nEk7V5mo2jS5tdVo/iV4=
   subdir:
     cardano-crypto-class
     cardano-crypto-leios
 
--- TEMP: cardano-keys release-node-11.3, which builds against cardano-crypto-class 2.7.
+-- cardano-keys leios-main: release-node-11.3, which builds against cardano-crypto-class 2.7.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-keys
@@ -88,15 +87,27 @@ source-repository-package
   --sha256: sha256-rwH4hr5LOgLTYlj8cUULhRaltd2FA5sajtv7qRFxVtw=
   subdir: cardano-keys
 
--- Points to cardano-config release-node-11.3, which builds against ouroboros-network 3.0.0.0
+-- cardano-config leios-main: main with release-node-11.3, #48 and #50.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-config
-  --sha256: sha256-ecSbL1XgfXY8ew9dnVimUwRjPEEaiYAJ3sblPWqly4I=
-  tag: e50871837e949b37084e930c9bf48213765263ad
+  --sha256: sha256-3mfBUAWXMC+Fzf4aeogTsU0EwcmOSY01ah+cIjaAYTY=
+  tag: 7b62f49b2def9b9f9feb88cfe3aa2d5826833302
+
+-- ouroboros-network leios-main: main with the egress scheduler (#5473) and the
+-- progress driver of the Leios fetch policy (#5477).
+source-repository-package
+  type: git
+  location: https://github.com/IntersectMBO/ouroboros-network
+  tag: 610b560d8fb2a7c299c6d49ace3b22f6c2253e0a
+  --sha256: sha256-t3fQqITX0HR5EsDk9BH3yRTywkZLY1hvBatP9IpTZfU=
+  subdir:
+    ouroboros-network
+    cardano-diffusion
+    network-mux
 
 allow-newer:
-    -- TEMP: until cardano-config allows cardano-crypto-class 2.7.
+    -- Until cardano-config and kes-agent allow cardano-crypto-class 2.7.
     , cardano-config:cardano-crypto-class
     , kes-agent:cardano-crypto-class
     , cardano-keys:cardano-ledger-core
