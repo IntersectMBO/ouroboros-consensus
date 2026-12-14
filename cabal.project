@@ -43,12 +43,13 @@ if os (windows)
 constraints:
   tasty <1.5.4,
 
--- Points to cardano-ledger master after https://github.com/IntersectMBO/cardano-ledger/pull/6307
+-- TEMP: cardano-ledger#6226, type-level BLS proof of possession, and the
+-- cardano-base it pins.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-Sc1yjTp+kUxxiwjLb0mJtkxSdH9XL5D0fpiumOty41c=
-  tag: 75b521af870b8e1636e62f1d4ee9651128180795
+  --sha256: sha256-1Vg2HATbgEp2PUktnfXuQD09vdhFu0YBlxg3eVy2plo=
+  tag: ed210768ede6fe807a3f0338b6c223ae9f44029a
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
@@ -70,6 +71,23 @@ source-repository-package
     eras/conway/impl
     eras/dijkstra/impl
 
+source-repository-package
+  type: git
+  location: https://github.com/IntersectMBO/cardano-base
+  tag: 8fc9b8199ce6f7c480a33bad973f8bde1d34ab28
+  --sha256: sha256-Xmsk+N+HmDaKVXPvlLwwXpj5NUa5gkSCs/3Qb9D+YjI=
+  subdir:
+    cardano-crypto-class
+    cardano-crypto-leios
+
+-- TEMP: cardano-keys release-node-11.3, which builds against cardano-crypto-class 2.7.
+source-repository-package
+  type: git
+  location: https://github.com/IntersectMBO/cardano-keys
+  tag: d51b14a7b796972382b0705a13a10c536049f924
+  --sha256: sha256-rwH4hr5LOgLTYlj8cUULhRaltd2FA5sajtv7qRFxVtw=
+  subdir: cardano-keys
+
 -- Points to cardano-config release-node-11.3, which builds against ouroboros-network 3.0.0.0
 source-repository-package
   type: git
@@ -78,6 +96,9 @@ source-repository-package
   tag: e50871837e949b37084e930c9bf48213765263ad
 
 allow-newer:
+    -- TEMP: until cardano-config allows cardano-crypto-class 2.7.
+    , cardano-config:cardano-crypto-class
+    , kes-agent:cardano-crypto-class
     , cardano-keys:cardano-ledger-core
     , cardano-keys:cardano-ledger-shelley
     , cardano-keys:cardano-protocol
