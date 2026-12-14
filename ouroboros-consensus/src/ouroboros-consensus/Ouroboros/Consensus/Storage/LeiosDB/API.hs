@@ -10,6 +10,8 @@ module Ouroboros.Consensus.Storage.LeiosDB.API
 
     -- * Reading
   , LeiosDbReader (..)
+  , LookupEndorserBlock
+  , lookupEndorserBlock
   , withReader
   , allocateReader
 
@@ -36,6 +38,7 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosPoint (..)
   , LeiosTx (..)
   , Serialised
+  , SerialisedEndorserBlock (..)
   , TxLocation
   , TxOffset
   )
@@ -113,6 +116,17 @@ data LeiosDbReader m = LeiosDbReader
   -- no hashes: 'writeTxs' requires its caller to. Startup only.
   }
   deriving NoThunks via OnlyCheckWhnfNamed "LeiosDbReader" (LeiosDbReader m)
+
+-- | Looks up the endorser block at a point. 'Nothing' means it or any of its
+-- transactions is missing.
+type LookupEndorserBlock m = LeiosPoint -> m (Maybe SerialisedEndorserBlock)
+
+-- | 'LookupEndorserBlock' through a reader.
+lookupEndorserBlock :: Monad m => LeiosDbReader m -> LookupEndorserBlock m
+lookupEndorserBlock reader point = do
+  body <- lookupEbBody reader point
+  txs <- lookupEbClosure reader point
+  pure $ MkSerialisedEndorserBlock <$> body <*> txs
 
 -- | Modifying API into the LeiosDb.
 --

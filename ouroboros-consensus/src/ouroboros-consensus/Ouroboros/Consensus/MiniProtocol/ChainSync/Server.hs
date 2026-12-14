@@ -35,7 +35,7 @@ import qualified Data.Text as Text
 import Data.Typeable (Typeable)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
-import Ouroboros.Consensus.Leios.Types (LeiosPoint, SerialisedEndorserBlock)
+import Ouroboros.Consensus.Leios.Types (LeiosPoint)
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( BlockComponent (GetHeader)
   , ChainDB
@@ -45,6 +45,7 @@ import Ouroboros.Consensus.Storage.ChainDB.API
   , getSerialisedHeaderWithPoint
   )
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
+import Ouroboros.Consensus.Storage.LeiosDB.API (LookupEndorserBlock)
 import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Util.Enclose
   ( Enclosing
@@ -115,7 +116,7 @@ chainSyncBlocksServer ::
   BlockConfig blk ->
   CodecConfig blk ->
   -- | Looks up the endorser block a CertRB certifies.
-  (LeiosPoint -> m (Maybe SerialisedEndorserBlock)) ->
+  LookupEndorserBlock m ->
   Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
 chainSyncBlocksServer tracer chainDB bcfg ccfg lookupEb =
@@ -154,7 +155,7 @@ inlineCertifiedEbTxs ::
   -- | Looks up a header. 'Nothing' means it is not found.
   (RealPoint blk -> m (Maybe (Header blk))) ->
   -- | Looks up the endorser block a CertRB certifies.
-  (LeiosPoint -> m (Maybe SerialisedEndorserBlock)) ->
+  LookupEndorserBlock m ->
   -- | The point of the block before this one.
   Point blk ->
   -- | The point of this block.

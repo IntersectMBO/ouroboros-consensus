@@ -4,7 +4,6 @@
 {-# LANGUAGE QuantifiedConstraints #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TypeApplications #-}
 
 -- | Intended for qualified import
 module Ouroboros.Consensus.Network.NodeToClient
@@ -76,8 +75,11 @@ import Ouroboros.Consensus.Node.Serialisation
 import qualified Ouroboros.Consensus.Node.Tracers as Node
 import Ouroboros.Consensus.NodeKernel
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
-import Ouroboros.Consensus.Storage.ChainDB.Impl.Query (lookupEndorserBlock)
-import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbReader, withReader)
+import Ouroboros.Consensus.Storage.LeiosDB.API
+  ( LookupEndorserBlock
+  , lookupEndorserBlock
+  , withReader
+  )
 import Ouroboros.Consensus.Util (ShowProxy)
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
@@ -111,11 +113,11 @@ import Ouroboros.Network.Protocol.LocalTxSubmission.Type
 -- | Protocol handlers for node-to-client (local) communication
 data Handlers m peer blk = Handlers
   { hChainSyncServer ::
-      LeiosDbReader m ->
+      LookupEndorserBlock m ->
       ChainDB.Follower m blk (ChainDB.WithPoint blk (Header blk, Serialised blk)) ->
       ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
-  -- ^ Takes a LeiosDB reader opened for this connection. The server uses it
-  -- to load the endorser block of each CertRB it sends.
+  -- ^ Takes the lookup for the endorser block a CertRB certifies. 'mkApps'
+  -- builds it from a LeiosDB reader opened for this connection.
   , hTxSubmissionServer ::
       LocalTxSubmissionServer (GenTx blk) (ApplyTxErr blk) m ()
   , hStateQueryServer ::
@@ -140,13 +142,12 @@ mkHandlers ::
   Handlers m addrNTC blk
 mkHandlers NodeKernelArgs{cfg, tracers} NodeKernel{getChainDB, getMempool} =
   Handlers
-    { hChainSyncServer = \ebReader ->
+    { hChainSyncServer =
         chainSyncBlocksServer
           (Node.chainSyncServerBlockTracer tracers)
           getChainDB
           (configBlock cfg)
           (configCodec cfg)
-          (lookupEndorserBlock ebReader)
     , hTxSubmissionServer =
         localTxSubmissionServer
           (Node.localTxSubmissionServerTracer tracers)
@@ -463,7 +464,7 @@ mkApps kernel Tracers{..} Codecs{..} Handlers{..} =
             cChainSyncCodec
             channel
             $ chainSyncServerPeer
-            $ hChainSyncServer ebReader flr
+            $ hChainSyncServer (lookupEndorserBlock ebReader) flr
 
   aTxSubmissionServer ::
     addrNTC ->
