@@ -1,5 +1,6 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -11,9 +12,12 @@ module Ouroboros.Consensus.Tracing.Formatting
   (
   ) where
 
+import Cardano.Crypto.Hash (hashToStringAsHex)
 import Cardano.Logging (LogFormatting (..))
 import Data.Aeson (Value (String), toJSON, (.=))
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Proxy (Proxy (..))
+import qualified Data.Text as Text
 import Data.Void (Void)
 import Ouroboros.Consensus.Block
   ( ConvertRawHash (..)
@@ -22,6 +26,7 @@ import Ouroboros.Consensus.Block
   , realPointHash
   , realPointSlot
   )
+import Ouroboros.Consensus.Storage.VolatileDB (LeiosBlockInfo (..))
 import Ouroboros.Consensus.Tracing.Render
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Ouroboros.Network.Block
@@ -48,6 +53,18 @@ instance LogFormatting SlotNo where
       [ "kind" .= String "SlotNo"
       , "slot" .= toJSON (unSlotNo slot)
       ]
+
+-- | The fields a block's trace adds for the endorser block the block announces,
+-- at its own slot, and for a certificate it contains, which certifies the
+-- endorser block its predecessor announced. No fields for a block without
+-- either.
+instance LogFormatting LeiosBlockInfo where
+  forMachine _dtal LeiosBlockInfo{lbiHasCert, lbiAnnouncedEb} =
+    mconcat $
+      [ "announces" .= String (Text.pack (hashToStringAsHex ebHash))
+      | SJust ebHash <- [lbiAnnouncedEb]
+      ]
+        <> ["certifies" .= True | lbiHasCert]
 
 instance
   forall blk.

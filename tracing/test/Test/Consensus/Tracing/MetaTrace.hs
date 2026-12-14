@@ -29,11 +29,14 @@ import Cardano.Protocol.Crypto (StandardCrypto)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Time.Clock (UTCTime)
+import Network.TypedProtocol.Codec (AnyMessage)
 import Ouroboros.Consensus.Block (Header)
 import Ouroboros.Consensus.Block.SupportsSanityCheck (SanityCheckIssue)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Util (TraceBlockchainTimeEvent)
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
+import Ouroboros.Consensus.Leios.Types (EndorserBlock, LeiosPoint, LeiosTx, LeiosVote)
+import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
 import Ouroboros.Consensus.Mempool (TraceEventMempool)
 import Ouroboros.Consensus.MiniProtocol.BlockFetch.Server (TraceBlockFetchServerEvent)
@@ -44,6 +47,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( TraceLeiosFetchClientEvent
   , TraceLeiosFetchServerEvent
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (LeiosFetch)
+import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Type (LeiosNotify)
 import Ouroboros.Consensus.MiniProtocol.LocalTxSubmission.Server
   ( TraceLocalTxSubmissionServerEvent
   )
@@ -70,7 +75,7 @@ import Ouroboros.Consensus.Tracing
   , ConsensusStartupException
   , ReplayBlockStats
   )
-import Ouroboros.Network.Block (Tip)
+import Ouroboros.Network.Block (Serialised, Tip)
 import qualified Ouroboros.Network.BlockFetch.ClientState as BlockFetch
 import Ouroboros.Network.BlockFetch.Decision.Trace (TraceDecisionEvent)
 import Test.Tasty
@@ -138,6 +143,11 @@ tests =
         , metaTrace @TraceLeiosFetchServerEvent "TraceLeiosFetchServerEvent"
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
         , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
+        , metaTrace @TraceLeiosVoteState "TraceLeiosVoteState"
+        , metaTrace @(AnyMessage (LeiosNotify LeiosPoint (Header Blk) LeiosVote))
+            "AnyMessage LeiosNotify"
+        , metaTrace @(AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx))
+            "AnyMessage LeiosFetch"
         ]
     ]
 
@@ -216,7 +226,6 @@ knownUndocumented :: Set.Set (String, Text.Text)
 knownUndocumented =
   Set.fromList
     [ ("BlockFetch.TraceFetchClientState", "CompletedBlockFetch")
-    , ("ChainDB.TraceEvent", "AddBlockEvent.AddBlockValidation.UpdateLedgerDb")
     , ("ChainDB.TraceEvent", "AddBlockEvent.AddedReprocessLoEBlocksToQueue")
     , ("ChainDB.TraceEvent", "AddBlockEvent.ChainSelectionLoEDebug")
     , ("ChainDB.TraceEvent", "AddBlockEvent.PoppedBlockFromQueue")
@@ -234,7 +243,6 @@ knownUndocumented =
     , ("ChainDB.TraceEvent", "ImmDbEvent.ChunkValidation.StartedValidatingChunk")
     , ("ChainDB.TraceEvent", "ImmDbEvent.ChunkValidation.ValidatedChunk")
     , ("ChainDB.TraceEvent", "ImmDbEvent.DBAlreadyClosed")
-    , ("ChainDB.TraceEvent", "InitChainSelEvent.Validation.UpdateLedgerDb")
     , ("ChainDB.TraceEvent", "IteratorEvent.UnknownRangeRequested.ForkTooOld")
     , ("ChainDB.TraceEvent", "IteratorEvent.UnknownRangeRequested.MissingBlock")
     , ("KESAgentClientTrace", "KESAgentClientException")

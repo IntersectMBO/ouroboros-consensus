@@ -24,7 +24,7 @@ instance LogFormatting TraceLeiosDb where
       mconcat
         [ "kind" .= String "LeiosDbWriteJobDone"
         , "job" .= job
-        , "durationMillis" .= millis duration
+        , "duration" .= duration
         ]
     TraceLeiosDbStats LeiosDbStats{volatileEbs, immutableEbs, walBytes} ->
       mconcat

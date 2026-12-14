@@ -281,7 +281,7 @@ reapplyBlock ::
 reapplyBlock evs cfg doResolveEb b db = do
   let StateRef st tbs = currentHandle db
   (vals, ebDiffs) <- applyEndorserBlockIfCertified cfg doResolveEb (read tbs st) b st
-  let st' = maybe id prependDiffs ebDiffs $ tickThenReapply evs cfg b vals
+  let st' = maybe id (prependDiffs . fst) ebDiffs $ tickThenReapply evs cfg b vals
       newst = forgetLedgerTables st'
 
   newtbs <- duplicateWithDiffs tbs st st'

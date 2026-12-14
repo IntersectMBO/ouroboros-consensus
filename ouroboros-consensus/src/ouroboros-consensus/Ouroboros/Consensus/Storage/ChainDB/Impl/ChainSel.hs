@@ -97,6 +97,8 @@ import Ouroboros.Consensus.Storage.ChainDB.Impl.Leios
   , ignoreParkedCertRBSuc
   , insertLeiosValidClaim
   , isLeiosValidClaim
+  , leiosBlockInfo
+  , leiosHeaderInfo
   )
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Paths as Paths
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Query as Query
@@ -516,7 +518,12 @@ chainSelSync cdb@CDB{..} (ChainSelAddBlock BlockToAdd{blockToAdd = b, ..}) = do
 
     -- The remaining cases
     | otherwise -> do
-        let traceEv = AddedBlockToVolatileDB (blockRealPoint b) (blockNo b) isEBB
+        let traceEv =
+              AddedBlockToVolatileDB
+                (blockRealPoint b)
+                (blockNo b)
+                isEBB
+                (leiosBlockInfo (configBlock cdbTopLevelConfig) b)
         lift $
           encloseWith (traceEv >$< addBlockTracer) $
             VolatileDB.putBlock cdbVolatileDB b
@@ -1063,8 +1070,14 @@ switchTo CDB{..} weights triggerPt chainDiff reason = MkSuccessForkerAction $ \v
           curChain
           chainDiff
           newLedger
+      adoptedLeios =
+        [ (headerRealPoint hdr, info)
+        | hdr <- AF.toOldestFirst (getSuffix chainDiff)
+        , let info = leiosHeaderInfo (configBlock cdbTopLevelConfig) hdr
+        , info /= VolatileDB.noLeiosBlockInfo
+        ]
   traceWith addBlockTracer $
-    mkTraceEvent events selChangedInfo curChain newChain reason
+    mkTraceEvent events selChangedInfo curChain newChain adoptedLeios reason
   whenJust (strictMaybeToMaybe prevTentativeHeader) $
     traceWith $
       PipeliningEvent . OutdatedTentativeHeader >$< addBlockTracer
