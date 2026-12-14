@@ -59,7 +59,8 @@ class BlockSupportsLeios blk where
     LedgerState blk EmptyMK ->
     m (Either ApplyEndorserBlockError (LedgerState blk DiffMK, TxsTotals))
 
-  -- | The totals of the transactions in the body of a block.
+  -- | The totals of the transactions in the body of a block to determine
+  -- throughput as a data and script rate. Only used for observability.
   blockTxsTotals :: blk -> TxsTotals
   blockTxsTotals _blk = mempty
 
@@ -80,6 +81,9 @@ class BlockSupportsLeios blk where
     m ValidationResult
 
 -- | The sizes of some transactions in each dimension of block capacity.
+--
+-- Cardano blocks before Conway total 'mempty', as we only gather this
+-- throughput from Conway on.
 --
 -- TODO Total their reference script bytes too, which the ledger no longer
 -- totals for a block outside its LEDGERS rule.

@@ -78,6 +78,8 @@ instance ShelleyCompatible proto era => BlockSupportsLeios (ShelleyBlock proto e
       Nothing -> pure $ Left NotSupportedApplyEndorserBlock
       Just LeiosEraDict -> applyEraEndorserBlock cfg readTables serialised st
 
+  -- Blocks before Conway total 'mempty', as we only gather this throughput from
+  -- Conway onwards.
   blockTxsTotals ShelleyBlock{shelleyBlockRaw = SL.Block _ blockBody} =
     case getConwayEraGovDict (Proxy @era) of
       Nothing -> mempty
