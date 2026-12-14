@@ -43,12 +43,13 @@ if os (windows)
 constraints:
   tasty <1.5.4,
 
--- cardano-ledger leios-main: master with #6226, and cardano-base master.
+-- cardano-ledger leios-main-compat: master with #6226 and without #6326, and
+-- cardano-base master.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-a3JiXrbWpjYy5Hoj1c58zlFx5knxYfhNfImjhKn34Qs=
-  tag: 5c12db1f993fff4c4428924b4d90fbe8b722ad38
+  --sha256: sha256-fCm3hwylX6fM24qHnK0eXrbiy9aotXDkY4vOZaEtzFU=
+  tag: df9c580532e62a0a5dc819656586865c7c55819f
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
@@ -79,7 +80,7 @@ source-repository-package
     cardano-crypto-class
     cardano-crypto-leios
 
--- cardano-keys leios-main: release-node-11.3, which builds against cardano-crypto-class 2.7.
+-- cardano-keys release-node-11.3, which builds against cardano-crypto-class 2.7.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-keys
@@ -87,15 +88,15 @@ source-repository-package
   --sha256: sha256-rwH4hr5LOgLTYlj8cUULhRaltd2FA5sajtv7qRFxVtw=
   subdir: cardano-keys
 
--- cardano-config leios-main: main with release-node-11.3, #48 and #50.
+-- cardano-config leios-main-compat: main with release-node-11.3, #48 and #50.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-config
   --sha256: sha256-3mfBUAWXMC+Fzf4aeogTsU0EwcmOSY01ah+cIjaAYTY=
   tag: 7b62f49b2def9b9f9feb88cfe3aa2d5826833302
 
--- ouroboros-network leios-main: main with the egress scheduler (#5473) and the
--- progress driver of the Leios fetch policy (#5477).
+-- ouroboros-network leios-main-compat: main with the egress scheduler (#5473)
+-- and the progress driver of the Leios fetch policy (#5477).
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/ouroboros-network
