@@ -130,9 +130,6 @@ chainSyncBlocksServer tracer chainDB bcfg ccfg lookupEb =
   Certified endorser blocks
 -------------------------------------------------------------------------------}
 
--- TODO: 'chainSyncBlocksServer' and 'inlineCertifiedEbTxs' repeat the same
--- block constraints. Name them once, with a constraint synonym.
-
 -- | Prepare a stored block for the node-to-client chain sync server.
 --
 -- A block that certifies an endorser block is sent with the endorser block's
