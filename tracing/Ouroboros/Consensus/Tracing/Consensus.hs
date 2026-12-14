@@ -2775,6 +2775,7 @@ perasCertMetricsPrefix = "perasCert"
 perasVoteMetricsPrefix = "perasVote"
 
 forMachineObjectDiffusionInbound ::
+  Show objectId =>
   TraceObjectDiffusionInbound objectId object ->
   Aeson.Object
 forMachineObjectDiffusionInbound = \case
@@ -2810,6 +2811,16 @@ forMachineObjectDiffusionInbound = \case
   TraceObjectDiffusionInboundServerIdle ->
     mconcat
       [ "kind" .= String "TraceObjectDiffusionInboundServerIdle"
+      ]
+  TraceObjectDiffusionInboundBlocked objectId ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionInboundBlocked"
+      , "payload" .= String (Text.pack . show $ objectId)
+      ]
+  TraceObjectDiffusionInboundUnblocked objectId ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionInboundUnblocked"
+      , "payload" .= String (Text.pack . show $ objectId)
       ]
 
 asMetricsObjectDiffusionInbound ::
@@ -2860,6 +2871,10 @@ namespaceForObjectDiffusionInbound = \case
     Namespace [] ["TraceObjectDiffusionInboundAwaitReply"]
   TraceObjectDiffusionInboundServerIdle ->
     Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
+  TraceObjectDiffusionInboundBlocked _ ->
+    Namespace [] ["TraceObjectDiffusionInboundBlocked"]
+  TraceObjectDiffusionInboundUnblocked _ ->
+    Namespace [] ["TraceObjectDiffusionInboundUnblocked"]
 
 documentForObjectDiffusionInbound :: Namespace a -> Maybe Text.Text
 documentForObjectDiffusionInbound = \case
@@ -2889,6 +2904,10 @@ documentForObjectDiffusionInbound = \case
   Namespace _ ["TraceObjectDiffusionInboundServerIdle"] ->
     Just
       "The server's bounded wait expired without new object IDs, returning agency to the client."
+  Namespace _ ["TraceObjectDiffusionInboundBlocked"] ->
+    Just "The next object ID cannot be requested until the local validation context advances."
+  Namespace _ ["TraceObjectDiffusionInboundUnblocked"] ->
+    Just "The local validation context now permits requesting the previously blocked object ID."
   _ -> Nothing
 
 severityForObjectDiffusionInbound :: Namespace a -> Maybe SeverityS
@@ -2900,6 +2919,8 @@ severityForObjectDiffusionInbound = \case
   Namespace _ ["TraceObjectDiffusionInboundCannotRequestMoreObjects"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundAwaitReply"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundServerIdle"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionInboundBlocked"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionInboundUnblocked"] -> Just Info
   _ -> Nothing
 
 allNamespacesObjectDiffusionInbound :: [Namespace a]
@@ -2911,6 +2932,8 @@ allNamespacesObjectDiffusionInbound =
   , Namespace [] ["TraceObjectDiffusionInboundCannotRequestMoreObjects"]
   , Namespace [] ["TraceObjectDiffusionInboundAwaitReply"]
   , Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
+  , Namespace [] ["TraceObjectDiffusionInboundBlocked"]
+  , Namespace [] ["TraceObjectDiffusionInboundUnblocked"]
   ]
 
 -- | Peras certificate diffusion, inbound side.
