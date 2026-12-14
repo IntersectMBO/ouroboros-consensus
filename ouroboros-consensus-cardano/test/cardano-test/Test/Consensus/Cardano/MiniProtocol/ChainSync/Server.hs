@@ -12,7 +12,7 @@ import Cardano.Ledger.Block (EbReferencesAnnouncement (..))
 import qualified Cardano.Ledger.Block as SL
 import Cardano.Ledger.Core (Tx, TxLevel (TopTx))
 import qualified Cardano.Ledger.Core as Core
-import Cardano.Ledger.Hashes (originalBytes)
+import Cardano.Ledger.Hashes (extractHash, originalBytes)
 import qualified Cardano.Ledger.TxIn as SL (TxId)
 import Cardano.Protocol.Leios.BlockHeader
   ( HeaderBody (..)
@@ -121,8 +121,8 @@ test_notCertRb = do
   got @?= notBytes
 
 -- | What is sent is the CertRB with the transactions added by
--- 'inlineEndorserBlockTxs', which has its own property, so one CertRB is
--- enough.
+-- 'inlineEndorserBlockTxs'. 'prop_clientDecodesCertRb' checks many CertRBs, so
+-- one is enough here.
 test_certRb :: IO ()
 test_certRb = do
   let certRb = fixed genDijkstraCertRb
@@ -272,7 +272,11 @@ shelleyBlockConfig =
 
 -- | A block that announces an endorser block, at 'announcement'.
 announcer :: StandardDijkstraBlock
-announcer = fixed (dijkstraOnly (genLeiosRb False (SJust (fixed arbitrary))))
+announcer = fixed (dijkstraOnly (genLeiosRb False (SJust announcerAnnouncement)))
+
+-- | What 'announcer' announces.
+announcerAnnouncement :: EbReferencesAnnouncement
+announcerAnnouncement = fixed arbitrary
 
 -- | A block that announces nothing.
 plain :: StandardDijkstraBlock
@@ -285,9 +289,10 @@ certRbAnnouncer = fixed (dijkstraOnly (genLeiosRb True (SJust (fixed arbitrary))
 -- | The endorser block 'announcer' announced: at its slot, under the hash in
 -- its announcement.
 announcement :: LeiosPoint
-announcement = case announcedEb blockConfig (getHeader announcer) of
-  Just announced -> announced
-  Nothing -> error "announcement: the announcer announced nothing"
+announcement =
+  MkLeiosPoint
+    (blockSlot announcer)
+    (extractHash (ebReferencesAnnouncementHash announcerAnnouncement))
 
 -- | A lookup that has this endorser block at 'announcement', and no other.
 resolveTo :: SerialisedEndorserBlock -> LeiosPoint -> IO (Maybe SerialisedEndorserBlock)

@@ -34,8 +34,8 @@ import qualified Data.ByteString.Lazy as Lazy
 import qualified Data.Text as Text
 import Data.Typeable (Typeable)
 import Ouroboros.Consensus.Block
-import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
-import Ouroboros.Consensus.Leios.Types (LeiosPoint)
+import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( BlockComponent (GetHeader)
   , ChainDB
@@ -193,6 +193,13 @@ inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev pt hdr stored
 -- | Whether the block of this header contains a Leios certificate.
 containsLeiosCert :: forall blk. BlockSupportsProtocol blk => BlockConfig blk -> Header blk -> Bool
 containsLeiosCert bcfg = getContainsLeiosCert (Proxy @(BlockProtocol blk)) . validateView bcfg
+
+-- | The endorser block a header announces, if any.
+announcedEb ::
+  forall blk. BlockSupportsProtocol blk => BlockConfig blk -> Header blk -> Maybe LeiosPoint
+announcedEb bcfg hdr =
+  MkLeiosPoint (blockSlot hdr) . announcementEbHash
+    <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
 
 -- | Thrown by 'inlineCertifiedEbTxs' when it cannot add the endorser block's
 -- transactions to a CertRB. Holds the CertRB's point and the reason.
