@@ -171,6 +171,8 @@ objectDiffusionInboundEvents =
     , TraceObjectDiffusionInboundServerIdle
     , TraceObjectDiffusionInboundBlocked (PerasRoundNo 1)
     , TraceObjectDiffusionInboundUnblocked (PerasRoundNo 1)
+    , TraceObjectDiffusionInboundStartedIdling
+    , TraceObjectDiffusionInboundStoppedIdling
     ]
 
 -- | The checks that must hold for any 'MetaTrace' instance.
