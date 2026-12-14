@@ -69,7 +69,7 @@ import Ouroboros.Consensus.Block
   , ValidationResult (..)
   , ValidationSummary (..)
   , WhetherContinue (..)
-  , announcedEb
+  , blockSlot
   , headerRealPoint
   , realPointHash
   , realPointToPoint
@@ -94,7 +94,8 @@ import Ouroboros.Consensus.Leios.AnnounceState
   , isEquivocated
   )
 import Ouroboros.Consensus.Leios.Protocol
-  ( LeiosLedgerView (..)
+  ( LeiosAnnouncement (..)
+  , LeiosLedgerView (..)
   , LeiosProtocol (..)
   )
 import Ouroboros.Consensus.Leios.TxCache.API
@@ -593,7 +594,9 @@ tipAnnouncement cfg chainDB = do
   chain <- ChainDB.getCurrentChain chainDB
   pure $ case AF.head chain of
     Right tip
-      | Just point <- announcedEb (configBlock cfg) tip -> Just (point, headerRealPoint tip)
+      | Just ann <-
+          getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView (configBlock cfg) tip) ->
+          Just (MkLeiosPoint (blockSlot tip) (announcementEbHash ann), headerRealPoint tip)
     _ -> Nothing
 
 -- | A transaction that blocks until a moment, and not at all once it passed.
