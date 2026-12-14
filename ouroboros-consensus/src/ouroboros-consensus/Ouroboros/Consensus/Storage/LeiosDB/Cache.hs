@@ -13,7 +13,7 @@ import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbHandle (..))
 -- location with a retired one. Cache pruning deletes no stored bytes; the
 -- writer still verifies sources named by previously captured fill descriptors.
 -- See @docs/fetch-policy/leiosfetch-improved.md#durable-confirmation-and-garbage-collection@.
-withCacheRetirement :: Monad m => LeiosTxCache m a v b -> LeiosDbHandle m -> LeiosDbHandle m
+withCacheRetirement :: Monad m => LeiosTxCache m a v -> LeiosDbHandle m -> LeiosDbHandle m
 withCacheRetirement cache db =
   db
     { leiosDbPromoteToImmutable = \slot points ->

@@ -37,7 +37,6 @@ import Ouroboros.Consensus.Storage.LedgerDB.Forker
 import Ouroboros.Consensus.Storage.LeiosDB
 import Ouroboros.Consensus.Util.IOLike
 import qualified Ouroboros.Consensus.Util.NormalForm.StrictMVar as MVar
-import Ouroboros.Consensus.Util.STM (withTMVarAnd)
 import Test.Consensus.Mempool.Fairness.TestBlock
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
@@ -83,7 +82,7 @@ add :: (IOLike m, MonadTimer m) => MempoolEnv m TestBlock -> Int -> m ()
 add env n = void $ implAddTx env ProductionAddTx AddTxForRemotePeer (mkGenTx n (ByteSize32 100))
 
 readState :: MonadSTM m => MempoolEnv m TestBlock -> STM m (InternalState TestBlock)
-readState = readTMVar . mpEnvStateVar
+readState = readSVarSTM . mpEnvStateVar
 
 -- Compare exact hash/byte observations from the maintained immutable index.
 view :: InternalState TestBlock -> [(TxHash, BS.ByteString)]
@@ -173,7 +172,7 @@ tests =
             entered <- newEmptyTMVarIO
             block <- newEmptyTMVarIO
             withAsync
-              ( withTMVarAnd (mpEnvStateVar env) (const (pure ())) $ \old () -> do
+              ( withSVar (mpEnvStateVar env) $ \old -> do
                   atomically $ putTMVar entered ()
                   _ <- atomically $ readTMVar block
                   pure ((), old{isLeiosTxs = Map.empty})

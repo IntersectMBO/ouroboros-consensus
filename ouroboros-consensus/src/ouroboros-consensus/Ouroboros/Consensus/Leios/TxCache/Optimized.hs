@@ -149,16 +149,16 @@ newHashTableLeiosTxCacheGeneric nshift k0 k1 = do
                 (\s (point, rp) -> releasePoint ht s point rp)
                 st{hsPrunedSlot = pruned}
                 (Map.toAscList old)
-            pure (st', (evPoints, w))
-      , insertBodyAndFoldl' = \point b nil snoc ->
-          MVar.modifyMVarMasked stateVar $ \st -> insertBodyLocked ht st point b nil snoc
+            pure (st', evPoints)
+      , insertBody = \point eb ->
+          modifyState stateVar $ \st -> insertBodyLocked ht st point (packTxHashes eb)
       , classifyTxs = \point txs ->
           MVar.withMVar stateVar $ \st ->
             if Map.notMember point (hsPoints st)
               then pure $! foldl' (\acc (_txh, size) -> acc <> bucketTxArrival TxEvicted size) mempty txs
               else foldM
                 ( \ !acc (txh, size) -> do
-                    held <- HT.lookup ht (toKey txh)
+                    held <- HT.lookup ht (txHashKey txh)
                     let prior = case held of Nothing -> TxWasAbsent; Just _ -> TxWasHeld
                     pure $! acc <> bucketTxArrival prior size
                 )

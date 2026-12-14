@@ -75,7 +75,6 @@ import Ouroboros.Consensus.Leios.TxCache
   , evictOlderThan
   , insertBody
   , newPureLeiosTxCache
-  , packEndorserBlock
   )
 import qualified Ouroboros.Consensus.Leios.TxCache.API as Cache
 import Ouroboros.Consensus.Leios.Types
@@ -1167,7 +1166,7 @@ test_noFillsFromPrunedPoint :: Assertion
 test_noFillsFromPrunedPoint = do
   let (point, _eb, _txs) = fixture
       (pointB, _ebB, shared, own) = sharing
-  acquireSharing (\ctx -> evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
+  acquireSharing (\ctx -> void $ evictOlderThan (lfcTxCache ctx) (pointSlotNo pointB)) [shared, own]
     >>= (@?= [AcquiredBody point, AcquiredClosure point, AcquiredBody pointB, AcquiredClosure pointB])
 
 -- The ledger reference map canonicalizes repeated hashes. The batch cache API
@@ -1219,7 +1218,7 @@ test_evictedTxReceipt shared = do
       then do
         _ <- await =<< writeEbBody (lfcWriter base) younger eb Map.empty Map.empty
         _ <- await =<< writeTxs (lfcWriter base) younger (Map.singleton 0 (leiosTxBytes x))
-        _ <- insertBody (lfcTxCache ctx) younger (packEndorserBlock eb)
+        _ <- insertBody (lfcTxCache ctx) younger eb
         _ <-
           insertLandedTxs
             (lfcTxCache ctx)
@@ -1232,7 +1231,7 @@ test_evictedTxReceipt shared = do
             ]
         pure ()
       else pure ()
-    evictOlderThan (lfcTxCache ctx) (pointSlotNo younger)
+    _ <- evictOlderThan (lfcTxCache ctx) (pointSlotNo younger)
     release
   awaitNotes notes 2 >>= (@?= [AcquiredBody point, AcquiredClosure point])
   txsArrivals <$> readTVarIO traces >>= (@?= [(peer, point, fetchArrivalGood bytes)])
@@ -1301,7 +1300,7 @@ test_bodyReceiptPublication evicted = do
       withLookupTx (lfcTxCache ctx) (\lookupTx -> lookupTx (hashLeiosTx tx)) >>= (@?= SNothing)
     readTVarIO notes >>= (@?= [])
     atomically $ writeTVar version (MkVersionWord16 9)
-    if evicted then evictOlderThan (lfcTxCache ctx) (pointSlotNo point + 1) else pure ()
+    if evicted then void $ evictOlderThan (lfcTxCache ctx) (pointSlotNo point + 1) else pure ()
     release
   awaitNotes notes 2 >>= (@?= [AcquiredBody point, AcquiredClosure point])
   forM_ txs $ \tx ->
@@ -1405,13 +1404,9 @@ test_forgeBackend mode db =
               assertBool "fixture selects another EB for network fetch" $
                 not (isFocusedPoint point out)
             else pure ()
-          (_, locations) <-
-            Cache.insertBodyAndFoldl'
-              (lfcTxCache ctx)
-              point
-              (Cache.packEndorserBlock eb)
-              []
-              (\acc _ _ _ loc -> loc : acc)
+          (_, located) <- Cache.insertBody (lfcTxCache ctx) point eb
+          let locations =
+                reverse [Map.lookup off located | off <- [0 .. length (Leios.endorserBlockReferences eb) - 1]]
           locations @?= [Just (Leios.MkTxLocation point 1), Just (Leios.MkTxLocation point 0)]
  where
   (point, eb, txs) = fixture
@@ -1479,11 +1474,7 @@ assertRetired ctx point eb = do
   Map.member point (closureCoverage out) @?= False
   facts <- atomically (IOLike.readTVar (R.runtimeFacts (lfcRuntime ctx)))
   Map.null (R.pending facts) @?= True
-  (_, locations) <-
-    Cache.insertBodyAndFoldl'
-      (lfcTxCache ctx)
-      point
-      (Cache.packEndorserBlock eb)
-      []
-      (\acc _ _ _ loc -> loc : acc)
+  (_, located) <- Cache.insertBody (lfcTxCache ctx) point eb
+  let locations =
+        reverse [Map.lookup off located | off <- [0 .. length (Leios.endorserBlockReferences eb) - 1]]
   locations @?= replicate (length (Leios.endorserBlockReferences eb)) Nothing

@@ -29,7 +29,7 @@ import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
 import qualified Data.Vector.Strict as V
 import Network.Mux.Timeout (withTimeoutSerial)
-import Network.TypedProtocol.Codec (Annotator (..), AnyMessage (..), Codec, hoistAnnotation)
+import Network.TypedProtocol.Codec (AnyMessage (..), Codec, CodecF (..))
 import Network.TypedProtocol.Driver (runPipelinedPeerWithDriver)
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
@@ -98,10 +98,10 @@ import Ouroboros.Network.ControlMessage (ControlMessageSTM)
 import Ouroboros.Network.Driver.Limits (ProtocolSizeLimits, TraceSendRecv)
 import Ouroboros.Network.Driver.Progress
   ( MessageReceipt (receiptObservedAt)
+  , ProgressCodec (..)
   , ProgressLimits (..)
   , ReceiveScope (..)
   , progressDriverWithLimits
-  , progressTrailingBytes
   )
 import Ouroboros.Network.Mux
   ( MiniProtocol (..)
@@ -166,7 +166,7 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
   action = withTimeoutSerial $ \timeoutFn -> do
     let scope ::
           forall (st :: LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx).
-          SingLeiosFetch st -> m (ReceiveScope m ())
+          SingLeiosFetch st -> m (ReceiveScope m)
         scope _ = do
           (key, attempt) <- atomically (R.receiverAttempt client)
           let bound = case R.attemptWork attempt of
@@ -219,22 +219,26 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
           -- work outside STM so a retry does not repeat it.
           let !captured = A.forceObservations events
           emitContextObservations ctx captured
-        -- This policy consumes complete replies through the ordinary codec.
-        -- Ignore the general driver's element emitter; the annotator conversion
-        -- ignores its extra input bytes and does not add per-TX prefix salvage.
-        driver =
-          progressDriverWithLimits
-            tracer
-            timeoutFn
-            (const (hoistAnnotation (Annotator . const) codec))
-            sizes
-            timeLimitsLeiosFetch
-            (fromIntegral maxLeiosFetchIngressBytes)
-            scope
-            observe
-            channel
+    -- This policy consumes complete replies through the ordinary codec.
+    -- Ignore the general driver's element emitter: it adds no per-TX prefix
+    -- salvage.
+    driver <-
+      progressDriverWithLimits
+        tracer
+        timeoutFn
+        ProgressCodec
+          { progressEncode = encode codec
+          , progressDecode = \_emitter tok -> decode codec tok
+          }
+        BL.null
+        sizes
+        timeLimitsLeiosFetch
+        (fromIntegral maxLeiosFetchIngressBytes)
+        scope
+        observe
+        channel
     ((), trailing) <- runPipelinedPeerWithDriver driver peer
-    pure ((), progressTrailingBytes trailing)
+    pure ((), trailing)
 
 -- | The node's LeiosFetch server, which serves endorser blocks and their
 -- transactions from the LeiosDB, through the connection's own reader.

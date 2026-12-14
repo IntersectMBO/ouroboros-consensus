@@ -101,6 +101,7 @@ import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCh
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (defaultLeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (withLeiosFetchWorkers)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (byteLimitsLeiosFetch)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( defaultLeiosAnnouncementAgeLimits
   )
@@ -896,7 +897,8 @@ runThreadNetwork
           (kaRng, rng') = splitGen rng
           (gsmRng, rng'') = splitGen rng'
           (psRng, rng''') = splitGen rng''
-          (lfRng, chainSyncRng) = splitGen rng'''
+          (lfRng, rng'''') = splitGen rng'''
+          (ttRng, chainSyncRng) = splitGen rng''''
       rawLeiosDB <- newLeiosDBInMemory
       leiosTxCache <- newNodeLeiosTxCache (0, 1) -- Deterministic simulation fixture.
       let leiosDB = withCacheRetirement leiosTxCache rawLeiosDB
@@ -1110,6 +1112,7 @@ runThreadNetwork
               , leiosAcquisitions
               , nextNewLeiosValidClaims = consumeNewLeiosValidClaims newLeiosValidClaims
               , leiosFetchRng = lfRng
+              , txTierRng = ttRng
               , leiosFetchConfig = defaultLeiosFetchStaticEnv
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
               , miniProtocolParameters =
@@ -1166,7 +1169,8 @@ runThreadNetwork
               chainSyncRng
               nullDebugProtocolTracers
               (customNodeToNodeCodecs pInfoConfig)
-              NTN.noByteLimits
+              -- LeiosFetch's progress driver counts input with these limits.
+              NTN.noByteLimits{NTN.blLeiosFetch = byteLimitsLeiosFetch (fromIntegral . Lazy.length)}
               -- see #1882, tests that can't cope with timeouts.
               (\_ -> ProtocolTimeLimitsWithRnd $ \_state -> (waitForever,))
               CSClient.ChainSyncLoPBucketDisabled

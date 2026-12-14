@@ -1755,7 +1755,7 @@ testReceiptCommitFailure = withFreshSQLiteFile $ \volPath immPath _ -> do
 -- Calling cache operations inside the forwarded storage action checks both
 -- ordering and lock release. A bounded test guards against a wrapper regression
 -- holding its cache lock across storage; failures/older requests keep the fence.
-testCacheFence :: IO (Cache.LeiosTxCache IO () VersionWord16 Cache.PackedEndorserBlock) -> Assertion
+testCacheFence :: IO (Cache.LeiosTxCache IO () VersionWord16) -> Assertion
 testCacheFence makeCache = do
   result <- SI.timeout 2 $ do
     cache <- makeCache
@@ -1765,7 +1765,7 @@ testCacheFence makeCache = do
         old = MkLeiosPoint 1 (endorserBlockHash oldBody)
         newer = MkLeiosPoint 10 (endorserBlockHash newBody)
         tx = fst (head (endorserBlockReferences oldBody))
-        insert point body = void $ Cache.insertBody cache point (Cache.packEndorserBlock body)
+        insert point body = void $ Cache.insertBody cache point body
         land point = void $ Cache.insertLandedTxs cache point [Cache.MkLandedTx 0 tx 1 (Cache.TxInserted ())]
         checkFence = do
           Cache.classifyTxs cache old [(tx, 1)] >>= (@?= Cache.bucketTxArrival Cache.TxEvicted 1)
@@ -1773,14 +1773,8 @@ testCacheFence makeCache = do
           -- a newer body still references the same transaction.
           insert old oldBody
           land old
-          (_, locations) <-
-            Cache.insertBodyAndFoldl'
-              cache
-              newer
-              (Cache.packEndorserBlock newBody)
-              []
-              (\acc off _ _ loc -> (off, loc) : acc)
-          lookup 0 locations @?= Just (Just (MkTxLocation newer 0))
+          (_, located) <- Cache.insertBody cache newer newBody
+          Map.lookup 0 located @?= Just (MkTxLocation newer 0)
     insert old oldBody
     insert newer newBody
     land newer
@@ -1821,7 +1815,7 @@ testCacheFence makeCache = do
 -- Delay publication of an actual positive receipt until after retirement,
 -- while a newer body keeps the same TX in the cache.
 testLateCacheReceipt ::
-  IO (Cache.LeiosTxCache IO () VersionWord16 Cache.PackedEndorserBlock) -> Assertion
+  IO (Cache.LeiosTxCache IO () VersionWord16) -> Assertion
 testLateCacheReceipt makeCache = do
   cache <- makeCache
   raw <- newLeiosDBInMemory
@@ -1831,7 +1825,7 @@ testLateCacheReceipt makeCache = do
       newer = MkLeiosPoint 10 (endorserBlockHash newBody)
       tx = fst (head (endorserBlockReferences oldBody))
       db = withCacheRetirement cache raw
-      insert point body = void $ Cache.insertBody cache point (Cache.packEndorserBlock body)
+      insert point body = void $ Cache.insertBody cache point body
       land point offsets = do
         let landed = [Cache.MkLandedTx off tx 1 (Cache.TxInserted ()) | off <- Set.toList offsets]
             !() = foldl' (\() !_ -> ()) () landed
@@ -1852,14 +1846,8 @@ testLateCacheReceipt makeCache = do
     case oldReceipt of
       BodyPresent offsets -> land old offsets
       BodyUnavailable -> assertFailure "the saved positive receipt disappeared"
-    (_, locations) <-
-      Cache.insertBodyAndFoldl'
-        cache
-        newer
-        (Cache.packEndorserBlock newBody)
-        []
-        (\acc off _ _ loc -> (off, loc) : acc)
-    lookup 0 locations @?= Just (Just (MkTxLocation newer 0))
+    (_, located) <- Cache.insertBody cache newer newBody
+    Map.lookup 0 located @?= Just (MkTxLocation newer 0)
     Cache.classifyTxs cache old [(tx, 1)] >>= (@?= Cache.bucketTxArrival Cache.TxEvicted 1)
   withReader db $ \reader -> do
     lookupEbBody reader old >>= (@?= Nothing)

@@ -324,8 +324,7 @@ prepareMixed elections peers inputRefs mode spec f = do
                        in Just $ case policy of
                             BodyOnlyOffers->OfferTimes (Just at) Nothing
                             ClosureOffers->OfferTimes Nothing (Just at)
-                            BothOffers->OfferTimes (Just at) (Just at)
-                            _->error "unreachable offer policy") (offers updated M.! peer)
+                            BothOffers->OfferTimes (Just at) (Just at)) (offers updated M.! peer)
     _ <- evaluate (M.foldl' (\n t->bodyOfferTime t `seq` closureOfferTime t `seq` n+1) (0::Int) newTimes)
     _ <- evaluate (M.foldl' (\n offer->case D.poOffered offer of
       D.OfferedBody bytes->bytes `seq` n+1; D.OfferedBodyAndClosure bytes->bytes `seq` n+1; D.OfferedClosure->n+1) (0::Int) (offers updated M.! peer))
