@@ -196,7 +196,7 @@ chainSyncServer ::
 chainSyncServer immDB blockComponent registry = ChainSyncServer $ do
   follower <- newImmutableDBFollower
   runChainSyncServer $
-    chainSyncServerForFollower nullTracer getImmutableTip follower
+    chainSyncServerForFollower nullTracer getImmutableTip (\_ -> pure) follower
  where
   newImmutableDBFollower :: m (Follower m blk (ChainDB.WithPoint blk a))
   newImmutableDBFollower = do

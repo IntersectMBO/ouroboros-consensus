@@ -2,6 +2,8 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeApplications #-}
 
 module Ouroboros.Consensus.MiniProtocol.ChainSync.Server
   ( Tip
@@ -9,6 +11,11 @@ module Ouroboros.Consensus.MiniProtocol.ChainSync.Server
   , chainSyncBlocksServer
   , chainSyncHeaderServerFollower
   , chainSyncHeadersServer
+
+    -- * Certified endorser blocks
+  , inlineCertifiedEbTxs
+  , CertRbWithoutEbTxs (..)
+  , CertRbWithoutEbTxsReason (..)
 
     -- * Trace events
   , BlockingType (..)
@@ -18,17 +25,27 @@ module Ouroboros.Consensus.MiniProtocol.ChainSync.Server
   , chainSyncServerForFollower
   ) where
 
+import Cardano.Ledger.Binary (DecoderError (..))
+import qualified Codec.CBOR.Read as CBOR
+import qualified Codec.CBOR.Write as CBOR
 import Control.ResourceRegistry (ResourceRegistry)
 import Control.Tracer
+import qualified Data.ByteString.Lazy as Lazy
+import qualified Data.Text as Text
+import Data.Typeable (Typeable)
 import Ouroboros.Consensus.Block
+import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..), LeiosProtocol (..))
+import Ouroboros.Consensus.Leios.Types (LeiosPoint (..))
 import Ouroboros.Consensus.Storage.ChainDB.API
-  ( ChainDB
+  ( BlockComponent (GetHeader)
+  , ChainDB
   , Follower
   , WithPoint (..)
   , getSerialisedBlockWithPoint
   , getSerialisedHeaderWithPoint
   )
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
+import Ouroboros.Consensus.Storage.LeiosDB.API (LookupEndorserBlock)
 import Ouroboros.Consensus.Storage.Serialisation
 import Ouroboros.Consensus.Util.Enclose
   ( Enclosing
@@ -38,7 +55,7 @@ import Ouroboros.Consensus.Util.Enclose
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Network.Block
   ( ChainUpdate (..)
-  , Serialised
+  , Serialised (..)
   , Tip (..)
   )
 import Ouroboros.Network.Protocol.ChainSync.Server
@@ -51,12 +68,17 @@ chainSyncHeaderServerFollower ::
 chainSyncHeaderServerFollower chainDB chainType registry =
   ChainDB.newFollower chainDB registry chainType getSerialisedHeaderWithPoint
 
+-- | A follower for 'chainSyncBlocksServer'. Each block comes with its header,
+-- so the server can read the header without decoding the block.
 chainSyncBlockServerFollower ::
   ChainDB m blk ->
   ResourceRegistry m ->
-  m (Follower m blk (WithPoint blk (Serialised blk)))
+  m (Follower m blk (WithPoint blk (Header blk, Serialised blk)))
 chainSyncBlockServerFollower chainDB registry =
-  ChainDB.newFollower chainDB registry ChainDB.SelectedChain getSerialisedBlockWithPoint
+  ChainDB.newFollower chainDB registry ChainDB.SelectedChain $
+    (\hdr (WithPoint blk pt) -> WithPoint (hdr, blk) pt)
+      <$> GetHeader
+      <*> getSerialisedBlockWithPoint
 
 -- | Chain Sync Server for block headers for a given a 'ChainDB'.
 --
@@ -72,21 +94,136 @@ chainSyncHeadersServer ::
   Follower m blk (WithPoint blk (SerialisedHeader blk)) ->
   ChainSyncServer (SerialisedHeader blk) (Point blk) (Tip blk) m ()
 chainSyncHeadersServer tracer chainDB flr =
-  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) flr
+  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) (\_ -> pure) flr
 
--- | Chain Sync Server for blocks for a given a 'ChainDB'.
+-- | Chain Sync Server for blocks for a given 'ChainDB'.
 --
 -- The local node-to-client protocol uses the chain sync mini-protocol with
 -- chains of full blocks (rather than a header \/ body split).
+--
+-- A CertRB is sent with its endorser block's transactions; see
+-- 'inlineCertifiedEbTxs'.
 chainSyncBlocksServer ::
   forall m blk.
-  (IOLike m, HasHeader (Header blk)) =>
+  ( IOLike m
+  , BlockSupportsProtocol blk
+  , BlockSupportsLeios blk
+  , DecodeDisk blk (Lazy.ByteString -> Either DecoderError blk)
+  , EncodeDisk blk blk
+  ) =>
   Tracer m (TraceChainSyncServerEvent blk) ->
   ChainDB m blk ->
-  Follower m blk (WithPoint blk (Serialised blk)) ->
+  BlockConfig blk ->
+  CodecConfig blk ->
+  -- | Looks up the endorser block a CertRB certifies.
+  LookupEndorserBlock m ->
+  Follower m blk (WithPoint blk (Header blk, Serialised blk)) ->
   ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
-chainSyncBlocksServer tracer chainDB flr =
-  chainSyncServerForFollower tracer (ChainDB.getCurrentTip chainDB) flr
+chainSyncBlocksServer tracer chainDB bcfg ccfg lookupEb =
+  chainSyncServerForFollower
+    tracer
+    (ChainDB.getCurrentTip chainDB)
+    (\prev (hdr, stored) -> inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev hdr stored)
+ where
+  getHeaderAt = ChainDB.getBlockComponent chainDB GetHeader
+
+{-------------------------------------------------------------------------------
+  Certified endorser blocks
+-------------------------------------------------------------------------------}
+
+-- | Prepare a stored block for the node-to-client chain sync server.
+--
+-- A block that certifies an endorser block is sent with the endorser block's
+-- transactions in its body. All other blocks are sent as stored.
+--
+-- A CertRB certifies the endorser block its predecessor announced, so this
+-- reads the predecessor's header, at the point the server sent before the
+-- CertRB: the last block it sent, or the point it rolled back to.
+--
+-- Throws 'CertRbWithoutEbTxs' if the transactions cannot be added. This only
+-- drops the client; it does not stop the node.
+inlineCertifiedEbTxs ::
+  forall m blk.
+  ( MonadThrow m
+  , BlockSupportsProtocol blk
+  , BlockSupportsLeios blk
+  , DecodeDisk blk (Lazy.ByteString -> Either DecoderError blk)
+  , EncodeDisk blk blk
+  ) =>
+  BlockConfig blk ->
+  CodecConfig blk ->
+  -- | Looks up a header. 'Nothing' means it is not found.
+  (RealPoint blk -> m (Maybe (Header blk))) ->
+  -- | Looks up the endorser block a CertRB certifies.
+  LookupEndorserBlock m ->
+  -- | The point of the block before this one.
+  Point blk ->
+  Header blk ->
+  Serialised blk ->
+  m (Serialised blk)
+inlineCertifiedEbTxs bcfg ccfg getHeaderAt lookupEb prev hdr stored
+  | not (containsLeiosCert bcfg hdr) = pure stored
+  | otherwise = do
+      prevHdr <- withOrigin (pure Nothing) getHeaderAt (pointToWithOriginRealPoint prev)
+      announced <- maybe (failWith NoAnnouncement) pure (announcedEb bcfg =<< prevHdr)
+      blk <- either (failWith . Undecodable) pure (decodeStored stored)
+      -- TODO: the LeiosDB uses only the slot to pick where to look for the EB.
+      -- If the node switches forks just before this lookup, it can look in the
+      -- wrong place, not find the EB, and disconnect the client with
+      -- 'EbNotFound'. Fix: make the LeiosDB also check the volatile part.
+      eb <- lookupEb announced >>= maybe (failWith (EbNotFound announced)) pure
+      certRb <- either (failWith . EbTxsNotInlined) pure (inlineEndorserBlockTxs eb blk)
+      pure . Serialised . CBOR.toLazyByteString $ encodeDisk ccfg certRb
+ where
+  failWith :: CertRbWithoutEbTxsReason -> m a
+  failWith = throwIO . CertRbWithoutEbTxs (headerPoint hdr)
+
+  decodeStored :: Serialised blk -> Either DecoderError blk
+  decodeStored (Serialised bytes) =
+    case CBOR.deserialiseFromBytes (decodeDisk ccfg) bytes of
+      Left err -> Left $ DecoderErrorDeserialiseFailure label err
+      Right (trailing, mkBlk)
+        | Lazy.null trailing -> mkBlk bytes
+        | otherwise -> Left $ DecoderErrorLeftover label (Lazy.toStrict trailing)
+   where
+    label = Text.pack "Block"
+
+-- | Whether the block of this header contains a Leios certificate.
+containsLeiosCert :: forall blk. BlockSupportsProtocol blk => BlockConfig blk -> Header blk -> Bool
+containsLeiosCert bcfg = getContainsLeiosCert (Proxy @(BlockProtocol blk)) . validateView bcfg
+
+-- | The endorser block a header announces, if any.
+announcedEb ::
+  forall blk. BlockSupportsProtocol blk => BlockConfig blk -> Header blk -> Maybe LeiosPoint
+announcedEb bcfg hdr =
+  MkLeiosPoint (blockSlot hdr) . announcementEbHash
+    <$> getLeiosAnnouncement (Proxy @(BlockProtocol blk)) (validateView bcfg hdr)
+
+-- | Thrown by 'inlineCertifiedEbTxs' when it cannot add the endorser block's
+-- transactions to a CertRB. Holds the CertRB's point and the reason.
+data CertRbWithoutEbTxs blk = CertRbWithoutEbTxs
+  { certRbPoint :: !(Point blk)
+  , certRbReason :: !CertRbWithoutEbTxsReason
+  }
+
+deriving instance StandardHash blk => Show (CertRbWithoutEbTxs blk)
+
+instance (StandardHash blk, Typeable blk) => Exception (CertRbWithoutEbTxs blk)
+
+-- | Reason for a 'CertRbWithoutEbTxs'.
+data CertRbWithoutEbTxsReason
+  = -- | The block before the CertRB announced no endorser block, or its header
+    -- was not found.
+    NoAnnouncement
+  | -- | The endorser block the CertRB certifies was not found. See the TODO in
+    -- 'inlineCertifiedEbTxs'.
+    EbNotFound !LeiosPoint
+  | -- | The stored CertRB does not decode.
+    Undecodable !DecoderError
+  | -- | The endorser block's transactions could not be added to the CertRB
+    -- ('inlineEndorserBlockTxs' failed).
+    EbTxsNotInlined !DecoderError
+  deriving (Show, Eq)
 
 -- | A chain sync server.
 --
@@ -96,41 +233,49 @@ chainSyncBlocksServer tracer chainDB flr =
 -- 'Ourboros.Network.ChainProducerState.ChainProducerState'.
 --
 -- All the hard work is done by the 'Follower's provided by the 'ChainDB'.
+--
+-- Each block is prepared before it is sent. The preparation gets the point sent
+-- before the block: the last block sent, or the point rolled back to. A
+-- follower moved by an intersection always rolls back next, so that point is
+-- always the block's predecessor.
 chainSyncServerForFollower ::
-  forall m blk b.
+  forall m blk b c.
   IOLike m =>
   Tracer m (TraceChainSyncServerEvent blk) ->
   STM m (Tip blk) ->
+  -- | Prepares a block, given the point before it.
+  (Point blk -> b -> m c) ->
   Follower m blk (WithPoint blk b) ->
-  ChainSyncServer b (Point blk) (Tip blk) m ()
-chainSyncServerForFollower tracer getCurrentTip flr =
-  idle'
+  ChainSyncServer c (Point blk) (Tip blk) m ()
+chainSyncServerForFollower tracer getCurrentTip prepare flr =
+  idle' GenesisPoint
  where
-  idle :: ServerStIdle b (Point blk) (Tip blk) m ()
-  idle =
+  idle :: Point blk -> ServerStIdle c (Point blk) (Tip blk) m ()
+  idle prev =
     ServerStIdle
-      { recvMsgRequestNext = handleRequestNext
-      , recvMsgFindIntersect = handleFindIntersect
+      { recvMsgRequestNext = handleRequestNext prev
+      , recvMsgFindIntersect = handleFindIntersect prev
       , recvMsgDoneClient = pure ()
       }
 
-  idle' :: ChainSyncServer b (Point blk) (Tip blk) m ()
-  idle' = ChainSyncServer $ return idle
+  idle' :: Point blk -> ChainSyncServer c (Point blk) (Tip blk) m ()
+  idle' = ChainSyncServer . return . idle
 
   handleRequestNext ::
+    Point blk ->
     m
       ( Either
-          (ServerStNext b (Point blk) (Tip blk) m ())
-          (m (ServerStNext b (Point blk) (Tip blk) m ()))
+          (ServerStNext c (Point blk) (Tip blk) m ())
+          (m (ServerStNext c (Point blk) (Tip blk) m ()))
       )
-  handleRequestNext =
+  handleRequestNext prev =
     ChainDB.followerInstruction flr >>= \case
       Just update -> do
         tip <- atomically getCurrentTip
         let mkTraceEvent =
               TraceChainSyncServerUpdate tip (point <$> update) NonBlocking
         traceWith tracer $ mkTraceEvent RisingEdge
-        return $ Left $ sendNext mkTraceEvent tip update
+        Left <$> sendNext prev mkTraceEvent tip update
       Nothing -> return $ Right $ do
         -- Follower is at the head, we have to block and wait for the chain to
         -- change.
@@ -139,31 +284,35 @@ chainSyncServerForFollower tracer getCurrentTip flr =
         let mkTraceEvent =
               TraceChainSyncServerUpdate tip (point <$> update) Blocking
         traceWith tracer $ mkTraceEvent RisingEdge
-        return $ sendNext mkTraceEvent tip update
+        sendNext prev mkTraceEvent tip update
 
   sendNext ::
+    Point blk ->
     (Enclosing -> TraceChainSyncServerEvent blk) ->
     Tip blk ->
     ChainUpdate blk (WithPoint blk b) ->
-    ServerStNext b (Point blk) (Tip blk) m ()
-  sendNext mkTraceEvent tip = \case
-    AddBlock hdr -> SendMsgRollForward (withoutPoint hdr) tip traceThenIdle
-    RollBack pt -> SendMsgRollBackward pt tip traceThenIdle
+    m (ServerStNext c (Point blk) (Tip blk) m ())
+  sendNext prev mkTraceEvent tip = \case
+    AddBlock (WithPoint b pt) -> do
+      c <- prepare prev b
+      pure $ SendMsgRollForward c tip (traceThenIdle pt)
+    RollBack pt -> pure $ SendMsgRollBackward pt tip (traceThenIdle pt)
    where
-    traceThenIdle = ChainSyncServer $ do
+    traceThenIdle pt = ChainSyncServer $ do
       traceWith tracer $ mkTraceEvent FallingEdge
-      return idle
+      return (idle pt)
 
   handleFindIntersect ::
+    Point blk ->
     [Point blk] ->
-    m (ServerStIntersect b (Point blk) (Tip blk) m ())
-  handleFindIntersect points = do
+    m (ServerStIntersect c (Point blk) (Tip blk) m ())
+  handleFindIntersect prev points = do
     -- TODO guard number of points
     changed <- ChainDB.followerForward flr points
     tip <- atomically getCurrentTip
     case changed of
-      Just pt -> return $ SendMsgIntersectFound pt tip idle'
-      Nothing -> return $ SendMsgIntersectNotFound tip idle'
+      Just pt -> return $ SendMsgIntersectFound pt tip (idle' pt)
+      Nothing -> return $ SendMsgIntersectNotFound tip (idle' prev)
 
 {-------------------------------------------------------------------------------
   Trace events

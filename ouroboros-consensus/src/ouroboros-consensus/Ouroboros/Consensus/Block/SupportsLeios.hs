@@ -1,4 +1,5 @@
 {-# LANGUAGE ExistentialQuantification #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | See 'BlockSupportsLeios'.
 module Ouroboros.Consensus.Block.SupportsLeios
@@ -19,7 +20,7 @@ module Ouroboros.Consensus.Block.SupportsLeios
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
-import Cardano.Ledger.Binary (DecoderError)
+import Cardano.Ledger.Binary (DecoderError (..))
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Typeable (Typeable, cast)
@@ -79,6 +80,24 @@ class BlockSupportsLeios blk where
     SerialisedEndorserBlock ->
     LedgerState blk EmptyMK ->
     m ValidationResult
+
+  -- | Put the transactions of an endorser block into the body of the block
+  -- that certifies it. This is the form node-to-client ChainSync sends.
+  --
+  -- Only for a block that certifies an endorser block: any transactions
+  -- already in the body are replaced.
+  --
+  -- The header stays the same, so its body hash and body size don't match the
+  -- body.
+  --
+  -- The transactions are decoded in the block's era: an endorser block is
+  -- always certified in the era it was announced in.
+  --
+  -- By default this returns 'Left', which suits block types that have no
+  -- endorser blocks.
+  inlineEndorserBlockTxs :: SerialisedEndorserBlock -> blk -> Either DecoderError blk
+  inlineEndorserBlockTxs _serialised _blk =
+    Left $ DecoderErrorCustom "EndorserBlock" "this block type has no endorser blocks"
 
 -- | The sizes of some transactions in each dimension of block capacity.
 --

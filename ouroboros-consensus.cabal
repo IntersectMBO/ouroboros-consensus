@@ -1625,6 +1625,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.LeiosNotify.Codec
     Test.Consensus.Leios.LeiosNotify.Node
     Test.Consensus.Leios.LeiosNotify.Protocol
+    Test.Consensus.Leios.LocalChainSync.Node
     Test.Consensus.Leios.NodeUnderTest
     Test.Consensus.Leios.Relay
     Test.Consensus.Leios.TestBlock
@@ -1718,7 +1719,7 @@ test-suite consensus-diffusion-test
     text,
     time,
     tree-diff,
-    typed-protocols,
+    typed-protocols:{stateful, typed-protocols},
     unstable-diffusion-testlib,
     vector,
 
@@ -2122,6 +2123,7 @@ test-suite cardano-test
     Test.Consensus.Cardano.LeiosCertifiable
     Test.Consensus.Cardano.LeiosFetch
     Test.Consensus.Cardano.LeiosNotify
+    Test.Consensus.Cardano.MiniProtocol.ChainSync.Server
     Test.Consensus.Cardano.MiniProtocol.LocalTxSubmission.ByteStringTxParser
     Test.Consensus.Cardano.MiniProtocol.LocalTxSubmission.Server
     Test.Consensus.Cardano.Serialisation

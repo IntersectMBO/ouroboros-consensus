@@ -60,6 +60,7 @@ import qualified Network.Mux as Mux
 import Network.TypedProtocol.Codec
 import qualified Network.TypedProtocol.Stateful.Codec as Stateful
 import Ouroboros.Consensus.Block
+import Ouroboros.Consensus.Config (configBlock, configCodec)
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
@@ -74,6 +75,11 @@ import Ouroboros.Consensus.Node.Serialisation
 import qualified Ouroboros.Consensus.Node.Tracers as Node
 import Ouroboros.Consensus.NodeKernel
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
+import Ouroboros.Consensus.Storage.LeiosDB.API
+  ( LookupEndorserBlock
+  , lookupEndorserBlock
+  , withReader
+  )
 import Ouroboros.Consensus.Util (ShowProxy)
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
@@ -107,8 +113,11 @@ import Ouroboros.Network.Protocol.LocalTxSubmission.Type
 -- | Protocol handlers for node-to-client (local) communication
 data Handlers m peer blk = Handlers
   { hChainSyncServer ::
-      ChainDB.Follower m blk (ChainDB.WithPoint blk (Serialised blk)) ->
+      LookupEndorserBlock m ->
+      ChainDB.Follower m blk (ChainDB.WithPoint blk (Header blk, Serialised blk)) ->
       ChainSyncServer (Serialised blk) (Point blk) (Tip blk) m ()
+  -- ^ Takes the lookup for the endorser block a CertRB certifies. 'mkApps'
+  -- builds it from a LeiosDB reader opened for this connection.
   , hTxSubmissionServer ::
       LocalTxSubmissionServer (GenTx blk) (ApplyTxErr blk) m ()
   , hStateQueryServer ::
@@ -125,6 +134,8 @@ mkHandlers ::
   , LedgerSupportsProtocol blk
   , BlockSupportsLedgerQuery blk
   , ConfigSupportsNode blk
+  , BlockSupportsLeios blk
+  , SerialiseDiskConstraints blk
   ) =>
   NodeKernelArgs m addrNTN addrNTC blk ->
   NodeKernel m addrNTN addrNTC blk ->
@@ -135,6 +146,8 @@ mkHandlers NodeKernelArgs{cfg, tracers} NodeKernel{getChainDB, getMempool} =
         chainSyncBlocksServer
           (Node.chainSyncServerBlockTracer tracers)
           getChainDB
+          (configBlock cfg)
+          (configCodec cfg)
     , hTxSubmissionServer =
         localTxSubmissionServer
           (Node.localTxSubmissionServerTracer tracers)
@@ -447,16 +460,17 @@ mkApps kernel Tracers{..} Codecs{..} Handlers{..} =
     m ((), Maybe bCS)
   aChainSyncServer them channel = do
     labelThisThread "LocalChainSyncServer"
-    bracketWithPrivateRegistry
-      (chainSyncBlockServerFollower (getChainDB kernel))
-      ChainDB.followerClose
-      $ \flr ->
-        runPeer
-          (contramap (TraceLabelPeer them) tChainSyncTracer)
-          cChainSyncCodec
-          channel
-          $ chainSyncServerPeer
-          $ hChainSyncServer flr
+    withReader (getLeiosDB kernel) $ \ebReader ->
+      bracketWithPrivateRegistry
+        (chainSyncBlockServerFollower (getChainDB kernel))
+        ChainDB.followerClose
+        $ \flr ->
+          runPeer
+            (contramap (TraceLabelPeer them) tChainSyncTracer)
+            cChainSyncCodec
+            channel
+            $ chainSyncServerPeer
+            $ hChainSyncServer (lookupEndorserBlock ebReader) flr
 
   aTxSubmissionServer ::
     addrNTC ->
