@@ -133,7 +133,7 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (defaultLeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
-  ( LeiosFetchKernel
+  ( LeiosFetchKernel (lfkUnacquiredCertifiedEbs)
   , LeiosPeerLifetimeId (..)
   , leiosFetchAnnouncementFocuser
   , leiosFetchCertificateFocuser
@@ -546,18 +546,6 @@ initNodeKernel
       )
       $ throwIO (InvalidLeiosCacheCapacity defaultLeiosTxCacheShift worstCaseCacheTxCount)
     leiosTxCache <- newHashTableLeiosTxCache defaultLeiosTxCacheShift salt0 salt1
-    let votingEnv =
-          MkVotingEnv
-            { votingConfig = cfg
-            , votingChainDB = chainDB
-            , votingLeiosDb = leiosDB
-            , votingTxCache = leiosTxCache
-            , votingAnnounceState = leiosAnnounceState
-            , votingVoteState = leiosVoteState
-            , votingSystemTime = systemTime
-            , votingTracer = leiosVotingTracer tracers
-            , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
-            }
     leiosWriter <- allocateWriter registry leiosDB
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
@@ -576,6 +564,19 @@ initNodeKernel
                 (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
                 (leiosFetchClientTracer tracers)
           }
+    let votingEnv =
+          MkVotingEnv
+            { votingConfig = cfg
+            , votingChainDB = chainDB
+            , votingLeiosDb = leiosDB
+            , votingTxCache = leiosTxCache
+            , votingAnnounceState = leiosAnnounceState
+            , votingVoteState = leiosVoteState
+            , votingSystemTime = systemTime
+            , votingTracer = leiosVotingTracer tracers
+            , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
+            , votingHasAllCertifiedClosures = Set.null <$> readTVar (lfkUnacquiredCertifiedEbs leiosFetchKernel)
+            }
     void $
       forkLinkedThread registry "NodeKernel.leiosFetchDecisionLoop" $
         leiosFetchDecisionLoop cfg chainDB btime leiosFetchKernel
