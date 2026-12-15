@@ -6,6 +6,154 @@ sections.
 
 # Changelog entries
 
+<a id='changelog-5.5.0.0'></a>
+## 5.5.0.0 -- 2026-11-25
+
+### Breaking
+
+- Move the transaction-submission logic version argument from
+  `Ouroboros.Consensus.Network.NodeToNode.mkHandlers` to `Ouroboros.Consensus.Node.mkNodeKernelArgs`.
+  Callers that construct `NodeKernelArgs` directly set its `txSubmissionLogicVersion` field.
+
+- Bump `ouroboros-network` to `^>=2.1`, `cardano-diffusion` to `^>=1.4` and
+  `network-mux` to `^>=1.1`.
+
+<a id='changelog-5.4.0.1'></a>
+## 5.4.0.1 -- 2026-11-16
+
+### Patch
+
+- When using the LSM backend: the time a thread is waiting for IO to be
+  completed no longer will be accounted as IOWAIT.
+
+<a id='changelog-5.4.0.0'></a>
+## 5.4.0.0 -- 2026-11-04
+
+### Breaking
+
+- `Ouroboros.Consensus.Storage.ChainDB.Impl.Query.getPerasVotingView` and
+  `getTimeResolutionContext` no longer take a `LedgerConfig` argument; they read
+  the ledger config from the `ChainDbEnv`, like the other ChainDB queries.
+
+- Bump `cardano-ledger-core` to `^>=1.23`, `cardano-ledger-alonzo` to `^>=1.18`
+  and `cardano-ledger-dijkstra` to `^>=0.5`.
+
+### Non-Breaking
+
+- The ChainDB no longer keeps its arguments reachable for its whole lifetime.
+  The Peras voting view and time resolution context handles took the ledger
+  config from the arguments in a closure that is only evaluated when the handle
+  is used, so until then (with Peras disabled, forever) it kept the arguments
+  reachable, including the LedgerDB's `lgrGenesis` and with it the genesis
+  ledger state and its tables. On networks with a large genesis UTxO or
+  delegation set this cost several hundred MiB of live data.
+
+<a id='changelog-5.3.0.0'></a>
+## 5.3.0.0 -- 2026-10-30
+
+### Breaking
+
+- `newSnapshotRequestQueue`, `snapshotRequestInFlight` and
+  `tryEnqueueSnapshotRequest` now require `MonadSTM` instead of `MonadMVar`, and
+  `withSnapshotRequest` and `tryWithSnapshotRequest` require `MonadSTM` and
+  `MonadMask` instead of `MonadMVar` and `MonadThrow`.
+- `GsmNodeKernelArgs` has a new field `gsmHasBeenCaughtUp`, and
+  `mkNodeKernelArgs` takes the `HasBeenCaughtUp` to put there, after the
+  `MarkerFileView`.
+
+### Non-Breaking
+
+- The snapshot request queue no longer keeps a request reachable while it is
+  being served. It used to stay in the queue until the snapshots were written,
+  which kept whatever writing them evaluated reachable too, in particular the
+  serialised snapshot already written to disk, so live memory grew by about the
+  snapshot's size during every write. The queue is still occupied, and still
+  accepts no other request, for the whole delay and write.
+- The node writes ledger snapshots as soon as they are requested until it has
+  been caught up, and only waits out the randomised snapshot delay from then on,
+  even if it falls behind again. While syncing, the ledger state a delayed
+  snapshot pins stayed alive for the whole delay, sharing little with the
+  current one by the time it was written.
+- New `ChainDbSpecificArgs` field `cdbsDelaySnapshots`, asked whenever a
+  snapshot request is served, to decide whether to wait out the delay. It
+  defaults to always delaying, as before; the node sets it with
+  `delaySnapshotsOnceCaughtUp`.
+- New `HasBeenCaughtUp`, which records whether the GSM has been in `CaughtUp`
+  since the node started (`newHasBeenCaughtUp`, `recordGsmState`,
+  `hasBeenCaughtUp`, `awaitHasBeenCaughtUp`).
+
+### Patch
+
+- The forging thread emits `TraceForgingMempoolSnapshot` once it has computed
+  the mempool snapshot to forge with, instead of before, so that the time it
+  takes is not attributed to forging the block.
+
+<a id='changelog-5.2.0.0'></a>
+## 5.2.0.0 -- 2026-10-23
+
+### Breaking
+
+- Bump `ouroboros-network` to `^>=2.0` and `network-mux` to `^>=1.0`.
+
+### Patch
+
+- Regenerate the Shelley and Cardano serialisation golden files.
+  `cardano-ledger-binary-1.10.1.0` now encodes IPv4 relay addresses in network
+  byte order, which changes the bytes, hashes and signatures of the example
+  blocks and headers.
+
+<a id='changelog-5.1.0.2'></a>
+## 5.1.0.2 -- 2026-10-15
+
+### Patch
+
+- The `tracing` sublibrary renders the Dijkstra ledger predicate failures
+  (`DijkstraLedgerPredFailure`, `EntitiesPredFailure`, `DijkstraGovPredFailure`,
+  `DijkstraGovCertPredFailure`, `DijkstraPoolPredFailure`,
+  `DijkstraBbodyPredFailure`, `DijkstraUtxoPredFailure` and
+  `DijkstraUtxowPredFailure`). Their `LogFormatting` instances used to call
+  `error`, so tracing a Dijkstra block that failed validation crashed the thread
+  that forced the message.
+
+<a id='changelog-5.1.0.1'></a>
+## 5.1.0.1 -- 2026-10-09
+
+### Patch
+
+- `db-truncater` exposes a new flag `--leios`. With it, the tool requires the
+  `leios.vol.db` and `leios.imm.db` files under `--db` and truncates them along
+  with the ImmutableDB. Without it, the LeiosDB is neither required nor touched.
+  This is a temporary flag until consensus always runs with a LeiosDB.
+
+<a id='changelog-5.1.0.0'></a>
+## 5.1.0.0 -- 2026-10-06
+
+### Breaking
+
+- `TraceSnapshotEvent` has a new constructor, `ConfiguredSnapshotPolicy`, traced
+  once when the ledger database is opened. It carries a `SnapshotPolicyInfo`,
+  built by the new `snapshotPolicyInfo`: the security parameter, the policy as
+  configured, the interval resolved into slots, and the slot length of the era
+  the tip is in.
+
+### Non-Breaking
+
+- New `SnapshotPolicyMismatch` and `snapshotPolicyMismatches`, which say whether
+  the write delay or the rate limit is at least as long as the interval, once
+  the interval is converted to wall-clock time by the new
+  `snapshotPolicyIntervalTime`. The interval is counted in slots while the delay
+  and the rate limit are in seconds, so settings that suit mainnet can be wrong
+  on a network with shorter slots, with no value having been changed. A node
+  started from a configuration file always receives a concrete interval, 86400
+  slots unless that file says otherwise (see #2355), so this is what a testnet
+  gets when its snapshot settings are left unset.
+- The `tracing` library reports the policy at startup, with the interval in
+  slots and in wall-clock time at the slot length of the era at the tip. A
+  policy with a mismatch is traced under its own namespace,
+  `ImplausibleSnapshotPolicy`, at `Warning`, and names the settings to put right,
+  so the consequence reaches the operator rather than waiting to be noticed in
+  the snapshot timings.
+
 <a id='changelog-5.0.0.0'></a>
 ## 5.0.0.0 -- 2026-10-02
 
