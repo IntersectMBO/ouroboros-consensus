@@ -467,6 +467,8 @@ instance LedgerSupportsMempool BlockA where
 
   txForgetValidated = forgetValidatedGenTxA
 
+  validatedTxToLocalTxMonitorTx = LocalTxMonitorTxA . forgetValidatedGenTxA
+
   getTransactionKeySets _tx = emptyLedgerTables
 
   mkMempoolApplyTxError = nothingMkMempoolApplyTxError
@@ -661,6 +663,10 @@ instance SingleEraBlock BlockA where
 
 newtype instance GenBlockTx BlockA = BlockTxA (GenTx BlockA)
 
+newtype instance LocalTxMonitorTx BlockA = LocalTxMonitorTxA (GenTx BlockA)
+  deriving stock Show
+  deriving newtype Serialise
+
 instance HasBlockTxs BlockA where
   extractTxs = fmap BlockTxA . blkA_body
   blockTxToMempoolTx (BlockTxA tx) = tx
@@ -760,6 +766,7 @@ instance Serialise (SerialisedHeader BlockA) where
 instance SerialiseNodeToClient BlockA BlockA
 instance SerialiseNodeToClient BlockA (Serialised BlockA)
 instance SerialiseNodeToClient BlockA (GenTx BlockA)
+instance SerialiseNodeToClient BlockA (LocalTxMonitorTx BlockA)
 instance SerialiseNodeToClient BlockA (GenTxId BlockA)
 instance SerialiseNodeToClient BlockA SlotNo
 

@@ -24,12 +24,12 @@ localTxMonitorServer ::
   , LedgerSupportsMempool blk
   ) =>
   Mempool m blk ->
-  LocalTxMonitorServer (GenTxId blk) (GenTx blk) SlotNo m ()
+  LocalTxMonitorServer (GenTxId blk) (LocalTxMonitorTx blk) SlotNo m ()
 localTxMonitorServer mempool =
   LocalTxMonitorServer (pure serverStIdle)
  where
   serverStIdle ::
-    ServerStIdle (GenTxId blk) (GenTx blk) SlotNo m ()
+    ServerStIdle (GenTxId blk) (LocalTxMonitorTx blk) SlotNo m ()
   serverStIdle =
     ServerStIdle
       { recvMsgDone = do
@@ -45,21 +45,21 @@ localTxMonitorServer mempool =
 
   serverStAcquiring ::
     (TxMeasure blk, MempoolSnapshot blk) ->
-    ServerStAcquiring (GenTxId blk) (GenTx blk) SlotNo m ()
+    ServerStAcquiring (GenTxId blk) (LocalTxMonitorTx blk) SlotNo m ()
   serverStAcquiring s@(_, snapshot) =
     SendMsgAcquired (snapshotSlotNo snapshot) (serverStAcquired s (snapshotTxs snapshot))
 
   serverStAcquired ::
     (TxMeasure blk, MempoolSnapshot blk) ->
     [(Validated (GenTx blk), idx, TxMeasure blk)] ->
-    ServerStAcquired (GenTxId blk) (GenTx blk) SlotNo m ()
+    ServerStAcquired (GenTxId blk) (LocalTxMonitorTx blk) SlotNo m ()
   serverStAcquired s@(capacity, snapshot) txs =
     ServerStAcquired
       { recvMsgNextTx =
           case txs of
             [] ->
               pure $ SendMsgReplyNextTx Nothing (serverStAcquired s [])
-            (txForgetValidated -> h, _tno, _byteSize) : q ->
+            (validatedTxToLocalTxMonitorTx -> h, _tno, _byteSize) : q ->
               pure $ SendMsgReplyNextTx (Just h) (serverStAcquired s q)
       , recvMsgHasTx = \txid ->
           pure $ SendMsgReplyHasTx (snapshotHasTx snapshot txid) (serverStAcquired s txs)

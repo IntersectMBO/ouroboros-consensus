@@ -178,6 +178,10 @@ instance SerialiseNodeToClient ByronBlock (GenTx ByronBlock) where
   encodeNodeToClient _ _ = encodeByronGenTx
   decodeNodeToClient _ _ = decodeByronGenTx
 
+instance SerialiseNodeToClient ByronBlock (LocalTxMonitorTx ByronBlock) where
+  encodeNodeToClient _ _ (ByronLocalTxMonitorTx tx) = encodeByronGenTx tx
+  decodeNodeToClient _ _ = ByronLocalTxMonitorTx <$> decodeByronGenTx
+
 instance SerialiseNodeToClient ByronBlock (GenTxId ByronBlock) where
   encodeNodeToClient _ _ = encodeByronGenTxId
   decodeNodeToClient _ _ = decodeByronGenTxId

@@ -398,6 +398,8 @@ instance LedgerSupportsMempool BlockB where
 
   txForgetValidated = \case {}
 
+  validatedTxToLocalTxMonitorTx = \case {}
+
   getTransactionKeySets _tx = emptyLedgerTables
 
   mkMempoolApplyTxError = nothingMkMempoolApplyTxError
@@ -512,6 +514,9 @@ instance SingleEraBlock BlockB where
 
 data instance GenBlockTx BlockB
 
+data instance LocalTxMonitorTx BlockB
+  deriving (Show, Generic, Serialise)
+
 instance HasBlockTxs BlockB where
   extractTxs = const []
   blockTxToMempoolTx = \case {}
@@ -600,6 +605,7 @@ instance Serialise (SerialisedHeader BlockB) where
 instance SerialiseNodeToClient BlockB BlockB
 instance SerialiseNodeToClient BlockB (Serialised BlockB)
 instance SerialiseNodeToClient BlockB (GenTx BlockB)
+instance SerialiseNodeToClient BlockB (LocalTxMonitorTx BlockB)
 instance SerialiseNodeToClient BlockB (GenTxId BlockB)
 instance SerialiseNodeToClient BlockB SlotNo
 

@@ -14,6 +14,7 @@ module Ouroboros.Consensus.Byron.Ledger.Mempool
   ( -- * Mempool integration
     GenTx (..)
   , GenBlockTx (..)
+  , LocalTxMonitorTx (..)
   , TxId (..)
   , Validated (..)
 
@@ -109,6 +110,11 @@ instance ShowProxy (GenTx ByronBlock)
 newtype instance GenBlockTx ByronBlock = ByronBlockTx (GenTx ByronBlock)
   deriving (Eq, Show)
 
+newtype instance LocalTxMonitorTx ByronBlock = ByronLocalTxMonitorTx (GenTx ByronBlock)
+  deriving (Eq, Show)
+
+instance ShowProxy (LocalTxMonitorTx ByronBlock)
+
 newtype instance Validated (GenTx ByronBlock) = ValidatedByronTx
   { forgetValidatedByronTx :: GenTx ByronBlock
   }
@@ -140,6 +146,8 @@ instance LedgerSupportsMempool ByronBlock where
     validationMode = CC.ValidationMode CC.NoBlockValidation Utxo.TxValidationNoCrypto
 
   txForgetValidated = forgetValidatedByronTx
+
+  validatedTxToLocalTxMonitorTx = ByronLocalTxMonitorTx . forgetValidatedByronTx
 
   getTransactionKeySets _ = emptyLedgerTables
 
