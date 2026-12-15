@@ -149,6 +149,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   ( LeiosNotifyPeerState
+  , pruneLeiosNotifyPeerVotes
   )
 import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
@@ -527,7 +528,7 @@ initNodeKernel
     leiosNotifyClientStates <- newTVarIO Map.empty
     void $
       forkLinkedThread registry "NodeKernel.leiosDeadlinePruner" $
-        leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState
+        leiosDeadlinePruner systemTime leiosNotifyLog leiosVoteState leiosNotifyClientStates
 
     -- Keep the decision-loop generator separate from the independently
     -- supplied secret salt: peers choose the cache's keys and can observe
@@ -925,9 +926,9 @@ leiosTxsInMempool mempool hashes = do
   Leios pruning
 -------------------------------------------------------------------------------}
 
--- | Prune what the node holds only until the immutable tip passes it, each time
--- the immutable tip's slot advances: every LeiosNotify client's state, the
--- 'AnnounceState', the 'VoteState''s certificates, and the LeiosFetch state.
+-- | Prune every LeiosNotify client's state, the 'AnnounceState', the
+-- 'VoteState''s certificates, and the LeiosFetch state whenever the immutable
+-- tip's slot advances.
 leiosImmutableTipPruner ::
   (IOLike m, RunNode blk) =>
   ChainDB m blk ->
@@ -944,26 +945,31 @@ leiosImmutableTipPruner chainDB announceState voteState notifyStatesVar leiosFet
       immLedger <- ChainDB.getImmutableLedger chainDB
       case getTipSlot (ledgerState immLedger) of
         NotOrigin slot
-          | prunedSlot < slot -> do
-              pruneLeiosNotifyToImmTip announceState voteState notifyStatesVar slot
-              pure slot
+          | prunedSlot < slot -> pure slot
         _ -> retry
+    pruneLeiosNotifyToImmTip announceState voteState notifyStatesVar immTipSlot
     pruneLeiosFetchToImmTip leiosFetchKernel immTipSlot
     go immTipSlot
 
--- | Prune what the node relays only until a deadline, the notify log and the
--- votes, every 'leiosDeadlinePrunerInterval'.
+-- | Prune the notify log and votes at their relay deadlines, and each client's
+-- vote dedup records at their receive deadlines, every
+-- 'leiosDeadlinePrunerInterval'.
 leiosDeadlinePruner ::
   IOLike m =>
   SystemTime m ->
   NotifyLog m blk ->
   VoteState m blk ->
+  StrictTVar m (Map peer (StrictTVar m (LeiosNotifyPeerState blk))) ->
   m Void
-leiosDeadlinePruner systemTime notifyLog voteState = forever $ do
+leiosDeadlinePruner systemTime notifyLog voteState notifyStatesVar = forever $ do
   now <- systemTimeCurrent systemTime
   -- Votes first, so that 'recordVote' rejects every vote 'appendNotifyLog' would drop.
   pruneVotes voteState now
   atomically $ pruneNotifyLog notifyLog now
+  states <- atomically $ readTVar notifyStatesVar
+  -- Bound each transaction to one peer, independently of the peer count.
+  for_ states $ \stateVar ->
+    atomically $ modifyTVar stateVar (pruneLeiosNotifyPeerVotes now)
   threadDelay (nominalDelay leiosDeadlinePrunerInterval)
 
 -- | How often 'leiosDeadlinePruner' runs, so how long after its deadline the
