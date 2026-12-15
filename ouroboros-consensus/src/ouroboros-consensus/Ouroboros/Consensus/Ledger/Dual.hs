@@ -37,6 +37,7 @@ module Ouroboros.Consensus.Ledger.Dual
   , CodecConfig (..)
   , GenTx (..)
   , Header (..)
+  , LocalTxMonitorTx (..)
   , LedgerState (..)
   , LedgerTables (..)
   , NestedCtxt_ (..)
@@ -656,6 +657,14 @@ instance
   (Typeable m, Typeable a) =>
   ShowProxy (GenTx (DualBlock m a))
 
+newtype instance LocalTxMonitorTx (DualBlock m a) = DualLocalTxMonitorTx (GenTx (DualBlock m a))
+
+deriving instance Bridge m a => Show (LocalTxMonitorTx (DualBlock m a))
+
+instance
+  (Typeable m, Typeable a) =>
+  ShowProxy (LocalTxMonitorTx (DualBlock m a))
+
 type instance ApplyTxErr (DualBlock m a) = DualGenTxErr m a
 
 instance Bridge m a => LedgerSupportsMempool (DualBlock m a) where
@@ -729,6 +738,8 @@ instance Bridge m a => LedgerSupportsMempool (DualBlock m a) where
                 tx
                 tickedDualLedgerStateBridge
           }
+
+  validatedTxToLocalTxMonitorTx = DualLocalTxMonitorTx . txForgetValidated
 
   txForgetValidated vtx =
     DualGenTx

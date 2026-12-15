@@ -30,6 +30,7 @@ module Ouroboros.Consensus.Ledger.SupportsMempool
   , Invalidated (..)
   , HasSizeForBlockBodyInclusion (..)
   , LedgerSupportsMempool (..)
+  , LocalTxMonitorTx
   , ReapplyTxsResult (..)
   , TxId
   , TxLimits (..)
@@ -84,6 +85,10 @@ import Ouroboros.Network.SizeInBytes as Network
 type GenTx :: Type -> Type
 data family GenTx blk
 
+-- | A mempool transaction as the LocalTxMonitor mini protocol serves it.
+type LocalTxMonitorTx :: Type -> Type
+data family LocalTxMonitorTx blk
+
 -- | Updating the ledger with a single transaction may result in a different
 -- error type as when updating it with a block
 type ApplyTxErr :: Type -> Type
@@ -130,6 +135,7 @@ class
   , NoThunks (Validated (GenTx blk))
   , Show (GenTx blk)
   , Show (Validated (GenTx blk))
+  , Show (LocalTxMonitorTx blk)
   , Show (ApplyTxErr blk)
   ) =>
   LedgerSupportsMempool blk
@@ -218,6 +224,10 @@ class
 
   -- | Discard the evidence that transaction has been previously validated
   txForgetValidated :: Validated (GenTx blk) -> GenTx blk
+
+  -- | Convert a validated transaction to the monitoring representation,
+  -- preserving its phase-2 validity flag in eras that have one.
+  validatedTxToLocalTxMonitorTx :: Validated (GenTx blk) -> LocalTxMonitorTx blk
 
   -- | Given a transaction, get the key-sets that we need to apply it to a
   -- ledger state. This is implemented in the Ledger. An example of non-obvious

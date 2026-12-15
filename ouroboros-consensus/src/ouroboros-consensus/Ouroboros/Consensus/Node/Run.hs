@@ -85,6 +85,7 @@ class
   , SerialiseNodeToClient blk blk
   , SerialiseNodeToClient blk (Serialised blk)
   , SerialiseNodeToClient blk (GenTx blk)
+  , SerialiseNodeToClient blk (LocalTxMonitorTx blk)
   , SerialiseNodeToClient blk (GenTxId blk)
   , SerialiseNodeToClient blk SlotNo
   , SerialiseNodeToClient blk (ApplyTxErr blk)
@@ -125,6 +126,7 @@ class
   , ShowProxy blk
   , ShowProxy (ApplyTxErr blk)
   , ShowProxy (GenTx blk)
+  , ShowProxy (LocalTxMonitorTx blk)
   , ShowProxy (Header blk)
   , ShowProxy (BlockQuery blk)
   , ShowProxy (TxId (GenTx blk))

@@ -900,7 +900,12 @@ newtype instance TxId (GenTx LeiosTestBlock) = LeiosTestTxId Word64
   deriving stock (Eq, Ord, Show, Generic)
   deriving newtype (Serialise, NoThunks)
 
+newtype instance LocalTxMonitorTx LeiosTestBlock = LeiosTestLocalTxMonitorTx (GenTx LeiosTestBlock)
+  deriving stock Show
+  deriving newtype Serialise
+
 instance ShowProxy (GenTx LeiosTestBlock)
+instance ShowProxy (LocalTxMonitorTx LeiosTestBlock)
 instance ShowProxy (TxId (GenTx LeiosTestBlock))
 instance ShowProxy LeiosTestTxRejected
 
@@ -914,6 +919,7 @@ instance LedgerSupportsMempool LeiosTestBlock where
   applyTx _cfg _wti _slot tx st = pure (convertMapKind st, ValidatedLeiosTestGenTx tx)
   reapplyTx _cfg _slot _tx st = pure (convertMapKind st)
   txForgetValidated = forgetValidatedLeiosTestGenTx
+  validatedTxToLocalTxMonitorTx = LeiosTestLocalTxMonitorTx . forgetValidatedLeiosTestGenTx
   getTransactionKeySets _tx = emptyLedgerTables
   mkMempoolApplyTxError = nothingMkMempoolApplyTxError
   txLeiosMemoizedHashAndBytes = nothingTxLeiosMemoizedHashAndBytes
@@ -1083,6 +1089,7 @@ instance SerialiseNodeToNodeConstraints LeiosTestBlock where
 instance SerialiseNodeToClient LeiosTestBlock LeiosTestBlock
 instance SerialiseNodeToClient LeiosTestBlock (Serialised LeiosTestBlock)
 instance SerialiseNodeToClient LeiosTestBlock (GenTx LeiosTestBlock)
+instance SerialiseNodeToClient LeiosTestBlock (LocalTxMonitorTx LeiosTestBlock)
 instance SerialiseNodeToClient LeiosTestBlock (GenTxId LeiosTestBlock)
 instance SerialiseNodeToClient LeiosTestBlock SlotNo
 instance SerialiseNodeToClient LeiosTestBlock LeiosTestTxRejected

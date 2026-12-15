@@ -54,6 +54,7 @@ module Ouroboros.Consensus.Mock.Ledger.Block
 
     -- * 'ApplyTx' (mempool support)
   , GenTx (..)
+  , LocalTxMonitorTx (..)
   , TxId (..)
   , Validated (..)
   , genTxSize
@@ -604,6 +605,15 @@ instance
   (Typeable c, Typeable ext) =>
   ShowProxy (GenTx (SimpleBlock c ext))
 
+newtype instance LocalTxMonitorTx (SimpleBlock c ext)
+  = SimpleLocalTxMonitorTx (GenTx (SimpleBlock c ext))
+  deriving stock (Eq, Show)
+  deriving newtype Serialise
+
+instance
+  (Typeable c, Typeable ext) =>
+  ShowProxy (LocalTxMonitorTx (SimpleBlock c ext))
+
 type instance ApplyTxErr (SimpleBlock c ext) = MockError (SimpleBlock c ext)
 
 instance
@@ -625,6 +635,8 @@ instance
       <$> applyTx cfg DoNotIntervene slot (forgetValidatedSimpleGenTx vtx) st
 
   txForgetValidated = forgetValidatedSimpleGenTx
+
+  validatedTxToLocalTxMonitorTx = SimpleLocalTxMonitorTx . forgetValidatedSimpleGenTx
 
   getTransactionKeySets =
     LedgerTables . KeysMK . Mock.txIns . simpleGenTx

@@ -395,6 +395,19 @@ instance
   encodeNodeToClient _ _ = toCBOR
   decodeNodeToClient _ _ = fromCBOR
 
+-- | Before Dijkstra, the same bytes as 'GenTx', so existing clients see no
+-- change. From Dijkstra on, the transaction's block form, which keeps the
+-- phase-2 validity flag, wrapped in CBOR-in-CBOR like 'GenTx' so the decoder
+-- can annotate the transaction with its original bytes.
+instance
+  ( ToCBOR (LocalTxMonitorTx (ShelleyBlock proto era))
+  , FromCBOR (LocalTxMonitorTx (ShelleyBlock proto era))
+  ) =>
+  SerialiseNodeToClient (ShelleyBlock proto era) (LocalTxMonitorTx (ShelleyBlock proto era))
+  where
+  encodeNodeToClient _ _ = toCBOR
+  decodeNodeToClient _ _ = fromCBOR
+
 instance
   ShelleyCompatible proto era =>
   SerialiseNodeToClient (ShelleyBlock proto era) (GenTxId (ShelleyBlock proto era))

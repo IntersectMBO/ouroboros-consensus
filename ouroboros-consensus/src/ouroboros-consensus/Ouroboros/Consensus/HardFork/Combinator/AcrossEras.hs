@@ -46,6 +46,7 @@ module Ouroboros.Consensus.HardFork.Combinator.AcrossEras
   , OneEraLedgerEvent (..)
   , OneEraLedgerUpdate (..)
   , OneEraLedgerWarning (..)
+  , OneEraLocalTxMonitorTx (..)
   , OneEraReasonForSwitch (..)
   , OneEraTiebreakerView (..)
   , OneEraTentativeHeaderState (..)
@@ -207,6 +208,7 @@ newtype OneEraLedgerError xs = OneEraLedgerError {getOneEraLedgerError :: NS Wra
 newtype OneEraLedgerEvent xs = OneEraLedgerEvent {getOneEraLedgerEvent :: NS WrapLedgerEvent xs}
 newtype OneEraLedgerUpdate xs = OneEraLedgerUpdate {getOneEraLedgerUpdate :: NS WrapLedgerUpdate xs}
 newtype OneEraLedgerWarning xs = OneEraLedgerWarning {getOneEraLedgerWarning :: NS WrapLedgerWarning xs}
+newtype OneEraLocalTxMonitorTx xs = OneEraLocalTxMonitorTx {getOneEraLocalTxMonitorTx :: NS LocalTxMonitorTx xs}
 newtype OneEraTiebreakerView xs = OneEraTiebreakerView {getOneEraTiebreakerView :: NS WrapTiebreakerView xs}
 newtype OneEraTentativeHeaderState xs = OneEraTentativeHeaderState {getOneEraTentativeHeaderState :: NS WrapTentativeHeaderState xs}
 newtype OneEraTentativeHeaderView xs = OneEraTentativeHeaderView {getOneEraTentativeHeaderView :: NS WrapTentativeHeaderView xs}
@@ -739,6 +741,7 @@ deriving via LiftNS WrapCannotForge xs instance CanHardFork xs => Show (OneEraCa
 deriving via LiftNS GenTx xs instance CanHardFork xs => Show (OneEraGenTx xs)
 deriving via LiftNS WrapGenTxId xs instance CanHardFork xs => Show (OneEraGenTxId xs)
 deriving via LiftNS Header xs instance CanHardFork xs => Show (OneEraHeader xs)
+deriving via LiftNS LocalTxMonitorTx xs instance CanHardFork xs => Show (OneEraLocalTxMonitorTx xs)
 deriving via LiftNS WrapTiebreakerView xs instance CanHardFork xs => Show (OneEraTiebreakerView xs)
 deriving via
   LiftNS WrapReasonForSwitch xs

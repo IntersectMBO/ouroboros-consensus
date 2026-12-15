@@ -168,6 +168,10 @@ instance SerialiseNodeToClient DualByronBlock (GenTx DualByronBlock) where
   encodeNodeToClient _ _ = encodeDualGenTx encodeByronGenTx
   decodeNodeToClient _ _ = decodeDualGenTx decodeByronGenTx
 
+instance SerialiseNodeToClient DualByronBlock (LocalTxMonitorTx DualByronBlock) where
+  encodeNodeToClient _ _ (DualLocalTxMonitorTx tx) = encodeDualGenTx encodeByronGenTx tx
+  decodeNodeToClient _ _ = DualLocalTxMonitorTx <$> decodeDualGenTx decodeByronGenTx
+
 instance SerialiseNodeToClient DualByronBlock (GenTxId DualByronBlock) where
   encodeNodeToClient _ _ = encodeDualGenTxId encodeByronGenTxId
   decodeNodeToClient _ _ = decodeDualGenTxId decodeByronGenTxId

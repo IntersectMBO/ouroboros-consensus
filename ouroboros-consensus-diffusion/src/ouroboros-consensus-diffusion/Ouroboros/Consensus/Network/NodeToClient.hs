@@ -115,7 +115,7 @@ data Handlers m peer blk = Handlers
       ResourceRegistry m ->
       LocalStateQueryServer blk (Point blk) (Query blk) m ()
   , hTxMonitorServer ::
-      LocalTxMonitorServer (GenTxId blk) (GenTx blk) SlotNo m ()
+      LocalTxMonitorServer (GenTxId blk) (LocalTxMonitorTx blk) SlotNo m ()
   }
 
 mkHandlers ::
@@ -157,7 +157,7 @@ data Codecs' blk serialisedBlk e m bCS bTX bSQ bTM = Codecs
   , cTxSubmissionCodec :: Codec (LocalTxSubmission (GenTx blk) (ApplyTxErr blk)) e m bTX
   , cStateQueryCodec ::
       Stateful.Codec (LocalStateQuery blk (Point blk) (Query blk)) e LocalStateQuery.State m bSQ
-  , cTxMonitorCodec :: Codec (LocalTxMonitor (GenTxId blk) (GenTx blk) SlotNo) e m bTM
+  , cTxMonitorCodec :: Codec (LocalTxMonitor (GenTxId blk) (LocalTxMonitorTx blk) SlotNo) e m bTM
   }
 
 type Codecs blk e m bCS bTX bSQ bTM =
@@ -317,7 +317,7 @@ identityCodecs ::
     (AnyMessage (ChainSync (Serialised blk) (Point blk) (Tip blk)))
     (AnyMessage (LocalTxSubmission (GenTx blk) (ApplyTxErr blk)))
     (Stateful.AnyMessage (LocalStateQuery blk (Point blk) (Query blk)) LocalStateQuery.State)
-    (AnyMessage (LocalTxMonitor (GenTxId blk) (GenTx blk) SlotNo))
+    (AnyMessage (LocalTxMonitor (GenTxId blk) (LocalTxMonitorTx blk) SlotNo))
 identityCodecs =
   Codecs
     { cChainSyncCodec = codecChainSyncId
@@ -346,7 +346,11 @@ data Tracers' peer blk e f = Tracers
             (Stateful.TraceSendRecv (LocalStateQuery blk (Point blk) (Query blk)) LocalStateQuery.State)
         )
   , tTxMonitorTracer ::
-      f (TraceLabelPeer peer (TraceSendRecv (LocalTxMonitor (GenTxId blk) (GenTx blk) SlotNo)))
+      f
+        ( TraceLabelPeer
+            peer
+            (TraceSendRecv (LocalTxMonitor (GenTxId blk) (LocalTxMonitorTx blk) SlotNo))
+        )
   }
 
 instance (forall a. Semigroup (f a)) => Semigroup (Tracers' peer blk e f) where
@@ -379,6 +383,7 @@ showTracers ::
   ( Monad m
   , Show peer
   , Show (GenTx blk)
+  , Show (LocalTxMonitorTx blk)
   , Show (GenTxId blk)
   , Show (ApplyTxErr blk)
   , forall fp. ShowQuery (BlockQuery blk fp)
@@ -423,6 +428,7 @@ mkApps ::
   , ShowProxy blk
   , ShowProxy (ApplyTxErr blk)
   , ShowProxy (GenTx blk)
+  , ShowProxy (LocalTxMonitorTx blk)
   , ShowProxy (GenTxId blk)
   , ShowProxy (BlockQuery blk)
   , forall fp. ShowQuery (BlockQuery blk fp)
