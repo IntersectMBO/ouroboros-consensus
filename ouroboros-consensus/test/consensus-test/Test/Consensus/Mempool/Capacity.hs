@@ -155,6 +155,9 @@ newtype instance Ledger.GenTx TestBlock = TestBlockGenTx Tx
   deriving stock Generic
   deriving newtype (Show, NoThunks, Eq, Ord, NFData)
 
+newtype instance Ledger.LocalTxMonitorTx TestBlock = TestBlockLocalTxMonitorTx (Ledger.GenTx TestBlock)
+  deriving newtype Show
+
 newtype instance Ledger.Validated (Ledger.GenTx TestBlock)
   = ValidatedGenTx (Ledger.GenTx TestBlock)
   deriving stock Generic
@@ -180,6 +183,8 @@ instance Ledger.LedgerSupportsMempool TestBlock where
   reapplyTx _cfg _slot _gtx gst = pure gst
 
   txForgetValidated (ValidatedGenTx tx) = tx
+
+  validatedTxToLocalTxMonitorTx (ValidatedGenTx tx) = TestBlockLocalTxMonitorTx tx
 
   getTransactionKeySets _ = emptyLedgerTables
 

@@ -26,6 +26,7 @@
 -- ouroboros-consensus; ouroboros-consensus-cardano should just be "glue code".
 module Ouroboros.Consensus.Shelley.Ledger.Mempool
   ( GenTx (..)
+  , LocalTxMonitorTx (..)
   , SL.ApplyTxError (..)
   , TxId (..)
   , DijkstraEbMeasure (..)
@@ -57,6 +58,7 @@ import Cardano.Ledger.Alonzo.Core
   , ppMaxBlockExUnitsL
   , ppProtocolVersionL
   , sizeTxF
+  , toEraCBOR
   , txIdTx
   , wireSizeTxF
   )
@@ -182,6 +184,23 @@ instance
   (Typeable era, Typeable proto) =>
   ShowProxy (Validated (GenTx (ShelleyBlock proto era)))
 
+-- | The era chooses the ledger payload through 'EraLocalTxMonitorTx', keeping
+-- the phase-2 validity flag without changing the submission representation.
+newtype instance LocalTxMonitorTx (ShelleyBlock proto era)
+  = ShelleyLocalTxMonitorTx (EraLocalTxMonitorTx era)
+
+deriving instance
+  Eq (EraLocalTxMonitorTx era) =>
+  Eq (LocalTxMonitorTx (ShelleyBlock proto era))
+
+deriving instance
+  Show (EraLocalTxMonitorTx era) =>
+  Show (LocalTxMonitorTx (ShelleyBlock proto era))
+
+instance
+  (Typeable era, Typeable proto) =>
+  ShowProxy (LocalTxMonitorTx (ShelleyBlock proto era))
+
 type instance ApplyTxErr (ShelleyBlock proto era) = SL.ApplyTxError era
 
 -- orphaned instance
@@ -230,6 +249,9 @@ instance
   reapplyTx = reapplyShelleyTx
 
   txForgetValidated (ShelleyValidatedTx txid vtx) = ShelleyTx txid (SL.getValidatedMempoolTx vtx)
+
+  validatedTxToLocalTxMonitorTx (ShelleyValidatedTx _txid validated) =
+    ShelleyLocalTxMonitorTx (validatedTxToEraLocalTxMonitorTx validated)
 
   getTransactionKeySets (ShelleyTx _ tx) =
     LedgerTables $
@@ -301,6 +323,24 @@ instance ShelleyCompatible proto era => ToCBOR (GenTx (ShelleyBlock proto era)) 
 instance ShelleyCompatible proto era => FromCBOR (GenTx (ShelleyBlock proto era)) where
   fromCBOR =
     fmap mkShelleyTx $
+      unwrapCBORinCBOR $
+        eraDecoder @era $
+          (. Full) . runAnnotator <$> decCBOR
+
+-- | Keep the same CBOR-in-CBOR framing as 'GenTx'. The payload's instances
+-- select the submission format before Dijkstra and the block format after it.
+instance
+  (L.Era era, Typeable proto, EncCBOR (EraLocalTxMonitorTx era)) =>
+  ToCBOR (LocalTxMonitorTx (ShelleyBlock proto era))
+  where
+  toCBOR (ShelleyLocalTxMonitorTx tx) = wrapCBORinCBOR (toEraCBOR @era) tx
+
+instance
+  (L.Era era, Typeable proto, DecCBOR (Annotator (EraLocalTxMonitorTx era))) =>
+  FromCBOR (LocalTxMonitorTx (ShelleyBlock proto era))
+  where
+  fromCBOR =
+    fmap ShelleyLocalTxMonitorTx $
       unwrapCBORinCBOR $
         eraDecoder @era $
           (. Full) . runAnnotator <$> decCBOR

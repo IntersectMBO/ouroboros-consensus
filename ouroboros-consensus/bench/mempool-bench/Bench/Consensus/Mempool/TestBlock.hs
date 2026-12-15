@@ -312,6 +312,8 @@ instance Ledger.LedgerSupportsMempool TestBlock where
 
   txForgetValidated (ValidatedGenTx tx) = tx
 
+  validatedTxToLocalTxMonitorTx (ValidatedGenTx tx) = TestBlockLocalTxMonitorTx tx
+
   getTransactionKeySets (TestBlockGenTx tx) = getPayloadKeySets tx
 
   mkMempoolApplyTxError = Ledger.nothingMkMempoolApplyTxError
@@ -351,5 +353,8 @@ newtype instance Ledger.Validated (Ledger.GenTx TestBlock)
   = ValidatedGenTx (Ledger.GenTx TestBlock)
   deriving stock Generic
   deriving newtype (Show, NoThunks)
+
+newtype instance Ledger.LocalTxMonitorTx TestBlock = TestBlockLocalTxMonitorTx (Ledger.GenTx TestBlock)
+  deriving newtype Show
 
 type instance Ledger.ApplyTxErr TestBlock = TxApplicationError

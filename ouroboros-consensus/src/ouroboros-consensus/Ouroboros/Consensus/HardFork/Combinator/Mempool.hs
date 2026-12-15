@@ -17,6 +17,7 @@
 module Ouroboros.Consensus.HardFork.Combinator.Mempool
   ( GenTx (..)
   , HardForkApplyTxErr (..)
+  , LocalTxMonitorTx (..)
   , TxId (..)
   , Validated (..)
   , hardForkApplyTxErrFromEither
@@ -83,6 +84,13 @@ newtype instance GenTx (HardForkBlock xs) = HardForkGenTx
   }
   deriving (Eq, Generic, Show)
   deriving anyclass NoThunks
+
+newtype instance LocalTxMonitorTx (HardForkBlock xs) = HardForkLocalTxMonitorTx
+  { getHardForkLocalTxMonitorTx :: OneEraLocalTxMonitorTx xs
+  }
+  deriving Show
+
+instance Typeable xs => ShowProxy (LocalTxMonitorTx (HardForkBlock xs))
 
 newtype instance Validated (GenTx (HardForkBlock xs)) = HardForkValidatedGenTx
   { getHardForkValidatedGenTx :: OneEraValidatedGenTx xs
@@ -225,6 +233,13 @@ instance
     HardForkGenTx
       . OneEraGenTx
       . hcmap proxySingle (txForgetValidated . unwrapValidatedGenTx)
+      . getOneEraValidatedGenTx
+      . getHardForkValidatedGenTx
+
+  validatedTxToLocalTxMonitorTx =
+    HardForkLocalTxMonitorTx
+      . OneEraLocalTxMonitorTx
+      . hcmap proxySingle (validatedTxToLocalTxMonitorTx . unwrapValidatedGenTx)
       . getOneEraValidatedGenTx
       . getHardForkValidatedGenTx
 

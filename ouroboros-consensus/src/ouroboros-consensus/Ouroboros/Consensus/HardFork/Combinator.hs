@@ -16,6 +16,7 @@ import Ouroboros.Consensus.HardFork.Combinator.AcrossEras as X
   , OneEraGenTxId (..)
   , OneEraHash (..)
   , OneEraHeader (..)
+  , OneEraLocalTxMonitorTx (..)
   , OneEraTipInfo (..)
   , PerEraBlockConfig (..)
   , PerEraCodecConfig (..)

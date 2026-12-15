@@ -368,6 +368,15 @@ instance
 
 instance
   SerialiseHFC xs =>
+  SerialiseNodeToClient (HardForkBlock xs) (LocalTxMonitorTx (HardForkBlock xs))
+  where
+  encodeNodeToClient =
+    dispatchEncoder `after` (getOneEraLocalTxMonitorTx . getHardForkLocalTxMonitorTx)
+  decodeNodeToClient =
+    fmap (HardForkLocalTxMonitorTx . OneEraLocalTxMonitorTx) .: dispatchDecoder
+
+instance
+  SerialiseHFC xs =>
   SerialiseNodeToClient (HardForkBlock xs) (GenTxId (HardForkBlock xs))
   where
   encodeNodeToClient = dispatchEncoder `after` (getOneEraGenTxId . getHardForkGenTxId)

@@ -7,6 +7,7 @@
 module Ouroboros.Consensus.ByronSpec.Ledger.Mempool
   ( -- * Type family instances
     GenTx (..)
+  , LocalTxMonitorTx (..)
   , Validated (..)
   ) where
 
@@ -32,6 +33,9 @@ newtype instance GenTx ByronSpecBlock = ByronSpecGenTx
   deriving anyclass Serialise
   deriving NoThunks via AllowThunk (GenTx ByronSpecBlock)
 
+newtype instance LocalTxMonitorTx ByronSpecBlock = ByronSpecLocalTxMonitorTx (GenTx ByronSpecBlock)
+  deriving stock Show
+
 newtype instance Validated (GenTx ByronSpecBlock) = ValidatedByronSpecGenTx
   { forgetValidatedByronSpecGenTx :: GenTx ByronSpecBlock
   }
@@ -56,6 +60,8 @@ instance LedgerSupportsMempool ByronSpecBlock where
       <$> applyTx cfg DoNotIntervene slot (forgetValidatedByronSpecGenTx vtx) st
 
   txForgetValidated = forgetValidatedByronSpecGenTx
+
+  validatedTxToLocalTxMonitorTx = ByronSpecLocalTxMonitorTx . forgetValidatedByronSpecGenTx
 
   getTransactionKeySets _ = emptyLedgerTables
 

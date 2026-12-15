@@ -133,6 +133,7 @@ instance (Serialise ext, Typeable ext) => SerialiseNodeToClient (MockBlock ext) 
 
 instance SerialiseNodeToClient (MockBlock ext) (Serialised (MockBlock ext))
 instance SerialiseNodeToClient (MockBlock ext) (GenTx (MockBlock ext))
+instance SerialiseNodeToClient (MockBlock ext) (LocalTxMonitorTx (MockBlock ext))
 instance SerialiseNodeToClient (MockBlock ext) (GenTxId (MockBlock ext))
 instance Typeable ext => SerialiseNodeToClient (MockBlock ext) (MockError (MockBlock ext))
 instance SerialiseNodeToClient (MockBlock ext) SlotNo
