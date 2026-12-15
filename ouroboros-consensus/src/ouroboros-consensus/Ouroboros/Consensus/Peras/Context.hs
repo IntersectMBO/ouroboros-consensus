@@ -13,6 +13,7 @@
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
@@ -38,6 +39,8 @@ module Ouroboros.Consensus.Peras.Context
   , StateSupportsPerasEpochContext (..)
   , initPerasEpochContextResolverFromUntickedState
   , tickPerasEpochContextResolver
+  , preparePerasEpochContextForNextEpoch
+  , preparePerasEpochContextForNextEpochIfWithinStabWin
 
     -- * Time resolution
   , TimeResolutionContext (..)
@@ -60,6 +63,7 @@ import Cardano.Binary
   , decodeListLenOf
   , encodeListLen
   )
+import Cardano.Ledger.Slot (Duration (Duration), (+*))
 import Cardano.Prelude (maybeToEither)
 import Control.Exception (Exception)
 import Control.Monad.Class.MonadSTM (STM)
@@ -70,10 +74,11 @@ import Data.Kind (Type)
 import Data.SOP (K (..))
 import Data.SOP.Strict (NS (..))
 import Data.Typeable (Typeable)
-import Data.Word (Word8)
+import Data.Word (Word64, Word8)
 import GHC.Generics (Generic)
 import Ouroboros.Consensus.Block.Abstract
-  ( EpochNo (..)
+  ( BlockProtocol
+  , EpochNo (..)
   , Point
   , SlotNo
   , WithOrigin (..)
@@ -93,6 +98,7 @@ import Ouroboros.Consensus.Block.SupportsPeras
   )
 import Ouroboros.Consensus.Committee.Crypto (PrivateKey)
 import Ouroboros.Consensus.Committee.Types (PoolId)
+import Ouroboros.Consensus.Config (TopLevelConfig, configConsensus, configLedger)
 import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import Ouroboros.Consensus.HardFork.History.Qry
   ( EpochToPerasRoundInfo (..)
@@ -100,6 +106,7 @@ import Ouroboros.Consensus.HardFork.History.Qry
   , PastHorizonException
   , Qry
   , epochToPerasRoundInfo
+  , epochToSlot'
   , runQuery
   , runQueryEraIndexed
   , slotToEpoch'
@@ -118,6 +125,7 @@ import Ouroboros.Consensus.Peras.Params
   , pattern NoPerasEnabled
   , pattern PerasEnabled
   )
+import Ouroboros.Consensus.Protocol.Abstract (ConsensusConfig)
 import Ouroboros.Consensus.Storage.Serialisation
   ( DecodeDisk (..)
   , EncodeDisk (..)
@@ -624,6 +632,22 @@ class
     HeaderState blk ->
     Either String (BoundedPerasEpochContext blk)
 
+  -- | Number of slots before the start of the next epoch from which on the
+  -- candidate nonce for the next epoch is stabilised (i.e. no longer updated
+  -- by applying new blocks).
+  --
+  -- This is @praosRandomnessStabilisationWindow@ for blocks of eras supporting
+  -- Peras (currently only Dijkstra), and @0@ (i.e. never stabilised) for any
+  -- other block, including Praos-based ones from eras without Peras.
+  --
+  -- The header state parameter is actually used as a glorified proxy,
+  -- (its actual value is not used), that has the advantage of carrying the era
+  -- information that the HardForkBlock needs to dispatch properly.
+  stabilisationWindow ::
+    ConsensusConfig (BlockProtocol blk) ->
+    HeaderState blk ->
+    Word64
+
 -- | Initialize a 'PerasEpochContextResolver' from an unticked ledger and header
 -- state.
 -- The header state is used to obtain the current slot/epoch.
@@ -781,6 +805,143 @@ tickPerasEpochContextResolver
                   embedF (PerasEnabled boundedContext)
         NoPerasEnabled ->
           embedF NoPerasEnabled
+
+-- | Add the Peras epoch context of the next epoch to the
+-- 'PerasEpochContextResolver', once the candidate nonce for the next epoch is
+-- stabilised, i.e. when applying the first block of an epoch to fall within
+-- the last 'stabilisationWindow' slots of that epoch.
+--
+-- NOTE: to avoid circular dependencies, this function takes the
+-- 'TopLevelConfig' (i.e. the contents of the config of the 'ExtLedgerState')
+-- instead of the config of the 'ExtLedgerState' itself.
+--
+-- TODO: this is a placeholder, implement the actual update.
+preparePerasEpochContextForNextEpoch ::
+  TopLevelConfig blk ->
+  -- | Ledger state resulting from applying that block
+  LedgerState blk mk ->
+  -- | Header state resulting from applying that block
+  HeaderState blk ->
+  -- | First slot of the next epoch
+  SlotNo ->
+  -- | Peras round info for the next epoch
+  PerasEnabled EpochToPerasRoundInfo ->
+  PerasEpochContextResolver blk ->
+  PerasEpochContextResolver blk
+preparePerasEpochContextForNextEpoch _cfg _ledgerState _headerState _firstSlotNextEpoch _nextEpochToPerasRoundInfo = id
+
+-- | Apply 'preparePerasEpochContextForNextEpoch' to the
+-- 'PerasEpochContextResolver' if the applied block is the first block of its
+-- epoch to fall within the 'stabilisationWindow', i.e. the first block after
+-- which the candidate nonce for the next epoch is stabilised.
+--
+-- NOTE: this must be used both when applying and reapplying blocks, so that
+-- both result in the same 'PerasState'.
+preparePerasEpochContextForNextEpochIfWithinStabWin ::
+  forall blk mk.
+  StateSupportsPerasEpochContext blk =>
+  TopLevelConfig blk ->
+  -- | Ledger state resulting from applying the block (for time resolution)
+  LedgerState blk mk ->
+  -- | Header state resulting from applying the block
+  HeaderState blk ->
+  -- | SlotNo of the previously applied block
+  WithOrigin SlotNo ->
+  -- | Slot of the applied block
+  SlotNo ->
+  PerasEpochContextResolver blk ->
+  PerasEpochContextResolver blk
+preparePerasEpochContextForNextEpochIfWithinStabWin
+  cfg
+  ledgerState
+  headerState
+  woPrevBlockSlot
+  slot
+  resolver
+    -- With a window of 0, the candidate nonce never stabilises, since
+    -- @slot +* Duration 0 < firstSlotNextEpoch@ always holds: skip the time
+    -- resolution entirely.
+    | window == 0 = resolver
+    | otherwise =
+        case getQryData of
+          Left err ->
+            -- This shouldn't happen under normal circumstances
+            PerasEpochContextResolverError (show err)
+          Right (currentEpochNo, woPrevBlockSlotAndEpochNo, firstSlotNextEpoch, nextEpochToPerasRoundInfo) ->
+            if shouldPrepare currentEpochNo woPrevBlockSlotAndEpochNo firstSlotNextEpoch
+              then
+                preparePerasEpochContextForNextEpoch
+                  cfg
+                  ledgerState
+                  headerState
+                  firstSlotNextEpoch
+                  nextEpochToPerasRoundInfo
+                  resolver
+              else
+                resolver
+   where
+    window = stabilisationWindow (configConsensus cfg) headerState
+
+    timeResolutionContext = TimeResolutionContext (configLedger cfg) ledgerState
+
+    -- \| Get information about the current epoch, the previous block's slot and
+    -- epoch, first slot of the next epoch, and next 'EpochToPerasRoundInfo'.
+    --
+    -- These queries below may not succeed in the same era, hence the need for
+    -- running them separately.
+    getQryData = do
+      currentEpochNo@(EpochNo rawCurrentEpochNo) <-
+        runQueryWithContext timeResolutionContext $
+          fst <$> slotToEpoch' slot
+      woPrevBlockSlotAndEpochNo <-
+        traverse
+          ( \prevSlot -> runQueryWithContext timeResolutionContext $ do
+              prevEpochNo <- fst <$> slotToEpoch' prevSlot
+              pure (prevSlot, prevEpochNo)
+          )
+          woPrevBlockSlot
+      let nextEpoch = EpochNo $ rawCurrentEpochNo + 1
+      (firstSlotNextEpoch, nextEpochToPerasRoundInfo) <-
+        runQueryWithContext timeResolutionContext $ do
+          firstSlot <- epochToSlot' nextEpoch
+          peEpochToPerasRoundInfo <- epochToPerasRoundInfo nextEpoch
+          pure (firstSlot, peEpochToPerasRoundInfo)
+      pure (currentEpochNo, woPrevBlockSlotAndEpochNo, firstSlotNextEpoch, nextEpochToPerasRoundInfo)
+
+    -- \| Determine whether the resolver should prepare the context for the next
+    -- epoch depending on the queried data.
+    shouldPrepare currentEpochNo woPrevBlockSlotAndEpochNo firstSlotNextEpoch =
+      -- Same condition as the one under which @reupdateChainDepStatePolyPraos@
+      -- updates the candidate nonce when applying a block at slot @s@.
+      let stillEvolvingAt s = s +* Duration window < firstSlotNextEpoch
+       in case woPrevBlockSlotAndEpochNo of
+            Origin ->
+              -- No earlier block is known to the resolver: either this is the
+              -- first block of the chain, or the resolver has just been created
+              -- from a state whose tip is this block (see
+              -- 'initPerasEpochContextResolverFromUntickedState'). Either way,
+              -- no earlier block of its epoch can have triggered the update of
+              -- this resolver already, just like when the previous block is
+              -- from an earlier epoch: the update is triggered iff the
+              -- candidate nonce is already stabilised at the slot of this
+              -- block.
+              not (stillEvolvingAt slot)
+            NotOrigin (prevBlockSlot, prevBlockEpochNo) ->
+              if prevBlockEpochNo == currentEpochNo
+                then
+                  -- The previous block is from the current epoch (so
+                  -- 'stillEvolvingAt' is meaningful for its slot): this block
+                  -- is the first one after stabilisation iff the candidate
+                  -- nonce was still evolving at the previous block, but no
+                  -- longer is at this one.
+                  stillEvolvingAt prevBlockSlot && not (stillEvolvingAt slot)
+                else
+                  -- The previous block is from an earlier epoch, so, as in the
+                  -- 'Origin' case, no earlier block of the current epoch can
+                  -- have triggered the update already: this block is the first
+                  -- one after stabilisation iff the candidate nonce is no
+                  -- longer evolving at its slot.
+                  not (stillEvolvingAt slot)
 
 -- | Swap the positions of the 'EraIndexed' and 'PerasEnabled' wrappers, so we
 -- can directly pattern-match on the 'PerasEnabled' information.

@@ -80,8 +80,13 @@ import Ouroboros.Consensus.Protocol.PolyPraos
   ( PolyPraosState (praosStateEpochNonce)
   )
 import qualified Ouroboros.Consensus.Protocol.PolyPraos as PolyPraos
+import Ouroboros.Consensus.Protocol.Praos (ConsensusConfig (praosParams))
 import qualified Ouroboros.Consensus.Protocol.Praos.Views as Praos
-import Ouroboros.Consensus.Protocol.Praos2 (LeiosCrypto, Praos2)
+import Ouroboros.Consensus.Protocol.Praos2
+  ( ConsensusConfig (leiosPraosConfig)
+  , LeiosCrypto
+  , Praos2
+  )
 import Ouroboros.Consensus.Shelley.Ledger.Block (ShelleyBlock (..))
 import Ouroboros.Consensus.Shelley.Ledger.Ledger
   ( LedgerState (..)
@@ -107,6 +112,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ShelleyEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "ShelleyEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "ShelleyEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   Typeable proto =>
@@ -121,6 +127,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "AllegraEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "AllegraEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "AllegraEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   Typeable proto =>
@@ -135,6 +142,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "MaryEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "MaryEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "MaryEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   Typeable proto =>
@@ -149,6 +157,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "AlonzoEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "AlonzoEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "AlonzoEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   Typeable proto =>
@@ -163,6 +172,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "BabbageEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "BabbageEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "BabbageEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   Typeable proto =>
@@ -177,6 +187,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ConwayEra does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "ConwayEra does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "ConwayEra does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   ( Typeable (Praos2 c)
@@ -221,6 +232,12 @@ instance
 
   mkPerasParamsFromTickedLedger cfg TickedShelleyLedgerState{tickedShelleyLedgerState = newEpochStateDijkstra} =
     mkPerasParamsDijkstra cfg newEpochStateDijkstra
+
+  stabilisationWindow cfg _ =
+    PolyPraos.praosRandomnessStabilisationWindow
+      . praosParams
+      . leiosPraosConfig
+      $ cfg
 
 -- | Common implementation of 'mkBoundedPerasEpochContextFromTickedState' and
 -- 'mkBoundedPerasEpochContextFromUntickedState' for DijkstraEra, once the

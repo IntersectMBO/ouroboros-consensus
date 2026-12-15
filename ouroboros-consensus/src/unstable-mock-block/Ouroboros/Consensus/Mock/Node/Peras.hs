@@ -43,6 +43,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "SimpleBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "SimpleBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "SimpleBlock does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   ( SimpleCrypto c

@@ -755,6 +755,7 @@ instance Typeable ptype => StateSupportsPerasEpochContext (TestBlockWith ptype) 
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
+  stabilisationWindow _ _ = 0 -- TODO: fix to a proper value if we want this test block to work with Genesis sync
 
 -- NOTE: this is a mocked up implementation without crypto!
 instance

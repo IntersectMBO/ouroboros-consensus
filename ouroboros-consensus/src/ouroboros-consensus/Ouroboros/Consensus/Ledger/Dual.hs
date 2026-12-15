@@ -1259,6 +1259,7 @@ instance
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "DualBlock does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   ( StandardHash m
