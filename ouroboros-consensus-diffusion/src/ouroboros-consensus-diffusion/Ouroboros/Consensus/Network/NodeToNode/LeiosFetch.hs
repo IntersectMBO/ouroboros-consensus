@@ -68,12 +68,12 @@ import Ouroboros.Consensus.Util.IOLike
   )
 import Ouroboros.Network.ControlMessage (ControlMessageSTM)
 import Ouroboros.Network.Mux
-  ( MiniProtocol (..)
+  ( DirectionalLimits (..)
+  , MiniProtocol (..)
   , MiniProtocolLimits (..)
   , MiniProtocolWithExpandedCtx
   , RunMiniProtocolWithExpandedCtx
   , StartOnDemandOrEagerly (..)
-  , symmetricLimits
   )
 
 -- | The node's LeiosFetch client, which sends the requests the node's
@@ -169,17 +169,29 @@ leiosFetchMiniProtocol run =
   MiniProtocol
     { miniProtocolNum = leiosFetchMiniProtocolNum
     , miniProtocolStart = StartOnDemand
-    , miniProtocolLimits = symmetricLimits leiosFetchProtocolLimits
+    , miniProtocolLimits = leiosFetchProtocolLimits
     , miniProtocolRun = run
     }
 
--- | The ingress queue must hold every reply the client may have requested and
--- not yet consumed, 'maxLeiosFetchIngressBytes' of them; the margin covers the
--- framing around those bytes (see
--- 'Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type.byteLimitsLeiosFetch'). The
--- server's, which only receives requests, needs far less.
-leiosFetchProtocolLimits :: MiniProtocolLimits
+-- | The initiator's ingress queue must hold every reply the client may have
+-- requested and not yet consumed: 'maxLeiosFetchIngressBytes' of payload.
+-- The margin covers the framing around those bytes (see
+-- 'Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type.byteLimitsLeiosFetch').
+leiosFetchProtocolLimits :: DirectionalLimits
 leiosFetchProtocolLimits =
-  MiniProtocolLimits
-    { maximumIngressQueue = addSafetyMargin maxLeiosFetchIngressBytes
+  DirectionalLimits
+    { initiatorLimits =
+        MiniProtocolLimits
+          { maximumIngressQueue = addSafetyMargin maxLeiosFetchIngressBytes
+          }
+    , responderLimits =
+        MiniProtocolLimits
+          { -- An honest peer pipelines at most 'leiosFetchPipelineDepth' (150)
+            -- requests. The 600 kB EB ceiling gives at most 17,142 txs
+            -- (@maxTxsPerEndorserBlock@), hence 268 bitmap chunks of at most
+            -- 12 CBOR bytes each. With the point, envelope and mux header,
+            -- each request fits in 3.3 kB: about 0.5 MB for the pipeline.
+            -- Allow roughly twice that, rounded to 1 MB.
+            maximumIngressQueue = 1000 * 1000
+          }
     }
