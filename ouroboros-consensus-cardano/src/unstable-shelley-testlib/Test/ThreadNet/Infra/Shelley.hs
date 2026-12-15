@@ -42,7 +42,6 @@ import Cardano.Crypto.DSIGN
   , SignKeyDSIGN
   , seedSizeDSIGN
   )
-import Cardano.Crypto.DSIGN.BLS12381.Internal (minSigPoPDST)
 import Cardano.Crypto.KES
   ( KESAlgorithm (..)
   , UnsoundPureKESAlgorithm (..)
@@ -51,7 +50,7 @@ import Cardano.Crypto.KES
   , unsoundPureDeriveVerKeyKES
   , unsoundPureGenKeyKES
   )
-import Cardano.Crypto.Leios (LeiosDSIGN, LeiosSigningKey)
+import Cardano.Crypto.Leios (LeiosDSIGN, LeiosSigningKey, deriveLeiosVerificationKey)
 import Cardano.Crypto.Seed (mkSeedFromBytes)
 import qualified Cardano.Crypto.Seed as Cardano.Crypto
 import Cardano.Crypto.VRF
@@ -474,8 +473,8 @@ mkGenesisConfig pVer k f d maxLovelaceSupply slotLength kesCfg coreNodes =
                 SL.sppBlsKey =
                   SL.SJust $
                     BlsKey
-                      { blsPubKey = deriveVerKeyDSIGN cnBLS
-                      , blsPossessionProof = createPossessionProofDSIGN minSigPoPDST cnBLS
+                      { blsPubKey = deriveLeiosVerificationKey cnBLS
+                      , blsPossessionProof = createPossessionProofDSIGN cnBLS
                       }
               }
           )

@@ -7,19 +7,17 @@ module Test.Consensus.Leios.Committee
   ) where
 
 import Cardano.Crypto.DSIGN.Class
-  ( createPossessionProofDSIGN
-  , deriveVerKeyDSIGN
-  , genKeyDSIGN
+  ( genKeyDSIGN
   , signDSIGN
   )
 import Cardano.Crypto.Leios
   ( LeiosCert
-  , LeiosCommittee
+  , LeiosCommittee (..)
+  , LeiosSeat (..)
   , LeiosSeatId (..)
   , LeiosSigningKey
   , aggregateLeiosCert
-  , leiosSignContext
-  , mkLeiosCommittee
+  , deriveLeiosVerificationKey
   )
 import Cardano.Crypto.Seed (mkSeedFromBytes)
 import Cardano.Ledger.BaseTypes (UnitInterval, boundRational)
@@ -36,9 +34,9 @@ signingKeys = [genKeyDSIGN (mkSeedFromBytes (BS.replicate 32 i)) | i <- [0 .. 3]
 
 testCommittee :: LeiosCommittee
 testCommittee =
-  mkLeiosCommittee $
+  LeiosCommittee $
     V.fromList
-      [ (SJust (deriveVerKeyDSIGN sk, createPossessionProofDSIGN leiosSignContext sk), 1 / 4)
+      [ LeiosSeat (1 / 4) (SJust (deriveLeiosVerificationKey sk))
       | sk <- signingKeys
       ]
 
@@ -52,7 +50,7 @@ certOf rbHash seats =
   either (error . show) id $
     aggregateLeiosCert testCommittee $
       Map.fromList
-        [ (LeiosSeatId seat, signDSIGN leiosSignContext rbHash sk)
+        [ (LeiosSeatId seat, signDSIGN () rbHash sk)
         | (seat, sk) <- zip [0 ..] signingKeys
         , seat `elem` seats
         ]
