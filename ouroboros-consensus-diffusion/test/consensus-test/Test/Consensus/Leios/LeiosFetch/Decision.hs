@@ -19,7 +19,7 @@ import qualified Data.IntSet as IntSet
 import qualified Data.IntSet.NonEmpty as NEIntSet
 import qualified Data.Map.NonEmpty as NEMap
 import qualified Data.Map.Strict as Map
-import Data.Maybe.Strict (StrictMaybe (SNothing))
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Sequence.NonEmpty (NESeq)
 import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
@@ -38,6 +38,7 @@ import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   ( EbFetchState (..)
   , EbState (..)
+  , ElectionFocus (..)
   , LeiosBlockRequest (..)
   , LeiosBlockTxsRequest (..)
   , LeiosFetchRequest (..)
@@ -56,6 +57,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , leiosFetchLogicIteration
   , newLeiosJobPool
   , peerBudget
+  , pointFocus
   , pruneOffers
   , pruneOutstandingToImmTip
   , recordReferencedPoint
@@ -133,6 +135,13 @@ tests =
         , testCase
             "a verified certificate moves its election onto an endorser block that lost the announcement race"
             test_focusCertifiedEb
+        , testCase "certified points are pruned and cannot be reintroduced by an old certificate" $
+            test_pruneCertified
+        , testCase
+            "a certificate promotes the same focused hash without disturbing acquisition"
+            test_focusPromotion
+        , testCase "certification wins over an announced match in either election order" test_pointFocusOrder
+        , testCase "certification of another hash or slot does not certify this point" test_pointFocusRange
         ]
     , testGroup
         "bookkeeping"
@@ -144,6 +153,14 @@ tests =
         "fetch priority"
         [ testCase "freshest window oldest-first, then rest freshest-first" $
             test_fetchPriorityOrder
+        , testCase "certified points precede both other tiers, oldest first" $
+            test_certifiedPriorityOrder
+        , testCase "certified points precede other points while syncing" $
+            test_certifiedPrioritySyncing
+        , testCase "certified bodies consume the peer's budget before fresh bodies" $
+            test_certifiedBodyPriority
+        , testCase "a certified closure consumes the peer's budget before a fresh body" $
+            test_certifiedClosurePriority
         ]
     ]
 
@@ -152,12 +169,74 @@ tests =
 -- everything older is freshest-first.
 test_fetchPriorityOrder :: IO ()
 test_fetchPriorityOrder =
-  map (unSlot . (.pointSlotNo)) (hi ++ lo)
+  map (unSlot . (.pointSlotNo)) (cert ++ hi ++ lo)
     @?= [90, 95, 100, 101, 105, 89, 50, 0]
  where
-  (hi, lo) = fetchPriorityTiers (Just (SlotNo 100, 10)) offers
-  offers = [(SlotNo (fromIntegral a), point a 'x') | a <- [0, 105, 90, 50, 100, 89, 101, 95]]
+  (cert, hi, lo) = fetchPriorityTiers (Just (SlotNo 100, 10)) offers
+  offers = [(point a 'x', AnnouncedFocus (eb 'x'), point a 'x') | a <- [0, 105, 90, 50, 100, 89, 101, 95]]
   unSlot (SlotNo n) = n
+
+test_certifiedPriorityOrder :: IO ()
+test_certifiedPriorityOrder =
+  fetchPriorityTiers (Just (SlotNo 100, 10)) offers
+    @?= ([0, 95, 100], [90, 101, 105], [89, 50])
+ where
+  focus a = if a `elem` [100, 0, 95] then CertifiedFocus (eb 'x') else AnnouncedFocus (eb 'x')
+  offers = [(point a 'x', focus a, a) | a <- [0, 105, 90, 50, 100, 89, 101, 95]]
+
+test_certifiedPrioritySyncing :: IO ()
+test_certifiedPrioritySyncing =
+  fetchPriorityTiers Nothing offers
+    @?= ([50, 95], [0, 90, 100], [])
+ where
+  focus a = if a `elem` [50, 95] then CertifiedFocus (eb 'x') else AnnouncedFocus (eb 'x')
+  offers = [(point a 'x', focus a, a) | a <- [100, 95, 90, 50, 0]]
+
+test_certifiedBodyPriority :: IO ()
+test_certifiedBodyPriority =
+  [r.lbrPoint | LeiosBlockRequest r <- maybe [] toList (Map.lookup peerA reqs)]
+    @?= [point 1 'a', point 2 'b']
+ where
+  reqs =
+    empty
+      & withMissingBody (point 1 'a') 1
+      & withMissingBody (point 2 'b') 1
+      & withMissingBody (point 90 'c') 1
+      & withMissingBody (point 95 'd') 1
+      & onOutstanding (focusCertifiedEb (ElectionId (SlotNo 2) fixtureElectee) (eb 'b'))
+      & onOutstanding (focusCertifiedEb (ElectionId (SlotNo 1) fixtureElectee) (eb 'a'))
+      & withRequestedBytesPerPeer peerA (maxRequestedBytesSizePerPeer env - 2)
+      & offersBody peerA [point 1 'a', point 2 'b', point 90 'c', point 95 'd']
+      & runIterationAt (SlotNo 100)
+
+test_certifiedClosurePriority :: IO ()
+test_certifiedClosurePriority = do
+  requestedOffsets reqs @?= IntSet.singleton 0
+  [r.lbrPoint | LeiosBlockRequest r <- maybe [] toList (Map.lookup peerA reqs)] @?= []
+ where
+  p = point 1 'a'
+  pool = newLeiosJobPool env (IntMap.singleton 0 (txHashOf 0, 1024))
+  outstanding =
+    scOutstanding $
+      empty
+        & withMissingBody p 1024
+        & withMissingBody (point 95 'b') 1024
+        & onOutstanding
+          (acquireEbBody p pool . focusCertifiedEb (ElectionId (SlotNo 1) fixtureElectee) (eb 'a'))
+        & withRequestedBytesPerPeer peerA (maxRequestedBytesSizePerPeer env - 1024)
+  (_, reqs, _) =
+    leiosFetchLogicIteration
+      env
+      anyBounds
+      (Just (SlotNo 100, priorityWindow))
+      ( Map.singleton
+          peerA
+          ( Map.fromList
+              [(p, MkPeerOffer SNothing OfferedClosure), (point 95 'b', MkPeerOffer SNothing (OfferedBody 1024))]
+          )
+      )
+      Map.empty
+      outstanding
 
 {-------------------------------------------------------------------------------
   Scenarios
@@ -370,7 +449,10 @@ test_perPeerByteBudgetHard = do
 
 test_focusCertifiedPruned :: IO ()
 test_focusCertifiedPruned =
-  (Map.size (elFocus outstanding), Map.size (ebState outstanding)) @?= (0, 0)
+  ( Map.size (elFocus outstanding)
+  , Map.size (ebState outstanding)
+  )
+    @?= (0, 0)
  where
   outstanding =
     focusCertifiedEb (ElectionId (SlotNo 10) fixtureElectee) (eb 'a') $
@@ -383,9 +465,10 @@ test_focusCertifiedPruned =
 -- case some election fetches that later.
 test_focusCertifiedEb :: IO ()
 test_focusCertifiedEb = do
-  Map.lookup elId (elFocus announced) @?= Just (eb 'a')
-  Map.lookup elId (elFocus certified) @?= Just (eb 'b')
+  Map.lookup elId (elFocus announced) @?= Just (AnnouncedFocus (eb 'a'))
+  Map.lookup elId (elFocus certified) @?= Just (CertifiedFocus (eb 'b'))
   Map.member pB (ebState certified) @?= True
+  pointFocus pB certified @?= SJust (CertifiedFocus (eb 'b'))
   [r.lbrPoint | LeiosBlockRequest r <- maybe [] toList (Map.lookup peerA reqs)] @?= [pB]
   maybe [] (toList . NEMap.keys) (Map.lookup peerA prunes) @?= [pB]
  where
@@ -409,6 +492,67 @@ test_focusCertifiedEb = do
       (Map.singleton peerA offers)
       Map.empty
       certified
+
+test_pruneCertified :: IO ()
+test_pruneCertified = do
+  elFocus pruned @?= Map.singleton (ElectionId (SlotNo 20) fixtureElectee) (CertifiedFocus (eb 'b'))
+  elFocus (focusCertifiedEb (ElectionId (SlotNo 10) fixtureElectee) (eb 'a') pruned)
+    @?= elFocus pruned
+ where
+  pruned =
+    pruneOutstandingToImmTip (SlotNo 20)
+      . focusCertifiedEb (ElectionId (SlotNo 10) fixtureElectee) (eb 'a')
+      . focusCertifiedEb (ElectionId (SlotNo 20) fixtureElectee) (eb 'b')
+      $ emptyLeiosOutstanding (mkStdGen 0) (SlotNo 0)
+
+test_focusPromotion :: IO ()
+test_focusPromotion = do
+  pointFocus p announced @?= SJust (AnnouncedFocus (eb 'a'))
+  pointFocus p certified @?= SJust (CertifiedFocus (eb 'a'))
+  ebState certified @?= ebState announced
+  -- A later announcement cannot demote the certified focus.
+  elFocus (focusElectionIfUnfocused elId (eb 'b') certified) @?= elFocus certified
+ where
+  p = point 10 'a'
+  elId = ElectionId (SlotNo 10) fixtureElectee
+  announced =
+    acquireEbBody p (newLeiosJobPool env (IntMap.singleton 0 (txHashOf 0, 100))) $
+      scOutstanding (empty & withMissingBody p 1024)
+  certified = focusCertifiedEb elId (eb 'a') announced
+
+-- The map orders by election, independently of whether a focus is certified.
+test_pointFocusOrder :: IO ()
+test_pointFocusOrder =
+  mapM_
+    check
+    [ [AnnouncedFocus (eb 'a'), CertifiedFocus (eb 'a')]
+    , [CertifiedFocus (eb 'a'), AnnouncedFocus (eb 'a')]
+    ]
+ where
+  check focuses =
+    pointFocus
+      (point 10 'a')
+      (emptyLeiosOutstanding (mkStdGen 0) (SlotNo 0))
+        { elFocus = Map.fromList (zip elections focuses)
+        }
+      @?= SJust (CertifiedFocus (eb 'a'))
+  elections = [ElectionId (SlotNo 10) (KeyHash (UnsafeHash (SBS.replicate 28 n))) | n <- [0, 1]]
+
+test_pointFocusRange :: IO ()
+test_pointFocusRange = do
+  pointFocus (point 10 'a') outstanding @?= SJust (AnnouncedFocus (eb 'a'))
+  pointFocus (point 10 'c') outstanding @?= SNothing
+ where
+  outstanding =
+    (emptyLeiosOutstanding (mkStdGen 0) (SlotNo 0))
+      { elFocus =
+          Map.fromList
+            [ (ElectionId (SlotNo 9) fixtureElectee, CertifiedFocus (eb 'a'))
+            , (ElectionId (SlotNo 10) fixtureElectee, AnnouncedFocus (eb 'a'))
+            , (ElectionId (SlotNo 10) (KeyHash (UnsafeHash (SBS.replicate 28 1))), CertifiedFocus (eb 'b'))
+            , (ElectionId (SlotNo 11) fixtureElectee, CertifiedFocus (eb 'a'))
+            ]
+      }
 
 test_bigLedgerPeerBudget :: IO ()
 test_bigLedgerPeerBudget = do
