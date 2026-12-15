@@ -13,6 +13,7 @@ module Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasVote
   ) where
 
 import Data.Foldable (traverse_)
+import Data.Functor ((<&>))
 import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
@@ -28,14 +29,17 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   , WithArrivalTime (..)
   )
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.API
-  ( ObjectIdRequestability (ObjectIdRequestable)
-  , ObjectPoolReader (..)
+  ( ObjectPoolReader (..)
   , ObjectPoolWriter (..)
+  )
+import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasCert
+  ( perasCertRequestability
   )
 import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextResolverHandle
   , verifyPerasVoteWithHandle
   )
+import Ouroboros.Consensus.Peras.Types (PerasVoteId (pviRoundNo))
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import Ouroboros.Consensus.Storage.PerasVoteDB.API
@@ -131,8 +135,7 @@ makeTestPerasVotePoolWriterFromVoteDB systemTime perasVoteDB resolverHandle =
     , opwHasObject = do
         voteIds <- PerasVoteDB.getVoteIds perasVoteDB
         pure $ \voteId -> Set.member voteId voteIds
-    , -- TODO: same requestability logic as for `PerasCert`. https://github.com/tweag/cardano-peras/issues/357
-      opwObjectIdRequestability = pure $ const ObjectIdRequestable
+    , opwObjectIdRequestability = perasCertRequestability resolverHandle <&> (. pviRoundNo)
     }
 
 -- | Create a pool writer from the 'ChainDB'.
@@ -164,6 +167,5 @@ makePerasVotePoolWriterFromChainDB systemTime chainDB =
         , opwHasObject = do
             voteIds <- ChainDB.getPerasVoteIds chainDB
             pure $ \voteId -> Set.member voteId voteIds
-        , -- TODO: same requestability logic as for `PerasCert`. https://github.com/tweag/cardano-peras/issues/357
-          opwObjectIdRequestability = pure $ const ObjectIdRequestable
+        , opwObjectIdRequestability = perasCertRequestability resolverHandle <&> (. pviRoundNo)
         }

@@ -10,6 +10,7 @@ module Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.PerasCert
     -- * For testing purposes
   , makeTestPerasCertPoolReaderFromCertDB
   , makeTestPerasCertPoolWriterFromCertDB
+  , perasCertRequestability
   ) where
 
 import Data.Foldable (traverse_)
