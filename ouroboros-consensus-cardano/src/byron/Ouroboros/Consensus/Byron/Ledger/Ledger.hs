@@ -597,3 +597,4 @@ instance StateSupportsPerasEpochContext ByronBlock where
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ByronBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "ByronBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "ByronBlock does not support Peras"
+  stabilisationWindow _ _ = 0

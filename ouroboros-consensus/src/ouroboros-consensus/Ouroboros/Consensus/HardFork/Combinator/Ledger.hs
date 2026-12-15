@@ -73,6 +73,7 @@ import qualified Data.SOP.Tails as Tails
 import Data.SOP.Telescope (Telescope (..))
 import qualified Data.SOP.Telescope as Telescope
 import Data.Typeable
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks (..))
 import Ouroboros.Consensus.Block
@@ -598,6 +599,35 @@ instance
         hmap
           (\(WrapChainDepState st) -> HeaderState Origin st)
           (State.tip headerStateChainDep)
+
+  stabilisationWindow
+    HardForkConsensusConfig{hardForkConsensusConfigPerEra}
+    HeaderState{headerStateChainDep} =
+      hcollapse $
+        hczipWith
+          proxySingle
+          stabilisationWindowEra
+          (getPerEraConsensusConfig hardForkConsensusConfigPerEra)
+          (State.tip headerStateChainDep)
+     where
+      -- NOTE: unlike its ticked counterpart, the unticked chain-dependent
+      -- state carries no 'EpochInfo'. A dummy one suffices to complete the
+      -- consensus config, since the stabilisation window is a static protocol
+      -- parameter.
+      --
+      -- NOTE: see 'mkBoundedPerasEpochContextFromTickedState' about the tip of
+      -- the header state built here.
+      stabilisationWindowEra ::
+        forall blk.
+        SingleEraBlock blk =>
+        WrapPartialConsensusConfig blk ->
+        WrapChainDepState blk ->
+        K Word64 blk
+      stabilisationWindowEra cfg (WrapChainDepState st) =
+        K $
+          stabilisationWindow @blk
+            (completeConsensusConfig' History.dummyEpochInfo cfg)
+            (HeaderState Origin st)
 
 -- | Derive 'PerasParams' from a 'LedgerState' of a 'HardForkBlock'.
 --

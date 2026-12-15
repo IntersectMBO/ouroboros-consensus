@@ -684,6 +684,7 @@ instance StateSupportsPerasEpochContext LeiosTestBlock where
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
+  stabilisationWindow _ _ = 0 -- TODO: fix to a proper value if we want this test block to work with Genesis sync
 
 -- | A mock, as for 'Test.Util.TestBlock.TestBlock'.
 instance BlockSupportsPeras LeiosTestBlock where
