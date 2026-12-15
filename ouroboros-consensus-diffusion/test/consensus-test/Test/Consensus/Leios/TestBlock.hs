@@ -533,7 +533,7 @@ instance Serialise LeiosTestLedgerConfig where
           , unMilliseconds32 (llvVotePeriod llv)
           , unMilliseconds32 (llvDiffusionPeriod llv)
           )
-        , (llvMaxEbBodySize llv, llvMaxEbTxsSize llv)
+        , (llvMaxEbBodySize llv, llvMaxTxSize llv, llvMaxEbTxsSize llv)
         )
       <> toPlainEncoding leiosCodecVersion (encCBOR (llvCommittee llv))
    where
@@ -544,7 +544,7 @@ instance Serialise LeiosTestLedgerConfig where
       , forecastRange
       , quorum
       , (announcementPeriod, votePeriod, diffusionPeriod)
-      , (maxEbBodySize, maxEbTxsSize)
+      , (maxEbBodySize, maxSingleTxSize, maxEbTxsSize)
       ) <-
       decode
     committee <- toPlainDecoder Nothing leiosCodecVersion decCBOR
@@ -562,6 +562,7 @@ instance Serialise LeiosTestLedgerConfig where
               , llvVotePeriod = Milliseconds32 votePeriod
               , llvDiffusionPeriod = Milliseconds32 diffusionPeriod
               , llvMaxEbBodySize = maxEbBodySize
+              , llvMaxTxSize = maxSingleTxSize
               , llvMaxEbTxsSize = maxEbTxsSize
               }
         }
