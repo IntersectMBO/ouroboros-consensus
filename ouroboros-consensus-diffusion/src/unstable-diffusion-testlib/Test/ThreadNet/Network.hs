@@ -34,6 +34,7 @@ module Test.ThreadNet.Network
 
     -- * Test Output
   , NodeDBs (..)
+  , NodeEvent (..)
   , NodeOutput (..)
   , TestOutput (..)
   ) where
@@ -641,11 +642,10 @@ runThreadNetwork
               readTVar vertexStatusVar >>= \case
                 VUp kernel _ -> ChainDB.getTipBlockNo (getChainDB kernel)
                 _ -> retry
-          traceWith nodeEventsTipBlockNos (s, bno)
+          traceWith nodeInfoEvents (s, NodeEventTipBlockNo bno)
           atomically $ modifyTVar nextInstrSlotVar $ max (succ s)
        where
         NodeInfo{nodeInfoEvents} = nodeInfo
-        NodeEvents{nodeEventsTipBlockNos} = nodeInfoEvents
         lbl = "instrumentation"
 
     -- \| Persistently attempt to add the given transactions to the mempool
@@ -748,15 +748,7 @@ runThreadNetwork
       ResourceRegistry m ->
       TopLevelConfig blk ->
       ExtLedgerState blk ValuesMK ->
-      Tracer m (RealPoint blk, ExtValidationError blk) ->
-      -- \^ invalid block tracer
-      Tracer m (RealPoint blk, BlockNo) ->
-      -- \^ added block tracer
-      Tracer m (RealPoint blk, BlockNo) ->
-      -- \^ block selection tracer
-      Tracer m (LedgerUpdate blk) ->
-      -- \^ ledger updates tracer
-      Tracer m (ChainDB.TracePipeliningEvent blk) ->
+      Tracer m (ChainDB.TraceEvent blk) ->
       NodeDBs (StrictTMVar m MockFS) ->
       LeiosDbHandle m ->
       LeiosAcquisitions m ->
@@ -767,11 +759,7 @@ runThreadNetwork
       registry
       cfg
       initLedger
-      invalidTracer
-      addTracer
-      selTracer
-      updatesTracer
-      pipeliningTracer
+      chainDBTracer
       nodeDBs
       leiosDB
       leiosAcquisitions
@@ -813,34 +801,11 @@ runThreadNetwork
                     }
               }
        where
-        prj af = case AF.headBlockNo af of
-          At bno -> bno
-          Origin -> error "selTracer"
-
         -- prop_general relies on this tracer
-        instrumentationTracer = mkTracer $ \case
-          ChainDB.TraceAddBlockEvent
-            (ChainDB.AddBlockValidation (ChainDB.InvalidBlock e p)) ->
-              traceWith invalidTracer (p, e)
-          ChainDB.TraceAddBlockEvent
-            (ChainDB.AddedBlockToVolatileDB p bno IsNotEBB _ FallingEdge) ->
-              traceWith addTracer (p, bno)
-          ChainDB.TraceAddBlockEvent
-            (ChainDB.AddedToCurrentChain events p _old new _ _) ->
-              let (warnings, updates) = partitionLedgerEvents events
-               in assertWithMsg (noWarnings warnings) $ do
-                    mapM_ (traceWith updatesTracer) updates
-                    traceWith selTracer (ChainDB.newTipPoint p, prj new)
-          ChainDB.TraceAddBlockEvent
-            (ChainDB.SwitchedToAFork events p _old new _ _) ->
-              let (warnings, updates) = partitionLedgerEvents events
-               in assertWithMsg (noWarnings warnings) $ do
-                    mapM_ (traceWith updatesTracer) updates
-                    traceWith selTracer (ChainDB.newTipPoint p, prj new)
-          ChainDB.TraceAddBlockEvent
-            (ChainDB.PipeliningEvent e) ->
-              traceWith pipeliningTracer e
-          _ -> pure ()
+        instrumentationTracer = mkTracer $ \ev ->
+          let (warnings, _updates) = partitionLedgerEvents (selectionLedgerEvents ev)
+           in assertWithMsg (noWarnings warnings) $
+                traceWith chainDBTracer ev
 
     -- We don't expect any ledger warnings
     -- (that would indicate node misconfiguration in the tests)
@@ -876,16 +841,11 @@ runThreadNetwork
             , nodeInfoDBs
             } = nodeInfo
 
-      -- prop_general relies on these tracers
-      let invalidTracer = nodeEventsInvalids nodeInfoEvents
-          updatesTracer = nodeEventsUpdates nodeInfoEvents
-          wrapTracer tr = mkTracer $ \(p, bno) -> do
-            s <- OracularClock.getCurrentSlot clock
-            traceWith tr (s, p, bno)
-          addTracer = wrapTracer $ nodeEventsAdds nodeInfoEvents
-          selTracer = wrapTracer $ nodeEventsSelects nodeInfoEvents
-          headerAddTracer = wrapTracer $ nodeEventsHeaderAdds nodeInfoEvents
-          pipeliningTracer = nodeEventsPipelining nodeInfoEvents
+      -- prop_general relies on these events. Those after the last slot are of
+      -- no interest.
+      let eventTracer = mkTracer $ \ev ->
+            OracularClock.getCurrentSlotUntilDone clock
+              >>= mapM_ (\s -> traceWith nodeInfoEvents (s, ev))
       leiosDB <- newLeiosDBInMemory
       leiosAcquisitions <- newLeiosAcquisitions
       newLeiosValidClaims <- mkNewLeiosValidClaims
@@ -894,11 +854,7 @@ runThreadNetwork
               registry
               pInfoConfig
               pInfoInitLedger
-              invalidTracer
-              addTracer
-              selTracer
-              updatesTracer
-              pipeliningTracer
+              (NodeEventChainDB >$< eventTracer)
               nodeInfoDBs
               leiosDB
               leiosAcquisitions
@@ -1005,19 +961,10 @@ runThreadNetwork
         -- prop_general relies on these tracers
         instrumentationTracers =
           nullTracers
-            { chainSyncClientTracer = mkTracer $ \case
-                TraceLabelPeer _ (CSClient.TraceDownloadedHeader hdr _) ->
-                  case blockPoint hdr of
-                    GenesisPoint -> pure ()
-                    BlockPoint s h ->
-                      -- TODO include tip in TraceDownloadedHeader
-                      -- and only trace if hdr == tip?
-                      traceWith
-                        headerAddTracer
-                        (RealPoint s h, blockNo hdr)
-                _ -> pure ()
+            { chainSyncClientTracer = NodeEventChainSyncClient >$< eventTracer
+            , mempoolTracer = NodeEventMempool >$< eventTracer
             , forgeTracer = mkTracer $ \(TraceLabelCreds _ ev) -> do
-                traceWith (nodeEventsForges nodeInfoEvents) ev
+                traceWith eventTracer (NodeEventForge ev)
                 -- At the slot, right before forging: on the prepared block, or
                 -- without preparation, before reading the mempool.
                 case ev of
@@ -1627,33 +1574,25 @@ createConnectedChannelsWithDelay registry (client, server, proto) middle = do
 -------------------------------------------------------------------------------}
 
 data NodeInfo blk db ev = NodeInfo
-  { nodeInfoEvents :: NodeEvents blk ev
+  { nodeInfoEvents :: ev (SlotNo, NodeEvent blk)
+  -- ^ Every event of the node, with the slot it happened in.
   , nodeInfoDBs :: NodeDBs db
   }
 
--- | A vector with an @ev@-shaped element for a particular set of
--- instrumentation events
---
--- The @ev@ type parameter is instantiated by this module at types for
--- 'Tracer's and lists: actions for accumulating and lists as accumulations.
-data NodeEvents blk ev = NodeEvents
-  { nodeEventsAdds :: ev (SlotNo, RealPoint blk, BlockNo)
-  -- ^ every 'AddedBlockToVolatileDB' excluding EBBs
-  , nodeEventsForges :: ev (TraceForgeEvent blk)
-  -- ^ every 'TraceForgeEvent'
-  , nodeEventsHeaderAdds :: ev (SlotNo, RealPoint blk, BlockNo)
-  -- ^ every 'TraceDownloadedHeader', excluding EBBs
-  , nodeEventsInvalids :: ev (RealPoint blk, ExtValidationError blk)
-  -- ^ the point of every 'ChainDB.InvalidBlock' event
-  , nodeEventsSelects :: ev (SlotNo, RealPoint blk, BlockNo)
-  -- ^ every 'ChainDB.AddedToCurrentChain' and 'ChainDB.SwitchedToAFork'
-  , nodeEventsTipBlockNos :: ev (SlotNo, WithOrigin BlockNo)
-  -- ^ 'ChainDB.getTipBlockNo' for each node at the onset of each slot
-  , nodeEventsUpdates :: ev (LedgerUpdate blk)
-  -- ^ Ledger updates every time we adopt a block/switch to a fork
-  , nodeEventsPipelining :: ev (ChainDB.TracePipeliningEvent blk)
-  -- ^ Pipelining events tracking the tentative header
-  }
+-- | An event of a node, which tests fold into the facts they check.
+data NodeEvent blk
+  = -- | Every 'ChainDB.TraceEvent', including those of its ImmutableDB,
+    -- VolatileDB and LedgerDB.
+    NodeEventChainDB (ChainDB.TraceEvent blk)
+  | -- | Every 'TraceChainSyncClientEvent'.
+    NodeEventChainSyncClient
+      (TraceLabelPeer (ConnectionId NodeId) (CSClient.TraceChainSyncClientEvent blk))
+  | -- | Every 'TraceForgeEvent'.
+    NodeEventForge (TraceForgeEvent blk)
+  | -- | Every 'TraceEventMempool'.
+    NodeEventMempool (TraceEventMempool blk)
+  | -- | 'ChainDB.getTipBlockNo' at the onset of the slot.
+    NodeEventTipBlockNo (WithOrigin BlockNo)
 
 newNodeInfo ::
   forall blk m.
@@ -1663,19 +1602,7 @@ newNodeInfo ::
     , m (NodeInfo blk MockFS [])
     )
 newNodeInfo = do
-  (nodeInfoEvents, readEvents) <- do
-    (t1, m1) <- recordingTracerTVar
-    (t2, m2) <- recordingTracerTVar
-    (t3, m3) <- recordingTracerTVar
-    (t4, m4) <- recordingTracerTVar
-    (t5, m5) <- recordingTracerTVar
-    (t6, m6) <- recordingTracerTVar
-    (t7, m7) <- recordingTracerTVar
-    (t8, m8) <- recordingTracerTVar
-    pure
-      ( NodeEvents t1 t2 t3 t4 t5 t6 t7 t8
-      , NodeEvents <$> m1 <*> m2 <*> m3 <*> m4 <*> m5 <*> m6 <*> m7 <*> m8
-      )
+  (nodeInfoEvents, readEvents) <- recordingTracerTVar
 
   (nodeInfoDBs, readDBs) <- do
     let mk :: m (StrictTMVar m MockFS, STM m MockFS)
@@ -1701,7 +1628,10 @@ newNodeInfo = do
 -------------------------------------------------------------------------------}
 
 data NodeOutput blk = NodeOutput
-  { nodeOutputAdds :: Map SlotNo (Set (RealPoint blk, BlockNo))
+  { nodeOutputEvents :: [(SlotNo, NodeEvent blk)]
+  -- ^ Every event of the node, with the slot it happened in, oldest first.
+  -- The other fields summarise them.
+  , nodeOutputAdds :: Map SlotNo (Set (RealPoint blk, BlockNo))
   , nodeOutputCannotForges :: Map SlotNo [CannotForge blk]
   , nodeOutputFinalChain :: Chain blk
   , nodeOutputFinalLedger :: LedgerState blk EmptyMK
@@ -1722,7 +1652,7 @@ data TestOutput blk = TestOutput
 -- | Gather the test output from the nodes
 mkTestOutput ::
   forall m blk.
-  (IOLike m, HasHeader blk) =>
+  (IOLike m, HasHeader blk, HasHeader (Header blk)) =>
   [ ( CoreNodeId
     , m (NodeInfo blk MockFS [])
     , Chain blk
@@ -1740,19 +1670,50 @@ mkTestOutput vertexInfos = do
               { nodeInfoEvents
               , nodeInfoDBs
               } = nodeInfo
-        let NodeEvents
-              { nodeEventsAdds
-              , nodeEventsForges
-              , nodeEventsHeaderAdds
-              , nodeEventsInvalids
-              , nodeEventsSelects
-              , nodeEventsTipBlockNos
-              , nodeEventsUpdates
-              , nodeEventsPipelining
-              } = nodeInfoEvents
+        let chainDBEvents = [(s, ev) | (s, NodeEventChainDB ev) <- nodeInfoEvents]
+            nodeEventsAdds =
+              [ (s, p, bno)
+              | ( s
+                  , ChainDB.TraceAddBlockEvent
+                      (ChainDB.AddedBlockToVolatileDB p bno IsNotEBB _ FallingEdge)
+                  ) <-
+                  chainDBEvents
+              ]
+            nodeEventsForges = [ev | (_, NodeEventForge ev) <- nodeInfoEvents]
+            -- TODO include tip in TraceDownloadedHeader
+            -- and only trace if hdr == tip?
+            nodeEventsHeaderAdds =
+              [ (s, RealPoint slot h, blockNo hdr)
+              | ( s
+                  , NodeEventChainSyncClient
+                      (TraceLabelPeer _ (CSClient.TraceDownloadedHeader hdr _))
+                  ) <-
+                  nodeInfoEvents
+              , BlockPoint slot h <- [blockPoint hdr]
+              ]
+            nodeEventsInvalids =
+              [ (p, e)
+              | ( _
+                  , ChainDB.TraceAddBlockEvent
+                      (ChainDB.AddBlockValidation (ChainDB.InvalidBlock e p))
+                  ) <-
+                  chainDBEvents
+              ]
+            nodeEventsSelects = flip mapMaybe chainDBEvents $ \case
+              (s, ChainDB.TraceAddBlockEvent (ChainDB.AddedToCurrentChain _ p _old new _ _)) ->
+                Just (s, ChainDB.newTipPoint p, prj new)
+              (s, ChainDB.TraceAddBlockEvent (ChainDB.SwitchedToAFork _ p _old new _ _)) ->
+                Just (s, ChainDB.newTipPoint p, prj new)
+              _ -> Nothing
+            nodeEventsTipBlockNos = [(s, bno) | (s, NodeEventTipBlockNo bno) <- nodeInfoEvents]
+            nodeEventsUpdates =
+              concatMap (snd . partitionLedgerEvents . selectionLedgerEvents . snd) chainDBEvents
+            nodeEventsPipelining =
+              [e | (_, ChainDB.TraceAddBlockEvent (ChainDB.PipeliningEvent e)) <- chainDBEvents]
         let nodeOutput =
               NodeOutput
-                { nodeOutputAdds =
+                { nodeOutputEvents = nodeInfoEvents
+                , nodeOutputAdds =
                     Map.fromListWith Set.union $
                       [(s, Set.singleton (p, bno)) | (s, p, bno) <- nodeEventsAdds]
                 , nodeOutputCannotForges =
@@ -1789,6 +1750,17 @@ mkTestOutput vertexInfos = do
       { testOutputNodes = Map.unions nodeOutputs'
       , testOutputTipBlockNos = Map.unionsWith Map.union tipBlockNos'
       }
+ where
+  prj af = case AF.headBlockNo af of
+    At bno -> bno
+    Origin -> error "selTracer"
+
+-- | The ledger events of a change of the selection.
+selectionLedgerEvents :: ChainDB.TraceEvent blk -> [LedgerEvent blk]
+selectionLedgerEvents = \case
+  ChainDB.TraceAddBlockEvent (ChainDB.AddedToCurrentChain events _ _ _ _ _) -> events
+  ChainDB.TraceAddBlockEvent (ChainDB.SwitchedToAFork events _ _ _ _ _) -> events
+  _ -> []
 
 {-------------------------------------------------------------------------------
   Constraints needed for verbose tracing
