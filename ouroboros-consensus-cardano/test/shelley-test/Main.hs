@@ -8,6 +8,7 @@ import qualified Test.Consensus.Shelley.Golden (tests)
 import qualified Test.Consensus.Shelley.Integrity (tests)
 import qualified Test.Consensus.Shelley.LedgerTables (tests)
 import qualified Test.Consensus.Shelley.LocalTxMonitorTx (tests)
+import qualified Test.Consensus.Shelley.Peras (tests)
 import qualified Test.Consensus.Shelley.Serialisation (tests)
 import qualified Test.Consensus.Shelley.SupportedNetworkProtocolVersion (tests)
 import Test.Tasty
@@ -32,6 +33,7 @@ tests =
     , Test.Consensus.Shelley.Integrity.tests
     , Test.Consensus.Shelley.LedgerTables.tests
     , Test.Consensus.Shelley.LocalTxMonitorTx.tests
+    , Test.Consensus.Shelley.Peras.tests
     , Test.Consensus.Shelley.Serialisation.tests
     , Test.Consensus.Shelley.SupportedNetworkProtocolVersion.tests
     , Test.ThreadNet.Shelley.tests
