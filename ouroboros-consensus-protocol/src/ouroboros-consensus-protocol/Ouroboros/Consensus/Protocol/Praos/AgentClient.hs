@@ -32,12 +32,14 @@ import Cardano.KESAgent.Util.RefCounting
 import Cardano.Ledger.Keys (DSIGN)
 import Cardano.Protocol.Crypto (Crypto, KES, StandardCrypto, VRF)
 import qualified Cardano.Protocol.TPraos.OCert as OCert
-import Control.Monad (forever)
+import Control.Exception (SomeAsyncException)
+import Control.Monad (forever, unless, when)
 import Control.Monad.Class.MonadAsync
 import Control.Monad.IOSim
 import Control.Tracer
 import Data.Coerce (coerce)
 import Data.Kind
+import Data.Maybe (isJust)
 import Data.Typeable
 import Network.Socket
 import Ouroboros.Consensus.Util.IOLike
@@ -159,13 +161,17 @@ runKESAgentClient tracer path handleKey handleDropKey = do
                 return Agent.RecvOK
         )
         (contramap KESAgentClientTrace tracer)
-        `catch` ( \(_e :: AsyncCancelled) ->
-                    return ()
+        `catch` ( \(e :: SomeException) -> do
+                    -- Async exceptions must escape so shutdown can cancel this thread;
+                    -- trace all but the cancel, as the thread is not linked to the node.
+                    unless (isCancel e) $ traceWith tracer (KESAgentClientException e)
+                    when (isAsyncException e) $ throwIO e
                 )
-        `catch` ( \(e :: SomeException) ->
-                    traceWith tracer (KESAgentClientException e)
-                )
-      threadDelay 10000000
+      -- IOLike's 'threadDelay' takes seconds.
+      threadDelay 10
+ where
+  isAsyncException = isJust . fromException @SomeAsyncException
+  isCancel = isJust . fromException @AsyncCancelled
 
 toBearerInfo :: ABI.AbsBearerInfo -> SimSnocket.BearerInfo
 toBearerInfo abi =
