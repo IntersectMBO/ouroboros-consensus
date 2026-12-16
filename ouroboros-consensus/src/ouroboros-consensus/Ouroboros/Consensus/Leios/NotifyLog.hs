@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
@@ -171,21 +172,18 @@ flushVotesNotifyLog ::
   STM m ([LeiosVote], NotifyCursor)
 flushVotesNotifyLog notifyLog limit cursor = do
   entries <- readTVar (notifyEntries notifyLog)
-  pure $ flush entries
+  pure $
+    go limit cursor [] $
+      Map.toAscList (Map.dropWhileAntitone (< cursor) entries)
  where
-  flush entries =
-    let (pastEach, votes) = unzip $ take limit (leadingVotes entries)
-     in (votes, last (cursor : pastEach))
-
-  leadingVotes entries =
-    [ (succCursor at, v)
-    | (at, NotifyVote v) <- takeWhile (isVote . snd) (ahead entries)
-    ]
-
-  ahead = Map.toAscList . Map.dropWhileAntitone (< cursor)
-
-  isVote NotifyVote{} = True
-  isVote _ = False
+  go remaining !current votes nextEntries
+    | remaining <= 0 = (reverse votes, current)
+    | otherwise =
+        case nextEntries of
+          (at, NotifyVote vote) : rest ->
+            go (remaining - 1) (succCursor at) (vote : votes) rest
+          _ ->
+            (reverse votes, current)
 
 -- | Prune every notification no longer worth relaying at the given time.
 --
