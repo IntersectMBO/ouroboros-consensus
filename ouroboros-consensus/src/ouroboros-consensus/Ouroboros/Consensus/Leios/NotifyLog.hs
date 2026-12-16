@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
@@ -29,6 +30,7 @@ module Ouroboros.Consensus.Leios.NotifyLog
   , appendNotifyLog
   , newNotifyLog
   , nextNotifyLog
+  , flushVotesNotifyLog
   , leiosOfferRelay
   , notifyLogStart
   , pruneNotifyLog
@@ -155,6 +157,33 @@ nextNotifyLog notifyLog cursor = do
   case Map.lookupGE cursor entries of
     Nothing -> retry
     Just (at, n) -> pure (n, succCursor at)
+
+-- | Get all votes at and after the cursor, at most the given number and up to the first
+-- notification that is not a vote.
+--
+-- Unlike 'nextNotifyLog', never retries.
+flushVotesNotifyLog ::
+  IOLike m =>
+  NotifyLog m blk ->
+  -- | Max number of votes to retrieve.
+  Int ->
+  -- | Starting point in the log.
+  NotifyCursor ->
+  STM m ([LeiosVote], NotifyCursor)
+flushVotesNotifyLog notifyLog limit cursor = do
+  entries <- readTVar (notifyEntries notifyLog)
+  pure $
+    go limit cursor [] $
+      Map.toAscList (Map.dropWhileAntitone (< cursor) entries)
+ where
+  go remaining !current votes nextEntries
+    | remaining <= 0 = (reverse votes, current)
+    | otherwise =
+        case nextEntries of
+          (at, NotifyVote vote) : rest ->
+            go (remaining - 1) (succCursor at) (vote : votes) rest
+          _ ->
+            (reverse votes, current)
 
 -- | Prune every notification no longer worth relaying at the given time.
 --
