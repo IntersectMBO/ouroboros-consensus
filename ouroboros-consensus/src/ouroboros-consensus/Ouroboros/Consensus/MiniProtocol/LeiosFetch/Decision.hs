@@ -18,6 +18,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
 
     -- * Outstanding state
   , LeiosOutstanding (..)
+  , ElectionFocus (..)
   , EbState (..)
   , EbFetchState (..)
   , ebStateOnset
@@ -32,6 +33,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , trackCertifiedEb
   , focusElection
   , isFocusedPoint
+  , pointFocus
   , pruneOutstandingToImmTip
 
     -- * Settled requests
@@ -248,7 +250,7 @@ data LeiosOutstanding peer = MkLeiosOutstanding
   -- Each point is fetched on its own, even when another point names the same
   -- endorser block, so the ledger's bounds an entry is held to never change:
   -- they are those of its slot.
-  , elFocus :: !(Map ElectionId EndorserBlockHash)
+  , elFocus :: !(Map ElectionId ElectionFocus)
   -- ^ The endorser block each election is fetching.
   --
   -- Two activities decide it. Processing an announcement focuses an election
@@ -307,6 +309,17 @@ emptyLeiosOutstanding prng prunedSlot =
     , requestedJobsPerPeer = Map.empty
     , leiosFetchPrng = prng
     }
+
+-- | How an election came to fetch its endorser block. A verified certificate
+-- can mark an already-focused hash as 'CertifiedFocus' without changing its
+-- acquisition state.
+--
+-- Certified focuses take the highest fetch priority, oldest first, regardless
+-- of the voting horizon.
+data ElectionFocus
+  = AnnouncedFocus !EndorserBlockHash
+  | CertifiedFocus !EndorserBlockHash
+  deriving (Eq, Show)
 
 -- | Per-point state tracked in 'ebState'
 data EbState
@@ -484,10 +497,10 @@ focusElectionIfUnfocused ::
   ElectionId -> EndorserBlockHash -> LeiosOutstanding peer -> LeiosOutstanding peer
 focusElectionIfUnfocused elId ebHash outstanding
   | Map.member elId (elFocus outstanding) = outstanding
-  | otherwise = focusElection elId ebHash outstanding
+  | otherwise = focusElection elId (AnnouncedFocus ebHash) outstanding
 
 -- | A verified certificate moves its election's focus onto the endorser block
--- it names, and lists that body as one to fetch.
+-- it names, and marks it as 'CertifiedFocus'.
 --
 -- The endorser block this names may never have been listed. The announcement
 -- that took the election's focus listed its own; this one's may have lost that
@@ -503,10 +516,12 @@ focusCertifiedEb ::
 focusCertifiedEb elId ebHash outstanding
   | electionSlot elId < outstandingPrunedSlot outstanding = outstanding
   | otherwise =
-      focusElection elId ebHash $
+      focusElection elId (CertifiedFocus ebHash) $
         trackCertifiedEb (MkLeiosPoint (electionSlot elId) ebHash) outstanding
 
--- | Start tracking a certified endorser block, unless it is too old.
+-- | Start tracking the point named by a verified certificate, unless it is too
+-- old. This adds its fetch state; 'focusCertifiedEb' also gives its election
+-- a certified focus.
 --
 -- An 'ebState' entry is what makes a body fetchable at all: the decision logic
 -- skips any offer of an endorser block it has no entry for. The announcement
@@ -544,10 +559,10 @@ trackCertifiedEb point outstanding
 -- catastrophically buggy nodes and/or an amount of adversarial stake the
 -- protocol itself is not designed to resist.
 focusElection ::
-  ElectionId -> EndorserBlockHash -> LeiosOutstanding peer -> LeiosOutstanding peer
-focusElection elId ebHash outstanding = case Map.lookup elId (elFocus outstanding) of
-  Just oldEbHash | oldEbHash == ebHash -> outstanding
-  _ -> outstanding{elFocus = Map.insert elId ebHash (elFocus outstanding)}
+  ElectionId -> ElectionFocus -> LeiosOutstanding peer -> LeiosOutstanding peer
+focusElection elId focus outstanding = case Map.lookup elId (elFocus outstanding) of
+  Just oldFocus | oldFocus == focus -> outstanding
+  _ -> outstanding{elFocus = Map.insert elId focus (elFocus outstanding)}
 
 -- | Whether some election is currently fetching this point: one in the point's
 -- slot that focuses its endorser block. 'ElectionId' orders slot-first, so the
@@ -555,11 +570,25 @@ focusElection elId ebHash outstanding = case Map.lookup elId (elFocus outstandin
 -- per leader of that slot, and rarely has more than one leader, so the range is
 -- short.
 isFocusedPoint :: LeiosPoint -> LeiosOutstanding peer -> Bool
-isFocusedPoint (MkLeiosPoint slot ebHash) =
-  elem ebHash
+isFocusedPoint point outstanding = case pointFocus point outstanding of
+  SNothing -> False
+  SJust{} -> True
+
+-- | The matching focus among the elections of this point's slot.
+-- The result is 'CertifiedFocus' if /any/ of the matching focuses are.
+pointFocus :: LeiosPoint -> LeiosOutstanding peer -> StrictMaybe ElectionFocus
+pointFocus (MkLeiosPoint slot ebHash) =
+  Map.foldr match SNothing
     . Map.takeWhileAntitone ((== slot) . electionSlot)
     . Map.dropWhileAntitone ((< slot) . electionSlot)
     . elFocus
+ where
+  match focus rest = case focus of
+    CertifiedFocus h | h == ebHash -> SJust focus
+    AnnouncedFocus h | h == ebHash -> case rest of
+      SNothing -> SJust focus
+      SJust{} -> rest
+    _ -> rest
 
 -- | 'Map.alter' a point's 'ebState' entry.
 alterEbState ::
@@ -850,31 +879,39 @@ peerBudget env isBig acc peer =
     IsBigLedgerPeer -> maxRequestedBytesSizePerBigLedgerPeer env
     IsNotBigLedgerPeer -> maxRequestedBytesSizePerPeer env
 
--- | Prioritize a peer's Leios offers, each given with its point's slot
+-- | Prioritize a peer's Leios offers, each given with its point and focus.
 --
--- The offers are categorized into two tiers. The high-priority tier is the
+-- Verified certificates put their points in the highest-priority tier,
+-- oldest first: ChainSel cannot select a certifying block until the node
+-- holds the certified EB's closure.
+--
+-- The other offers are categorized into two tiers. The high-priority tier is the
 -- points still worth voting on: those no older than @L = 3*L_hdr + L_vote +
 -- L_diff@, in slots, as of the ledger at the current slot (ie whose slot is
 -- @>= currentSlot - L@). It prioritizes /staler/ points. The low-priority tier
 -- is the rest, and it prioritizes /fresher/ points.
 --
--- 'assignPeer' processes the high-priority tier first and then it carries over
--- the resulting accumulator in order to process the low-priority tier.
+-- 'assignPeer' processes the certified tier, then the high-priority tier,
+-- then the low-priority tier, carrying the accumulator between them.
 --
 -- When the node's ledger state is too old to know the current slot or @L@ there,
--- all points are categorized as the high-priority tier, and the low-priority
--- tier is empty.
---
--- TODO rank first the points a verified certificate certifies (see
--- 'focusCertifiedEb'): ChainSel cannot select the block certifying one until
--- the node holds its closure.
-fetchPriorityTiers :: Maybe (SlotNo, Word64) -> [(SlotNo, v)] -> ([v], [v])
+-- all uncertified points are categorized as the high-priority tier, and the
+-- low-priority tier is empty. Certified points still precede them.
+fetchPriorityTiers ::
+  Maybe (SlotNo, Word64) -> [(LeiosPoint, ElectionFocus, v)] -> ([v], [v], [v])
 fetchPriorityTiers mbHorizon offers =
-  ( map snd $ sortOn fst high
-  , map snd $ sortOn (Down . fst) low
+  ( map payload $ sortOn slotOf certifiedOffers
+  , map payload $ sortOn slotOf high
+  , map payload $ sortOn (Down . slotOf) low
   )
  where
-  (high, low) = partition (not . stale . fst) offers
+  (certifiedOffers, uncertifiedOffers) = partition certified offers
+  (high, low) = partition (not . stale . slotOf) uncertifiedOffers
+
+  certified (_, CertifiedFocus{}, _) = True
+  certified _ = False
+  slotOf (point, _, _) = pointSlotNo point
+  payload (_, _, v) = v
 
   -- @a + l < s@ (i.e. @a < S - L@) is stale, guarding underflow when @S < L@.
   stale (SlotNo a) = case mbHorizon of
@@ -905,18 +942,18 @@ assignPeer ::
   LeiosOutstanding peer ->
   (LeiosOutstanding peer, Seq LeiosFetchRequest, Map LeiosPoint OfferPrune)
 assignPeer env forecastEbBounds mbHorizon isBig peer offers acc =
-  go (acc, Seq.empty, Map.empty) (highTier <> lowTier)
+  go (acc, Seq.empty, Map.empty) (certifiedTier <> highTier <> lowTier)
  where
-  (highTier, lowTier) =
+  (certifiedTier, highTier, lowTier) =
     fetchPriorityTiers
       mbHorizon
       -- Only what some election is currently fetching. An offer of anything
       -- else is skipped rather than dropped, so it comes back into play if some
       -- election later fetches that point, because a certificate moved an
       -- election onto it.
-      [ (pointSlotNo point, (point, offer))
+      [ (point, focus, (point, offer))
       | (point, offer) <- Map.toList offers
-      , isFocusedPoint point acc
+      , SJust focus <- [pointFocus point acc]
       ]
 
   go st = \case
