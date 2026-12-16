@@ -1347,7 +1347,7 @@ library protocol
     contra-tracer,
     io-classes,
     io-sim,
-    kes-agent:{crypto, kes-agent} ^>=1.4,
+    kes-agent:{crypto, kes-agent} ^>=1.5,
     microlens,
     mtl,
     network ^>=3.2.7,
