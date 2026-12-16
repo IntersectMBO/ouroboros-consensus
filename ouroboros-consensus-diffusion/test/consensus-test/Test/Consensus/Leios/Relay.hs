@@ -382,6 +382,9 @@ tests =
     , testCase "a peer that connects during a vote's window receives the vote" $ do
         down <- relayToOne 6 [votedFor0]
         votes down @?= [voteOf someAnnouncingBlock 0]
+    , testCase "a peer that connects late receives the votes the log holds in one message" $ do
+        down <- relayToOne 6 [quorumFor]
+        [length vs | (_, NotifyVotes vs) <- poReceived down] @?= [3]
     , testCase "a peer that connects once a peer would reject the vote does not receive it" $ do
         (_, downs) <- relay 100 [votedFor0] [0, 90]
         map votes downs @?= [[voteOf someAnnouncingBlock 0], []]
@@ -652,8 +655,9 @@ votes o = concat [toList vs | (_, NotifyVotes vs) <- poReceived o]
 voteOf :: LeiosTestBlock -> Word16 -> LeiosVote
 voteOf blk seat = signedBy (seatKeys !! fromIntegral seat) blk seat
 
+-- | When each vote was relayed.
 voteTimes :: PeerOutcome -> [Time]
-voteTimes o = [at | (at, NotifyVotes _) <- poReceived o]
+voteTimes o = [at | (at, NotifyVotes vs) <- poReceived o, _ <- toList vs]
 
 announcementTimes :: PeerOutcome -> [Time]
 announcementTimes o = [at | (at, NotifyAnnouncement _) <- poReceived o]

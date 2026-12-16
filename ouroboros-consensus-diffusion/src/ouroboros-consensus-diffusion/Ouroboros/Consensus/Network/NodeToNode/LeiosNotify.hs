@@ -32,6 +32,7 @@ import Ouroboros.Consensus.Leios.AnnounceState (AnnounceState, pruneAnnounceStat
 import Ouroboros.Consensus.Leios.NotifyLog
   ( Notification (..)
   , NotifyLog
+  , flushVotesNotifyLog
   , nextNotifyLog
   , notifyLogStart
   )
@@ -208,17 +209,20 @@ leiosNotifyServer notifyLog = do
         pure NotExcessiveRequests
 
   serveNext requests cursorVar = do
-    -- TODO: flush the log ahead cursor instead
     (n, cursor) <- nextNotifyLog notifyLog =<< readTVar cursorVar
-    writeTVar cursorVar cursor
+    (msg, cursor') <- case n of
+      NotifyAnnouncement anc ->
+        pure (MsgLeiosBlockAnnouncement (ancHeader anc), cursor)
+      NotifyVote v -> do
+        (votes, cursor') <- flushVotesNotifyLog notifyLog (maxLeiosVotesPerMessage - 1) cursor
+        pure (MsgLeiosVotes $ v :| votes, cursor')
+      NotifyBlockOffer point size ->
+        pure (MsgLeiosBlockOffer point size, cursor)
+      NotifyBlockTxsOffer point ->
+        pure (MsgLeiosBlockTxsOffer point, cursor)
+    writeTVar cursorVar cursor'
     modifyTVar requests (subtract 1)
-    pure $ case n of
-      NotifyAnnouncement anc -> MsgLeiosBlockAnnouncement (ancHeader anc)
-      -- One vote per message: the client pipelines its requests, so several
-      -- messages cost about what several votes in one would.
-      NotifyVote v -> MsgLeiosVotes (v :| [])
-      NotifyBlockOffer point size -> MsgLeiosBlockOffer point size
-      NotifyBlockTxsOffer point -> MsgLeiosBlockTxsOffer point
+    pure msg
 
 -- | Run the given action with a fresh LeiosNotify client state, registered
 -- under the peer for as long as the action runs.
