@@ -23,6 +23,7 @@ import Control.Monad.Class.MonadAsync
 import Control.Monad.Class.MonadThrow
 import Control.Monad.Class.MonadTime.SI (DiffTime)
 import Control.Monad.Class.MonadTimer.SI (threadDelay, timeout)
+import Control.Monad.Except (runExcept)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
 import Control.Tracer (nullTracer)
 import qualified Data.ByteString.Lazy as BSL
@@ -35,6 +36,7 @@ import Data.Ratio ((%))
 import qualified Data.Set as Set
 import Data.Word (Word16, Word8)
 import Ouroboros.Consensus.Block (SlotNo (..), blockHash)
+import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime (..), addRelTime)
 import Ouroboros.Consensus.Leios.Types
   ( LeiosPoint (..)
   , LeiosVote (..)
@@ -59,6 +61,7 @@ import Ouroboros.Consensus.Network.LeiosNotify
 import qualified Ouroboros.Consensus.Network.NodeToNode as NTN
 import Ouroboros.Consensus.Node.ExitPolicy (NodeToNodeInitiatorResult)
 import Ouroboros.Consensus.NodeKernel (getLeiosNotifyClientStates)
+import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
 import qualified Ouroboros.Consensus.Util.IOLike as IOLike
 import Ouroboros.Network.Channel (Channel)
 import Ouroboros.Network.Driver.Limits (ProtocolLimitFailure (..))
@@ -78,8 +81,10 @@ import Test.Consensus.Leios.LeiosNotify.Protocol
   )
 import Test.Consensus.Leios.NodeUnderTest
 import Test.Consensus.Leios.TestBlock
+import Test.QuickCheck (Property, conjoin, counterexample, once, (===))
 import Test.Tasty
 import Test.Tasty.HUnit
+import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
 tests =
@@ -157,6 +162,21 @@ tests =
           @?= Just (NodeClientDisconnected AnnouncementTooOld)
     , testCase "the node prunes its clients' state as its immutable tip advances" $
         runSimOrThrow (timeout 1000 nodePrunesClientState) @?= Just ((1, 1, 1, 1), (0, 0, 0, 0))
+    , testProperty "vote dedup records last through the receive deadline, including grace" $
+        once $
+          runSimOrThrow voteDedupDeadline
+    , testCase "the node prunes vote dedup records without advancing its immutable tip" $
+        runSimOrThrow (timeout 1000 nodePrunesVoteDedup)
+          @?= Just ((1, 0, 0, 1), (1, 0, 0, 0))
+    , testCase "an announcement being validated does not restore pruned vote dedup records" $
+        runSimOrThrow
+          ( timeout 1000 $
+              nodePrunesClientStateWith
+                []
+                (\_node -> threadDelay 67)
+                [(69.5, MsgLeiosBlockAnnouncement (ltbHeader (ann 2 (setSlot 71 (firstLeiosBlock 0)))))]
+          )
+          @?= Just ((1, 0, 0, 1), (2, 0, 0, 0))
     , testCase "the node's client accepts an offer of an endorser block its peer announced" $
         runSimOrThrow (timeout 100 (nodeClientAgainstOffers [MsgLeiosBlockOffer someOfferedPoint 1000]))
           @?= Just (NodeClientOutcome (leiosNotifyPipelineDepth + 2))
@@ -546,7 +566,18 @@ nodeClientGated = withNodeForecastingOnly 5 $ \node -> do
 -- | How many elections, body offers, closure offers and votes the client's state
 -- holds once one of each is in, and once the immutable tip has passed them.
 nodePrunesClientState :: IOSim s ((Int, Int, Int, Int), (Int, Int, Int, Int))
-nodePrunesClientState = withNodeCommittee committee 100000 $ \node -> do
+nodePrunesClientState =
+  nodePrunesClientStateWith
+    [MsgLeiosBlockOffer someOfferedPoint 1000, MsgLeiosBlockTxsOffer someOfferedPoint]
+    advanceImmutableTip
+    []
+
+nodePrunesClientStateWith ::
+  [Message (LeiosNotify LeiosPoint (Header Blk) LeiosVote) StBusy StIdle] ->
+  (NodeUnderTest (IOSim s) -> IOSim s ()) ->
+  [(DiffTime, Message (LeiosNotify LeiosPoint (Header Blk) LeiosVote) StBusy StIdle)] ->
+  IOSim s ((Int, Int, Int, Int), (Int, Int, Int, Int))
+nodePrunesClientStateWith offers prune extraReplies = withNodeCommittee committee 100000 $ \node -> do
   requests <- newTVarIO 0
   queue <- newTQueueIO
   let envPeer =
@@ -559,22 +590,88 @@ nodePrunesClientState = withNodeCommittee committee 100000 $ \node -> do
           , epLeiosFetchClient = Nothing
           }
   withAsync
-    ( feedAt
-        queue
-        [ (0, someAnnouncement)
-        , (0, MsgLeiosBlockOffer someOfferedPoint 1000)
-        , (0, MsgLeiosBlockTxsOffer someOfferedPoint)
-        , -- within the vote's window
-          (5, MsgLeiosVotes (NE.fromList [voteFor someAnnouncingBlock 0]))
-        ]
+    ( feedAt queue $
+        [(0, someAnnouncement)]
+          ++ [(0, offer) | offer <- offers]
+          -- within the vote's window
+          ++ [(5, MsgLeiosVotes (NE.singleton (voteFor someAnnouncingBlock 0)))]
+          ++ extraReplies
     )
     $ \_feeder ->
       withNodeVsEnvConnection node (PeerAddr 1) envPeer $ \_conn -> do
-        atomically $ readTVar requests >>= check . (> leiosNotifyPipelineDepth + 3)
+        atomically $ readTVar requests >>= check . (> leiosNotifyPipelineDepth + length offers + 1)
         beforePruning <- clientStateSize node
-        advanceImmutableTip node
+        prune node
         afterPruning <- clientStateSize node
         pure (beforePruning, afterPruning)
+
+-- | Exercise the actual receive check at its deadline, then after forgetting
+-- the seen seat. An older sampled receive time (or a backwards clock) must not
+-- admit either that seat or a previously unseen seat after pruning.
+voteDedupDeadline :: IOSim s Property
+voteDedupDeadline = withNodeCommittee committee 100000 $ \node -> do
+  immLedger <- atomically $ ChainDB.getImmutableLedger (nodeChainDB node)
+  let vote = voteFor someAnnouncingBlock 0
+      initial =
+        emptyLeiosNotifyPeerState
+          { lnpsAnnouncedRbHashes = Map.singleton (voteAnnouncingRbHash vote) (SlotNo 1)
+          }
+      judge at seat st =
+        runExcept $
+          checkLeiosVotes
+            (nodeTopLevelConfig node)
+            InFutureCheck.defaultClockSkew
+            immLedger
+            at
+            (NE.singleton (voteFor someAnnouncingBlock seat))
+            st
+      outcome = either (disconnectReason . toException) (const Nothing)
+  (seen, _) <- either throwIO pure $ judge (RelativeTime 5) 0 initial
+  let deadline = lnsvReceiveUntil (lnpsVotes seen Map.! SlotNo 1)
+      atDeadline = pruneLeiosNotifyPeerVotes deadline seen
+      pastDeadline = addRelTime 0.001 deadline
+      expired = pruneLeiosNotifyPeerVotes pastDeadline atDeadline
+      oneSeat = insertLeiosSeat emptyLeiosSeatSet (LeiosSeatId 0)
+      -- Receive deadlines need not increase with slot number when protocol
+      -- parameters change, so pruning must inspect each slot's own deadline.
+      varied =
+        initial
+          { lnpsVotes =
+              Map.fromList
+                [ (SlotNo 1, MkLeiosNotifySlotVotes pastDeadline oneSeat)
+                , (SlotNo 2, MkLeiosNotifySlotVotes deadline oneSeat)
+                ]
+          }
+  pure $
+    conjoin
+      [ counterexample "keeps records at the inclusive deadline" $
+          lnpsVotes atDeadline === lnpsVotes seen
+      , counterexample "drops records after the deadline" $
+          lnpsVotes expired === Map.empty
+      , counterexample "rejects a repeat at the deadline" $
+          outcome (judge deadline 0 atDeadline) === Just VoteRepeated
+      , counterexample "accepts an unseen seat at the deadline" $
+          outcome (judge deadline 1 atDeadline) === Nothing
+      , counterexample "rejects a forgotten repeat" $
+          outcome (judge pastDeadline 0 expired) === Just VoteTooLate
+      , counterexample "rejects an unseen late seat" $
+          outcome (judge pastDeadline 1 expired) === Just VoteTooLate
+      , counterexample "rejects an older sampled receive time" $
+          outcome (judge (RelativeTime 5) 0 expired) === Just VoteTooLate
+      , counterexample "keeps the pruning time monotone" $
+          lnpsVotesPrunedAt (pruneLeiosNotifyPeerVotes deadline expired) === pastDeadline
+      , counterexample "uses each slot's deadline" $
+          Map.keys (lnpsVotes (pruneLeiosNotifyPeerVotes pastDeadline varied)) === [SlotNo 1]
+      ]
+
+-- | A quiet connected peer leaves announcements live while its
+-- vote dedup records expire. No blocks are added, so the immutable tip stays
+-- at genesis throughout.
+nodePrunesVoteDedup :: IOSim s ((Int, Int, Int, Int), (Int, Int, Int, Int))
+nodePrunesVoteDedup =
+  -- Slot 1's voteUntil is 9 s; it can be received through 69 s, and the next
+  -- periodic prune must have run by 71 s. The vote arrived at 5 s.
+  nodePrunesClientStateWith [] (\_node -> threadDelay 66) []
 
 -- | How many elections, body offers, closure offers and votes the node's
 -- clients remember.
@@ -593,7 +690,7 @@ clientStateSize node = atomically $ do
     ( Map.size (Announcements.live (lnpsAnnouncements st))
     , Set.size (lnpsBodyOffers st)
     , Set.size (lnpsClosureOffers st)
-    , Set.size (lnpsVotes st)
+    , sum [sizeLeiosSeatSet (lnsvSeats votes) | votes <- Map.elems (lnpsVotes st)]
     )
 
 -- | Put each reply in the queue at its time.

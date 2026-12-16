@@ -13,6 +13,7 @@ import Control.Monad.IOSim (IOSim, exploreSimTrace, traceResult)
 import Control.Tracer (nullTracer)
 import qualified Data.ByteString.Short as SBS
 import Data.Functor ((<&>))
+import qualified Data.Map.Strict as Map
 import Ouroboros.Consensus.Block (SlotNo (..))
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime (..), SystemTime (..))
 import Ouroboros.Consensus.Leios.AnnounceState (newAnnounceState)
@@ -30,7 +31,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State (voteLateGrace)
 import Ouroboros.Consensus.NodeKernel (leiosDeadlinePruner, leiosDeadlinePrunerInterval)
-import Ouroboros.Consensus.Util.IOLike (atomically, orElse)
+import Ouroboros.Consensus.Util.IOLike (atomically, newTVarIO, orElse)
 import Ouroboros.Consensus.Util.Time (nominalDelay)
 import Test.Consensus.Leios.LeiosNotify.Codec (signedVote)
 import Test.Consensus.Leios.TestBlock (LeiosTestBlock)
@@ -85,12 +86,13 @@ prop_leiosDeadlinePrunerRace =
     notifyLog <- newNotifyLog @_ @LeiosTestBlock
     announceState <- newAnnounceState defaultLeiosAnnouncementAgeLimits notifyLog
     voteState <- newVoteState nullTracer announceState notifyLog
+    notifyStatesVar <- newTVarIO (Map.empty @())
     let systemTime =
           SystemTime
             { systemTimeCurrent = getMonotonicTime <&> \(Time t) -> RelativeTime (realToFrac t)
             , systemTimeWait = pure ()
             }
-    withAsync (leiosDeadlinePruner systemTime notifyLog voteState) $ \_ ->
+    withAsync (leiosDeadlinePruner systemTime notifyLog voteState notifyStatesVar) $ \_ ->
       withAsync (addAtPrunerRun voteState notifyLog) $ \adding -> do
         -- Let the pruner run whichever way the vote raced it.
         threadDelay (2 * nominalDelay leiosDeadlinePrunerInterval)

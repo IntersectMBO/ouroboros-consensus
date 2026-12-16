@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
-{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
@@ -25,18 +25,27 @@ module Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   , checkLeiosBlockOffer
   , checkLeiosClosureOffer
   , LeiosNotifyPeerState (..)
+  , LeiosNotifySlotVotes (..)
+  , LeiosSeatSet
+  , emptyLeiosSeatSet
+  , memberLeiosSeat
+  , insertLeiosSeat
+  , sizeLeiosSeatSet
   , emptyLeiosNotifyPeerState
   , onLeiosNotifyAnnouncement
   , pruneLeiosNotifyPeerState
+  , pruneLeiosNotifyPeerVotes
   ) where
 
-import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId, Weight, resolveLeiosSeat)
+import Cardano.Crypto.Leios (LeiosCommittee, LeiosSeatId (..), Weight, resolveLeiosSeat)
 import Cardano.Ledger.BaseTypes (unboundRational)
 import Control.Monad (foldM, when)
 import Control.Monad.Except (Except, ExceptT, liftEither, throwError, withExcept, withExceptT)
 import Control.Monad.Trans (lift)
 import Data.Bifunctor (first)
 import qualified Data.Foldable as Foldable
+import Data.IntSet (IntSet)
+import qualified Data.IntSet as IntSet
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -47,7 +56,7 @@ import Data.Text (Text)
 import Data.Time.Clock (NominalDiffTime)
 import Data.Typeable (Typeable)
 import GHC.Generics (Generic)
-import NoThunks.Class (NoThunks)
+import NoThunks.Class (NoThunks, OnlyCheckWhnfNamed (..))
 import Ouroboros.Consensus.Block
   ( BlockProtocol
   , ConvertRawHash (..)
@@ -59,7 +68,7 @@ import Ouroboros.Consensus.Block
   , blockSlot
   )
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
-  ( RelativeTime
+  ( RelativeTime (..)
   , SystemTime (..)
   , addRelTime
   , diffRelTime
@@ -105,8 +114,9 @@ import Ouroboros.Consensus.Util.IOLike (Exception, IOLike, STM, atomically)
 
 -- | What one LeiosNotify client remembers about its upstream peer.
 --
--- Only an announcement adds to it, and every entry is for an election at or
--- after 'lnpsPruneSlot'; the node prunes it as its immutable tip advances.
+-- Every entry is for an election at or after 'lnpsPruneSlot'; the node prunes
+-- the state as its immutable tip advances. Vote dedup records are also pruned
+-- once votes for their slot are too late to receive.
 data LeiosNotifyPeerState blk = MkLeiosNotifyPeerState
   { lnpsPruneSlot :: !SlotNo
   -- ^ The slot the state has been pruned up to.
@@ -120,13 +130,73 @@ data LeiosNotifyPeerState blk = MkLeiosNotifyPeerState
   , lnpsAnnouncedRbHashes :: !(Map RankingBlockHash SlotNo)
   -- ^ The announcing blocks this peer has sent, with their election slots, so
   -- that its votes can be held to them.
-  , lnpsVotes :: !(Set (SlotNo, LeiosSeatId))
-  -- ^ The slots and seats this peer has sent votes for. Each seat exists in
-  -- its slot's committee, bounding the entries per slot by the committee size.
+  , lnpsVotes :: !(Map SlotNo LeiosNotifySlotVotes)
+  -- ^ The seats this peer has sent votes for in each slot, and when those votes
+  -- become too late to receive (including 'voteLateGrace'). The deadline is
+  -- stored once per slot. Each seat exists in its slot's committee, bounding
+  -- the entries per slot by the committee size.
+  , lnpsVotesPrunedAt :: !RelativeTime
+  -- ^ The latest time at which vote dedup records were pruned. A receive time
+  -- sampled before pruning must not let a forgotten vote back in.
   }
   deriving stock Generic
 
 deriving anyclass instance NoThunks (Header blk) => NoThunks (LeiosNotifyPeerState blk)
+
+-- | Votes received from one peer for one slot. See 'pruneLeiosNotifyPeerVotes'
+-- for the retention policy.
+data LeiosNotifySlotVotes = MkLeiosNotifySlotVotes
+  { lnsvReceiveUntil :: !RelativeTime
+  -- ^ Inclusive receive deadline for this slot, including 'voteLateGrace'.
+  , lnsvSeats :: !LeiosSeatSet
+  -- ^ Isomorphic to @Set LeiosSeatId@. The wrapped 'IntSet' packs dense seat
+  -- indices into bitmap leaves, avoiding a tree node and boxed key per seat.
+  }
+  deriving stock (Eq, Show, Generic)
+  deriving anyclass NoThunks
+
+-- | A compact representation of @Set LeiosSeatId@. Every stored 'Int' must
+-- be in the @Word16@ range. The private 'UnsafeLeiosSeatSet' constructor does
+-- not check this invariant; the operations below maintain it by inserting only
+-- 'LeiosSeatId' values. Under that invariant, these lossless conversions
+-- describe the intended isomorphism:
+--
+-- @
+-- fromSetLeiosSeatId :: Set LeiosSeatId -> LeiosSeatSet
+-- fromSetLeiosSeatId =
+--   UnsafeLeiosSeatSet . IntSet.fromDistinctAscList
+--     . map (fromIntegral . leiosSeatIndex) . Set.toAscList
+--
+-- toSetLeiosSeatId :: LeiosSeatSet -> Set LeiosSeatId
+-- toSetLeiosSeatId =
+--   Set.fromDistinctAscList . map (LeiosSeatId . fromIntegral)
+--     . IntSet.toAscList . getLeiosSeatSet
+-- @
+--
+-- Normal operations work directly on the wrapped 'IntSet'.
+newtype LeiosSeatSet = UnsafeLeiosSeatSet {getLeiosSeatSet :: IntSet}
+  deriving stock (Eq, Show)
+  -- IntSet's spine is strict and its elements are unpacked, so WHNF suffices.
+  deriving NoThunks via OnlyCheckWhnfNamed "LeiosSeatSet" LeiosSeatSet
+
+-- | The empty seat set.
+emptyLeiosSeatSet :: LeiosSeatSet
+emptyLeiosSeatSet = UnsafeLeiosSeatSet IntSet.empty
+
+-- | Whether the set contains a seat.
+memberLeiosSeat :: LeiosSeatSet -> LeiosSeatId -> Bool
+memberLeiosSeat seats seat =
+  IntSet.member (fromIntegral (leiosSeatIndex seat)) (getLeiosSeatSet seats)
+
+-- | Insert a seat, preserving the @Word16@ index invariant.
+insertLeiosSeat :: LeiosSeatSet -> LeiosSeatId -> LeiosSeatSet
+insertLeiosSeat seats seat =
+  UnsafeLeiosSeatSet $
+    IntSet.insert (fromIntegral (leiosSeatIndex seat)) (getLeiosSeatSet seats)
+
+-- | The number of distinct seats in the set.
+sizeLeiosSeatSet :: LeiosSeatSet -> Int
+sizeLeiosSeatSet = IntSet.size . getLeiosSeatSet
 
 emptyLeiosNotifyPeerState :: LeiosNotifyPeerState blk
 emptyLeiosNotifyPeerState =
@@ -136,11 +206,13 @@ emptyLeiosNotifyPeerState =
     , lnpsBodyOffers = Set.empty
     , lnpsClosureOffers = Set.empty
     , lnpsAnnouncedRbHashes = Map.empty
-    , lnpsVotes = Set.empty
+    , lnpsVotes = Map.empty
+    , lnpsVotesPrunedAt = RelativeTime 0
     }
 
--- | Forget everything about elections before the given slot, which is the
--- immutable tip's.
+-- | Forget all entries for elections before the given slot, which is the
+-- immutable tip's. Vote dedup records will normally have been pruned earlier
+-- by 'pruneLeiosNotifyPeerVotes' at their receive deadlines.
 pruneLeiosNotifyPeerState ::
   forall blk.
   (ConvertRawHash blk, GetHeader blk) =>
@@ -149,7 +221,7 @@ pruneLeiosNotifyPeerState ::
   LeiosNotifyPeerState blk
 pruneLeiosNotifyPeerState immTipSlot st
   | lnpsPruneSlot st < immTipSlot =
-      MkLeiosNotifyPeerState
+      st
         { lnpsPruneSlot = immTipSlot
         , lnpsAnnouncements = announcements
         , lnpsBodyOffers =
@@ -162,12 +234,38 @@ pruneLeiosNotifyPeerState immTipSlot st
               (\m anc -> Map.delete (announcingRbHash anc) m)
               (lnpsAnnouncedRbHashes st)
               prunedAnnouncements
-        , lnpsVotes = Set.dropWhileAntitone (\(slot, _seat) -> slot < immTipSlot) (lnpsVotes st)
+        , lnpsVotes = Map.dropWhileAntitone (< immTipSlot) (lnpsVotes st)
         }
   | otherwise = st
  where
   (prunedAnnouncements, announcements) =
     Announcements.prune immTipSlot (lnpsAnnouncements st)
+
+-- | Forget a slot's vote dedup records once every further vote for it would
+-- be rejected as too late, even with 'voteLateGrace'. This does not depend on
+-- the immutable tip advancing. Keep records at the deadline itself, since the
+-- receive check accepts votes then.
+--
+-- The map is ordered by slot, but receive deadlines need not increase with
+-- slots: a parameter update at an epoch boundary can shorten the vote window.
+-- Expired entries therefore need not form a prefix, so using
+-- 'Map.dropWhileAntitone' to prune by deadline would be incorrect.
+--
+-- This linear scan visits one bucket per populated election slot, not its
+-- seats. With fixed parameters and regular pruning, retained slot onsets span
+-- L_vote + L_diff + voteLateGrace + clock skew, plus a pruning interval.
+-- For example, L_hdr = 1 s, L_vote = 4 s and L_diff = 7 s give a receive
+-- deadline 74 s after onset, including the 60 s grace. With 2 s clock skew
+-- and a 1 s pruning interval, the onset range is about 74 s: roughly 75
+-- one-second slots, of which about four are populated on average at f = 0.05.
+pruneLeiosNotifyPeerVotes :: RelativeTime -> LeiosNotifyPeerState blk -> LeiosNotifyPeerState blk
+pruneLeiosNotifyPeerVotes now st
+  | lnpsVotesPrunedAt st < now =
+      st
+        { lnpsVotes = Map.filter ((now <=) . lnsvReceiveUntil) (lnpsVotes st)
+        , lnpsVotesPrunedAt = now
+        }
+  | otherwise = st
 
 -- | Thrown when a peer's offer over LeiosNotify is one an honest peer would not
 -- send; the ensuing thread death disconnects it.
@@ -470,26 +568,31 @@ checkLeiosVotes ::
   InFutureCheck.ClockSkew ->
   -- | the immutable tip's ledger state
   ExtLedgerState blk EmptyMK ->
-  -- | now
+  -- | when the votes message was received
   RelativeTime ->
   NonEmpty LeiosVote ->
   LeiosNotifyPeerState blk ->
   Except ExnLeiosNotifyInvalidVotes (LeiosNotifyPeerState blk, [AcceptedVote])
-checkLeiosVotes cfg skew immLedger now votes st0 =
+checkLeiosVotes cfg skew immLedger receivedAt votes st0 =
   fmap reverse <$> foldM checkOne (st0, []) votes
  where
+  -- The deadline pruner can run after the caller sampled the receive time.
+  -- Also keep forgotten votes too late if the wall clock moves backwards.
+  at = max receivedAt (lnpsVotesPrunedAt st0)
+
   checkOne (st, accepted) vote = do
     slot <-
       maybe (throwError (ExnLeiosVoteWithoutAnnouncement rbHash)) pure $
         Map.lookup rbHash (lnpsAnnouncedRbHashes st)
-    when (Set.member (slot, seat) (lnpsVotes st)) $
+    let seatsInSlot = maybe emptyLeiosSeatSet lnsvSeats $ Map.lookup slot (lnpsVotes st)
+    when (memberLeiosSeat seatsInSlot seat) $
       throwError (ExnLeiosRepeatedVote slot seat)
     (onset, _slotLength) <-
       liftEither . first (const (ExnLeiosVoteOutsideHorizon rbHash slot)) $
         HardFork.runQuery
           (HardFork.slotToWallclock slot)
           (hardForkSummary (configLedger cfg) (ledgerState immLedger))
-    let age = diffRelTime now onset
+    let age = diffRelTime at onset
     -- 'forecastFor' cannot judge a slot behind its anchor, the immutable tip.
     when (NotOrigin slot < getTipSlot (ledgerState immLedger)) $
       throwError (ExnLeiosVoteTooLate rbHash slot age)
@@ -504,14 +607,21 @@ checkLeiosVotes cfg skew immLedger now votes st0 =
       maybe (throwError (ExnLeiosVoteWithoutAnnouncement rbHash)) pure $
         getLeiosLedgerView (Proxy @(BlockProtocol blk)) view
     let window = leiosVoteWindow leiosView onset
-    when (now < addRelTime (negate (InFutureCheck.unClockSkew skew)) (voteFrom window)) $
+        receiveUntil = addRelTime voteLateGrace (voteUntil window)
+    when (at < addRelTime (negate (InFutureCheck.unClockSkew skew)) (voteFrom window)) $
       throwError (ExnLeiosVoteTooEarly rbHash slot age)
-    when (now > addRelTime voteLateGrace (voteUntil window)) $
+    when (at > receiveUntil) $
       throwError (ExnLeiosVoteTooLate rbHash slot age)
     when (isNothing (resolveLeiosSeat llvCommittee seat)) $
       throwError (ExnLeiosInvalidVote vote slot SeatNotResolvable)
     pure
-      ( st{lnpsVotes = Set.insert (slot, seat) (lnpsVotes st)}
+      ( st
+          { lnpsVotes =
+              Map.insert
+                slot
+                (MkLeiosNotifySlotVotes receiveUntil (insertLeiosSeat seatsInSlot seat))
+                (lnpsVotes st)
+          }
       , MkAcceptedVote
           vote
           slot
