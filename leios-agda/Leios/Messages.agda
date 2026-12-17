@@ -14,47 +14,11 @@ open import Data.Vec.Base using (Vec; toList)
 
 open import Leios.Constants
 
--- 32-byte hashes (base.hash / eb_hash / tx hash); only equality matters here.
-postulate Hash : Set
-
 Slot : Set
 Slot = ℕ
 
 ByteSize : Set
 ByteSize = ℕ
-
--- CDDL: point = [slotno, eb_hash]
-record Point : Set where
-  constructor mkPoint
-  field
-    slot : Slot
-    ebHash : Hash
-
--- One dijkstra.eb_references entry: a tx hash and the CLAIMED byte size of
--- that tx. The size is the EB producer's claim; nothing at fetch time checks
--- it against the ledger's maxTxSize.
-record TxRef : Set where
-  constructor mkTxRef
-  field
-    txHash : Hash
-    txSize : ByteSize
-open TxRef public
-
--- CDDL: endorser_block = #6.24(bytes .cbor dijkstra.eb_references)
-record EndorserBlock : Set where
-  constructor mkEB
-  field
-    refs : List TxRef
-open EndorserBlock public
-
--- CDDL: tx = #6.24(bytes .cbor dijkstra.block_transaction) — opaque bytes to
--- LeiosFetch; the client checks only the hash and size of what arrives
--- (Client/Replies.hs checkJobSize, checkJobCommitment).
-record Tx : Set where
-  constructor mkTx
-  field
-    size : ByteSize
-    hash : Hash
 
 -- CDDL: bitmaps = { * uint .size 2 => uint .size 8 }
 -- "Inspired by roaring bitmaps: 64-tx window index to 64-bit presence bitmaps";
@@ -110,7 +74,9 @@ truePositions = truePositionsFrom 0
 
 -----
 -- Wire size of a MsgLeiosBlockTxs, following the accounting in
--- LeiosFetch.Type.byteLimitsLeiosFetch's withMargin comment.
+-- LeiosFetch.Type.byteLimitsLeiosFetch's withMargin comment. Only the
+-- per-ByteSize arithmetic; 'payloadBytes'/'msgLeiosBlockTxsBytes' (which walk
+-- a 'List Tx') live inside 'With' below, since 'Tx' does.
 
 -- CBOR-in-CBOR tag + byte-string header around one tx payload, derived from
 -- the CBOR facts in Leios.Constants (3 under 24 B, 4 under 256 B, 5 under
@@ -121,11 +87,50 @@ txWireOverhead s = cborInCborTagBytes + cborIntBytesSize s
 txWireBytes : ByteSize → ByteSize
 txWireBytes s = s + txWireOverhead s
 
-payloadBytes : List Tx → ByteSize
-payloadBytes [] = 0
-payloadBytes (t ∷ ts) = txWireBytes (Tx.size t) + payloadBytes ts
+-- Everything below depends on 'Hash' (32-byte hashes: base.hash / eb_hash /
+-- tx hash; only equality matters here) -- a parameter rather than a global
+-- postulate, so a concrete instantiation (computable, with real decidable
+-- equality) can plug in alongside the abstract one, the same pattern used by
+-- 'Leios.LeiosNotify.TypedProtocol'/'HonestProtocol'.
+module With (Hash : Set) where
+  -- CDDL: point = [slotno, eb_hash]
+  record Point : Set where
+    constructor mkPoint
+    field
+      slot : Slot
+      ebHash : Hash
 
--- What the whole reply takes on the wire: at most 7 bytes of framing plus
--- each tx with its per-tx header.
-msgLeiosBlockTxsBytes : List Tx → ByteSize
-msgLeiosBlockTxsBytes txs = leiosFetchMsgBlockTxsFramingBytes + payloadBytes txs
+  -- One dijkstra.eb_references entry: a tx hash and the CLAIMED byte size of
+  -- that tx. The size is the EB producer's claim; nothing at fetch time checks
+  -- it against the ledger's maxTxSize.
+  record TxRef : Set where
+    constructor mkTxRef
+    field
+      txHash : Hash
+      txSize : ByteSize
+  open TxRef public
+
+  -- CDDL: endorser_block = #6.24(bytes .cbor dijkstra.eb_references)
+  record EndorserBlock : Set where
+    constructor mkEB
+    field
+      refs : List TxRef
+  open EndorserBlock public
+
+  -- CDDL: tx = #6.24(bytes .cbor dijkstra.block_transaction) — opaque bytes to
+  -- LeiosFetch; the client checks only the hash and size of what arrives
+  -- (Client/Replies.hs checkJobSize, checkJobCommitment).
+  record Tx : Set where
+    constructor mkTx
+    field
+      size : ByteSize
+      hash : Hash
+
+  payloadBytes : List Tx → ByteSize
+  payloadBytes [] = 0
+  payloadBytes (t ∷ ts) = txWireBytes (Tx.size t) + payloadBytes ts
+
+  -- What the whole reply takes on the wire: at most 7 bytes of framing plus
+  -- each tx with its per-tx header.
+  msgLeiosBlockTxsBytes : List Tx → ByteSize
+  msgLeiosBlockTxsBytes txs = leiosFetchMsgBlockTxsFramingBytes + payloadBytes txs
