@@ -48,6 +48,7 @@ import qualified Cardano.Crypto.KES as KES
 import qualified Cardano.Crypto.VRF as VRF
 import qualified Cardano.Ledger.BaseTypes as SL (ActiveSlotCoeff, Seed)
 import Cardano.Ledger.BaseTypes.NonZero (nonZeroOr, unNonZero)
+import qualified Cardano.Ledger.Chain as SL (ChainChecksPParams (..))
 import Cardano.Ledger.Hashes (HASH)
 import qualified Cardano.Ledger.Keys as SL
 import qualified Cardano.Ledger.Shelley.API as SL
@@ -343,6 +344,7 @@ instance SL.PraosCrypto c => LeiosProtocol (TPraos c) where
   leiosAnnouncementToCertify = defaultLeiosAnnouncementToCertify
   getLeiosKeys = defaultGetLeiosKeys
   getLeiosLedgerView = defaultGetLeiosLedgerView
+  getMaxBlockBodySize _proxy = Just . SL.ccMaxBBSize . SL.tplvChainChecks
 
 instance SL.PraosCrypto c => PerasProtocol (TPraos c) where
   getPerasLedgerView = defaultGetPerasLedgerView

@@ -63,7 +63,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   , diffRelTime
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
