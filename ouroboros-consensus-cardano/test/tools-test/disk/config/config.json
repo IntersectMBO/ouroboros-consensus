@@ -1,5 +1,5 @@
 {
-    "$schema": "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v3/schemas/config.schema.json",
+    "$schema": "https://raw.githubusercontent.com/IntersectMBO/cardano-config/v4/schemas/config.schema.json",
     "Configuration": {
         "HermodTracing": {
             "TraceOptions": {
@@ -116,5 +116,5 @@
             "TestShelleyHardForkAtEpoch": 0
         }
     },
-    "Version": 3
+    "Version": 4
 }
