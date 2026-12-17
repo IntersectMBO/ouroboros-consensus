@@ -646,18 +646,18 @@ class
 -- See the documentation of 'StateSupportsPerasEpochContext' for why this
 -- requires constructing epoch contexts from unticked states.
 --
--- PRECONDITION: the current slot within the epoch is *outside* of the
--- stabilisation window, because this function doesn't prepare the next epoch
--- context.
+-- If the chain tip is already within the 'stabilisationWindow' of its epoch,
+-- the next epoch context is prepared too, as a resolver updated block by block
+-- would have done by then.
 initPerasEpochContextResolverFromUntickedState ::
   forall blk.
   StateSupportsPerasEpochContext blk =>
-  LedgerConfig blk ->
+  TopLevelConfig blk ->
   LedgerState blk EmptyMK ->
   HeaderState blk ->
   PerasEpochContextResolver blk
 initPerasEpochContextResolverFromUntickedState
-  ledgerConfig
+  cfg
   ledgerState
   headerState =
     -- NOTE: the resolver is created from scratch here, so we don't have any
@@ -680,11 +680,29 @@ initPerasEpochContextResolverFromUntickedState
           -- Check whether Peras is enabled in the era of that epoch
           case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
             NoPerasEnabled ->
-              Right $ PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
+              let initResolver = PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
+               in Right $
+                    -- 'preparePerasEpochContextForNextEpochIfWithinStabWin'
+                    -- is given 'Origin' as the slot of the previously applied
+                    -- block. This does not mean that the chain is empty: it
+                    -- just means that no previous block could have prepared the
+                    -- next epoch context already.
+                    --
+                    -- NOTE: we call this function even in the 'NoPerasEnabled'
+                    -- case, because 'chainTipSlot' could be at the very end of
+                    -- a Peras-disabled era, where the next era is close enough
+                    -- for stabilisation, and is Peras-enabled.
+                    preparePerasEpochContextForNextEpochIfWithinStabWin
+                      cfg
+                      ledgerState
+                      headerState
+                      Origin
+                      slotNo
+                      initResolver
             PerasEnabled eiEpochToPerasRoundInfo -> do
               -- Derive the Peras parameters from the unticked ledger state
               params <-
-                mkPerasParamsFromLedger ledgerConfig ledgerState
+                mkPerasParamsFromLedger (configLedger cfg) ledgerState
               -- Build the bounded epoch context of the chain tip epoch from
               -- the unticked ledger and header states
               boundedContext <-
@@ -697,12 +715,25 @@ initPerasEpochContextResolverFromUntickedState
                   ledgerState
                   headerState
               -- Wrap it into a fresh resolver
-              Right $ PerasEpochContextResolver NoPerasEnabled (PerasEnabled boundedContext) SNothing
+              let initResolver = PerasEpochContextResolver NoPerasEnabled (PerasEnabled boundedContext) SNothing
+               in Right $
+                    -- 'preparePerasEpochContextForNextEpochIfWithinStabWin'
+                    -- is given 'Origin' as the slot of the previously applied
+                    -- block. This does not mean that the chain is empty: it
+                    -- just means that no previous block could have prepared the
+                    -- next epoch context already.
+                    preparePerasEpochContextForNextEpochIfWithinStabWin
+                      cfg
+                      ledgerState
+                      headerState
+                      Origin
+                      slotNo
+                      initResolver
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
     timeResolutionContext =
-      TimeResolutionContext ledgerConfig ledgerState
+      TimeResolutionContext (configLedger cfg) ledgerState
     resolveEpochToRoundInfo slotNo = do
       (epochNo, _) <-
         runQueryWithContext
