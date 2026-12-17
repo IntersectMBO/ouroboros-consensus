@@ -100,6 +100,7 @@ import Lens.Micro
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime
 import Ouroboros.Consensus.Config.SecurityParam
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.Protocol.Praos.AgentClient
   ( KESAgentClientTrace
@@ -490,6 +491,7 @@ mkProtocolShelley ::
   forall m c.
   ( KESAgentContext c m
   , ShelleyCompatible (TPraos c) ShelleyEra
+  , LedgerSupportsProtocol (ShelleyBlock (TPraos c) ShelleyEra)
   ) =>
   SomeHasFS m ->
   ShelleyGenesis ->
