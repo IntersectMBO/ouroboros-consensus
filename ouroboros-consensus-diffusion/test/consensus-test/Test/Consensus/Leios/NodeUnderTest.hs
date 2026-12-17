@@ -42,6 +42,8 @@ module Test.Consensus.Leios.NodeUnderTest
   , withNodeAgeLimits
   , withNodeCommittee
   , withNodeForecastingOnly
+  , withNodeObservingClaims
+  , withNodeOverObservingClaims
   , withNodeOver
   , withNodeOverDBs
   , withNodeOverDBsAfterUncleanShutdown
@@ -107,7 +109,11 @@ import Ouroboros.Consensus.Ledger.Query (Query)
 import Ouroboros.Consensus.Ledger.SupportsMempool (ApplyTxErr, GenTxId, LocalTxMonitorTx)
 import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisitions, newLeiosAcquisitions)
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim)
-import Ouroboros.Consensus.Leios.NewValidClaims (NewLeiosValidClaims (..), mkNewLeiosValidClaims)
+import Ouroboros.Consensus.Leios.NewValidClaims
+  ( NewLeiosValidClaims (..)
+  , ignoreNewLeiosValidClaim
+  , mkNewLeiosValidClaims
+  )
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement, LeiosLedgerView (..))
 import Ouroboros.Consensus.Leios.Types (BytesSize)
 import Ouroboros.Consensus.MiniProtocol.ChainSync.Client
@@ -116,6 +122,7 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client
   )
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck as HistoricityCheck
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (withLeiosFetchWorkers)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , defaultLeiosAnnouncementAgeLimits
@@ -148,7 +155,9 @@ import Ouroboros.Consensus.NodeKernel
   ( NodeKernel
   , NodeKernelArgs (..)
   , PreparationLeadSlots (..)
+  , getLeiosFetchKernel
   , initNodeKernel
+  , newNodeLeiosTxCache
   )
 import Ouroboros.Consensus.Storage.ChainDB.API (ChainDB)
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
@@ -156,6 +165,7 @@ import Ouroboros.Consensus.Storage.ChainDB.API.Types.InvalidBlockPunishment (noP
 import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.V2.InMemory (mkInMemoryArgs)
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, newLeiosDBInMemory)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Network.Block (Serialised, Tip)
 import Ouroboros.Network.ConnectionId (ConnectionId)
@@ -349,12 +359,27 @@ withNodeUnderTest ::
   LeiosDbHandle (IOSim s) ->
   (NodeUnderTest (IOSim s) -> IOSim s a) ->
   IOSim s a
-withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
-  -- Genesis is off, as it is by default, but some tests enable ChainSync
-  -- jumping ('nodeConfigCsj').
+withNodeUnderTest = withNodeUnderTestObservingClaims ignoreNewLeiosValidClaim
+
+-- The observer is part of the fixture's real ChainDB callback transaction,
+-- after publication and the independent observation map. A retry therefore
+-- rolls all three back; no production synchronization point is introduced.
+withNodeUnderTestObservingClaims ::
+  (LeiosClaim -> LeiosAnnouncement -> STM (IOSim s) ()) ->
+  NodeUnderTestConfig ->
+  Tracers (IOSim s) (ConnectionId PeerAddr) (ConnectionId ()) Blk ->
+  NodeDBs (StrictTMVar (IOSim s) MockFS) ->
+  LeiosDbHandle (IOSim s) ->
+  (NodeUnderTest (IOSim s) -> IOSim s a) ->
+  IOSim s a
+withNodeUnderTestObservingClaims observe cfg tracers nodeDBs rawLeiosDB body = do
+  let seeds = configSeeds cfg
+  leiosTxCache <- newNodeLeiosTxCache (0, 1) -- Deterministic simulation fixture.
+  let leiosDB = withCacheRetirement leiosTxCache rawLeiosDB
+  -- What a node with Genesis disabled, the default, runs with, but for
+  -- ChainSync jumping, which the test chooses.
   let genesisConfig = disableGenesisConfig{gcCSJConfig = nodeConfigCsj cfg}
   (genesisArgs, updateChainDbArgs) <- mkGenesisNodeKernelArgs genesisConfig
-  let seeds = configSeeds cfg
   hasBeenCaughtUp <- GSM.newHasBeenCaughtUp
   leiosAcquisitions <- newLeiosAcquisitions
   newLeiosValidClaims <- mkNewLeiosValidClaims
@@ -362,6 +387,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
   let onNewLeiosValidClaim claim ann = do
         modifyTVar validClaimsSinceStart (Map.insert claim ann)
         recordNewLeiosValidClaim newLeiosValidClaims claim ann
+        observe claim ann
   -- The ChainDB and the node each get their own resource registry. The node's
   -- registry is nested inside the ChainDB's, and the body runs inside both. So
   -- on the way out, the body finishes first, then the node's threads stop, and
@@ -396,7 +422,6 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
             <$> mkNodeKernelArgs
               kernelRegistry
               (mkUnsafeSalt (fst (random (seedBlockFetchSalt seeds))))
-              (0, 1) -- Deterministic cache salt for the simulation.
               (seedGsmAntiThunderingHerd seeds)
               (seedKeepAliveAndPeerSharing seeds)
               (topLevelConfigOf cfg)
@@ -409,6 +434,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               (\_getGsmState -> HistoricityCheck.noCheck)
               chainDB
               leiosDB
+              leiosTxCache
               leiosAcquisitions
               (consumeNewLeiosValidClaims newLeiosValidClaims)
               -- How long the node stays caught up at least, which does not
@@ -454,26 +480,27 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
                 (const encodePeerAddr)
                 (const decodePeerAddr)
         connectedPeers <- newTVarIO Set.empty
-        body
-          NodeUnderTest
-            { nodeChainDB = chainDB
-            , nodeTopLevelConfig = topLevelConfigOf cfg
-            , nodeKernel = kernel
-            , nodeApps = apps
-            , nodeToClientApps =
-                NTC.mkApps kernel NTC.nullTracers NTC.identityCodecs (NTC.mkHandlers kernelArgs kernel)
-            , nodeVersions =
-                mkNodeToNodeInitiatorResponderVersions
-                  (featureFlags kernelArgs)
-                  (miniProtocolParameters kernelArgs)
-                  nodeVersionData
-                  (supportedNodeToNodeVersions (Proxy @Blk))
-                  apps
-            , nodeSeeds = seeds
-            , nodeLeiosAcquisitions = leiosAcquisitions
-            , nodeNewLeiosValidClaims = readTVar validClaimsSinceStart
-            , nodeConnectedPeers = connectedPeers
-            }
+        withLeiosFetchWorkers (getLeiosFetchKernel kernel) $
+          body
+            NodeUnderTest
+              { nodeChainDB = chainDB
+              , nodeTopLevelConfig = topLevelConfigOf cfg
+              , nodeKernel = kernel
+              , nodeApps = apps
+              , nodeToClientApps =
+                  NTC.mkApps kernel NTC.nullTracers NTC.identityCodecs (NTC.mkHandlers kernelArgs kernel)
+              , nodeVersions =
+                  mkNodeToNodeInitiatorResponderVersions
+                    (featureFlags kernelArgs)
+                    (miniProtocolParameters kernelArgs)
+                    nodeVersionData
+                    (supportedNodeToNodeVersions (Proxy @Blk))
+                    apps
+              , nodeSeeds = seeds
+              , nodeLeiosAcquisitions = leiosAcquisitions
+              , nodeNewLeiosValidClaims = readTVar validClaimsSinceStart
+              , nodeConnectedPeers = connectedPeers
+              }
 
 -- | A node whose ledger view forecasts further ahead than any test runs.
 withNode :: (NodeUnderTest (IOSim s) -> IOSim s a) -> IOSim s a
@@ -516,6 +543,32 @@ withNodeTracers tracers body = do
   withNodeUnderTest
     (forecastingOnly testCommittee testQuorumStakeThreshold 100000)
     tracers
+    nodeDBs
+    leiosDB
+    body
+
+-- | 'withNode', observing each actual new-claim publication transaction.
+-- The observer must not consume the stream used by the node's focuser.
+withNodeObservingClaims ::
+  (LeiosClaim -> LeiosAnnouncement -> STM (IOSim s) ()) ->
+  (NodeUnderTest (IOSim s) -> IOSim s a) ->
+  IOSim s a
+withNodeObservingClaims observe body = do
+  leiosDB <- newLeiosDBInMemory
+  withNodeOverObservingClaims leiosDB observe body
+
+-- | 'withNodeOver' with the same transaction observer as 'withNodeObservingClaims'.
+withNodeOverObservingClaims ::
+  LeiosDbHandle (IOSim s) ->
+  (LeiosClaim -> LeiosAnnouncement -> STM (IOSim s) ()) ->
+  (NodeUnderTest (IOSim s) -> IOSim s a) ->
+  IOSim s a
+withNodeOverObservingClaims leiosDB observe body = do
+  nodeDBs <- emptyNodeDBs
+  withNodeUnderTestObservingClaims
+    observe
+    (forecastingOnly testCommittee testQuorumStakeThreshold 100000)
+    nullTracers
     nodeDBs
     leiosDB
     body

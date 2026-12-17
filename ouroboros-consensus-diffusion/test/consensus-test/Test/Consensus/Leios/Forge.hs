@@ -15,8 +15,10 @@ module Test.Consensus.Leios.Forge (tests) where
 import Cardano.Crypto.DSIGN.Class (genKeyDSIGN)
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Crypto.Seed (mkSeedFromBytes)
-import Control.Monad (when)
-import Control.Monad.Class.MonadTimer.SI (threadDelay)
+import qualified Control.Concurrent.Class.MonadSTM.Strict as S
+import Control.Monad (unless, void, when)
+import Control.Monad.Class.MonadThrow (finally)
+import Control.Monad.Class.MonadTimer.SI (threadDelay, timeout)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
 import Control.Tracer (Tracer (..), emit, nullTracer)
 import Data.ByteString (ByteString)
@@ -27,7 +29,7 @@ import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (RelativeTime, SystemTime (..))
 import Ouroboros.Consensus.BlockchainTime.API (waitForSlot)
@@ -58,8 +60,10 @@ import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import Ouroboros.Consensus.NodeKernel.Forge (forge, prepareBlock)
 import Ouroboros.Consensus.Storage.ChainDB.API (getCurrentChain)
+import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBInMemory)
 import Ouroboros.Consensus.Storage.LeiosDB.API
-  ( LeiosDbReader (..)
+  ( LeiosDbHandle (..)
+  , LeiosDbReader (..)
   , LeiosDbWriter (..)
   , Promise (..)
   , withReader
@@ -70,6 +74,7 @@ import Ouroboros.Consensus.Util.IOLike
   ( DiffTime
   , StrictTVar
   , atomically
+  , check
   , modifyTVar
   , newTVarIO
   , orElse
@@ -106,6 +111,8 @@ tests =
     , testCase
         "the node checks each slot it does not lead once, in order and at most the lead time early, updating the forge state"
         unit_checksSlotsNotLed
+    , testCase "the ranking block reaches ChainDB while its EB writer is blocked" $
+        runSimOrThrow rankingBlockBeforeEbWrite @?= True
     ]
 
 -- | The node leads every slot and forges with 'certForging' for slots 0 to
@@ -146,10 +153,10 @@ prop_slowTick slowTick@SlowTick{tickTime} =
                   === []
             , counterexample "the node does not check each slot it forges in once, at most the lead time early" $
                 conjoin
-                  [ [ check
+                  [ [ checked
                     | (_, event) <- events
-                    , let check = checkOf event
-                    , Just slot <- [checkedSlot check]
+                    , let checked = checkOf event
+                    , Just slot <- [checkedSlot checked]
                     , slot <= lastSlot
                     ]
                       === concat [[Started slot, Led slot] | (slot, _) <- forgedAt]
@@ -609,6 +616,53 @@ unit_storesForgedEbs = do
   sort relayed
     @?= sort
       (concat [[RelayedAnnouncement point, RelayedBody point, RelayedClosure point] | point <- points])
+
+-- Gate the writer implementation supplied to the real node. The admission
+-- callback must release the forge before this gate opens, without publishing
+-- possession. This tests the actual forge-to-ChainDB path, not just callback
+-- return or a hand-built stand-in ranking block.
+rankingBlockBeforeEbWrite :: IOSim s Bool
+rankingBlockBeforeEbWrite = do
+  db <- newLeiosDBInMemory
+  entered <- S.newEmptyTMVarIO
+  release <- S.newEmptyTMVarIO
+  let blocked =
+        db
+          { openWriter = do
+              writer <- openWriter db
+              pure
+                writer
+                  { writeEbBody = \point body fills txs -> do
+                      atomically $ void (S.tryPutTMVar entered point)
+                      atomically $ S.readTMVar release
+                      writeEbBody writer point body fills txs
+                  }
+          }
+  withNodeOver blocked $ \node ->
+    ( do
+        next <- subscribeLeiosAcquisitions (nodeLeiosAcquisitions node)
+        setBlockForging (nodeKernel node) [MkBlockForging (pure ebForging)]
+        point <- atomically $ S.readTMVar entered
+        progressed <- timeout 0.5 $ atomically $ do
+          chain <- getCurrentChain (nodeChainDB node)
+          check (any (announces point) (AF.toOldestFirst chain))
+        before <- atomically $ (Just <$> next) `orElse` pure Nothing
+        stored <- withReader (getLeiosDB (nodeKernel node)) $ \reader -> lookupEbBody reader point
+        unless (isNothing before && isNothing stored) (error "writer-blocked forge published possession")
+        atomically $ S.putTMVar release ()
+        let awaitClosure =
+              atomically next >>= \case
+                AcquiredEbTxs acquired | acquired == point -> pure ()
+                _ -> awaitClosure
+        awaitClosure
+        held <- withReader (getLeiosDB (nodeKernel node)) $ \reader -> lookupEbClosure reader point
+        pure (progressed == Just () && maybe False (not . null) held)
+    )
+      `finally` atomically (void (S.tryPutTMVar release ()))
+ where
+  announces point header =
+    blockSlot header == pointSlotNo point
+      && maybe False ((== pointEbHash point) . fst) (lthAnnouncement header)
 
 -- | What the chain and the LeiosDB hold after the node forges.
 data ForgeOutcome = ForgeOutcome

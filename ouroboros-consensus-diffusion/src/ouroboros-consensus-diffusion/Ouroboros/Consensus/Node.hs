@@ -134,6 +134,11 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck
   )
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck as HistoricityCheck
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
+  ( LeiosFetchStaticEnv
+  , defaultLeiosFetchStaticEnv
+  )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (withLeiosFetchWorkers)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , defaultLeiosAnnouncementAgeLimits
@@ -168,6 +173,7 @@ import qualified Ouroboros.Consensus.Storage.ChainDB.Impl.Args as ChainDB
 import Ouroboros.Consensus.Storage.LedgerDB.Args
 import Ouroboros.Consensus.Storage.LedgerDB.Snapshots
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, withLeiosDBSQLite)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import Ouroboros.Consensus.Util.Args
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
@@ -437,6 +443,8 @@ data StdRunNodeArgs m blk
   -- ^ Scale the endorser blocks this node forges down after announcements
   -- miss their quorum; 'Nothing' forges them at the capacity the protocol
   -- allows.
+  , srnLeiosFetchConfig :: Maybe LeiosFetchStaticEnv
+  -- ^ Ordinary fetch tuning; Nothing uses consensus defaults.
   , srnLeiosAnnouncementAgeLimits :: Maybe LeiosAnnouncementAgeLimits
   -- ^ Overrides 'defaultLeiosAnnouncementAgeLimits', how old an announcement
   -- the node relays or accepts. A network whose immutable tip is only minutes
@@ -594,9 +602,13 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
 
           -- Where the node emits what it acquires, to the ChainDB among
           -- others.
+          leiosTxCache <- newNodeLeiosTxCache llrnLeiosTxCacheSalt
+          let cacheGuardedLeiosDB = withCacheRetirement leiosTxCache leiosDB
           leiosAcquisitions <- newLeiosAcquisitions
           -- Where the ChainDB passes the claim of each new Leios certification
-          -- it validates, for the node kernel, its only consumer.
+          -- it validates, for the node kernel, its only consumer. Create it
+          -- before opening ChainDB so startup publications remain pending.
+          -- See @docs/fetch-policy/leiosfetch-improved.md#verified-certificate-notifications@.
           newLeiosValidClaims <- mkNewLeiosValidClaims
           (chainDB, finalArgs) <-
             openChainDB
@@ -607,7 +619,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
               llrnMkVolatileHasFS
               snapshotDelayRng
               llrnLdbFlavorArgs
-              leiosDB
+              cacheGuardedLeiosDB
               leiosAcquisitions
               (recordNewLeiosValidClaim newLeiosValidClaims)
               llrnChainDbArgsDefaults
@@ -654,7 +666,6 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                 mkNodeKernelArgs
                   registry
                   llrnBfcSalt
-                  llrnLeiosTxCacheSalt
                   gsmAntiThunderingHerd
                   keepAliveRng
                   cfg
@@ -665,7 +676,8 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   llrnMaxClockSkew
                   historicityCheck
                   chainDB
-                  leiosDB
+                  cacheGuardedLeiosDB
+                  leiosTxCache
                   leiosAcquisitions
                   (consumeNewLeiosValidClaims newLeiosValidClaims)
                   llrnMaxCaughtUpAge
@@ -681,70 +693,71 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   rnPreparedForgingLeadSlots
                   rnTxSubmissionInitDelay
             nodeKernel <- initNodeKernel nodeKernelArgs
-            rnNodeKernelHook registry nodeKernel
-            churnModeVar <- StrictSTM.newTVarIO (ChurnMode (Cardano.PraosFetchMode FetchModeDeadline))
-            churnMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration
-            let consensusDiffusionArgs =
-                  Cardano.Diffusion.CardanoConsensusArguments
-                    { Cardano.Diffusion.churnModeVar
-                    , Cardano.Diffusion.churnMetrics
-                    , Cardano.Diffusion.ledgerPeersAPI =
-                        LedgerPeersConsensusInterface
-                          { lpGetLatestSlot = getImmTipSlot nodeKernel
-                          , lpGetLedgerPeers = fromMaybe [] <$> getPeersFromCurrentLedger nodeKernel (const True)
-                          , lpExtraAPI =
-                              Cardano.LedgerPeersConsensusInterface
-                                { Cardano.readFetchMode = getFetchMode nodeKernel
-                                , Cardano.getLedgerStateJudgement = GSM.gsmStateToLedgerJudgement <$> getGsmState nodeKernel
-                                , Cardano.updateOutboundConnectionsState =
-                                    let varOcs = getOutboundConnectionsState nodeKernel
-                                     in \newOcs -> do
-                                          oldOcs <- readTVar varOcs
-                                          when (newOcs /= oldOcs) $ writeTVar varOcs newOcs
-                                , Cardano.getImmutableBlockPoint = \targetBlock k -> do
-                                    case targetBlock of
-                                      GenesisPoint -> k (pure (Left Cardano.ImmutableBlockPointGenesisPoint))
-                                      (BlockPoint targetSlot (RawBlockHash targetHash)) ->
-                                        case fromShortRawHash (Proxy @blk) targetHash of
-                                          -- TODO: eventually we want to return
-                                          -- a proper error value here, see
-                                          -- https://github.com/IntersectMBO/ouroboros-network/issues/5396
-                                          Nothing -> error "RawBlockHash size does not match the expected size for the HeaderHash of the block type"
-                                          Just targetHeaderHash -> do
-                                            let targetPoint = RealPoint targetSlot targetHeaderHash
-                                            ChainDB.waitForImmutableBlock (getChainDB nodeKernel) targetPoint >>= \case
-                                              Left ChainDB.TipIsOrigin -> k (pure (Left Cardano.ImmutableBlockPointTipIsOrigin))
-                                              Left ChainDB.TargetNewerThanTip -> k (pure (Left Cardano.ImmutableBlockPointNotYetImmutable))
-                                              Right (RealPoint actualSlot actualHash) ->
-                                                k (pure . Right $ BlockPoint actualSlot (RawBlockHash $ toShortRawHash (Proxy @blk) actualHash))
-                                }
-                          }
-                    , Cardano.Diffusion.readUseBootstrapPeers = rnGetUseBootstrapPeers
-                    }
+            withLeiosFetchWorkers (getLeiosFetchKernel nodeKernel) $ do
+              rnNodeKernelHook registry nodeKernel
+              churnModeVar <- StrictSTM.newTVarIO (ChurnMode (Cardano.PraosFetchMode FetchModeDeadline))
+              churnMetrics <- newPeerMetric Diffusion.peerMetricsConfiguration
+              let consensusDiffusionArgs =
+                    Cardano.Diffusion.CardanoConsensusArguments
+                      { Cardano.Diffusion.churnModeVar
+                      , Cardano.Diffusion.churnMetrics
+                      , Cardano.Diffusion.ledgerPeersAPI =
+                          LedgerPeersConsensusInterface
+                            { lpGetLatestSlot = getImmTipSlot nodeKernel
+                            , lpGetLedgerPeers = fromMaybe [] <$> getPeersFromCurrentLedger nodeKernel (const True)
+                            , lpExtraAPI =
+                                Cardano.LedgerPeersConsensusInterface
+                                  { Cardano.readFetchMode = getFetchMode nodeKernel
+                                  , Cardano.getLedgerStateJudgement = GSM.gsmStateToLedgerJudgement <$> getGsmState nodeKernel
+                                  , Cardano.updateOutboundConnectionsState =
+                                      let varOcs = getOutboundConnectionsState nodeKernel
+                                       in \newOcs -> do
+                                            oldOcs <- readTVar varOcs
+                                            when (newOcs /= oldOcs) $ writeTVar varOcs newOcs
+                                  , Cardano.getImmutableBlockPoint = \targetBlock k -> do
+                                      case targetBlock of
+                                        GenesisPoint -> k (pure (Left Cardano.ImmutableBlockPointGenesisPoint))
+                                        (BlockPoint targetSlot (RawBlockHash targetHash)) ->
+                                          case fromShortRawHash (Proxy @blk) targetHash of
+                                            -- TODO: eventually we want to return
+                                            -- a proper error value here, see
+                                            -- https://github.com/IntersectMBO/ouroboros-network/issues/5396
+                                            Nothing -> error "RawBlockHash size does not match the expected size for the HeaderHash of the block type"
+                                            Just targetHeaderHash -> do
+                                              let targetPoint = RealPoint targetSlot targetHeaderHash
+                                              ChainDB.waitForImmutableBlock (getChainDB nodeKernel) targetPoint >>= \case
+                                                Left ChainDB.TipIsOrigin -> k (pure (Left Cardano.ImmutableBlockPointTipIsOrigin))
+                                                Left ChainDB.TargetNewerThanTip -> k (pure (Left Cardano.ImmutableBlockPointNotYetImmutable))
+                                                Right (RealPoint actualSlot actualHash) ->
+                                                  k (pure . Right $ BlockPoint actualSlot (RawBlockHash $ toShortRawHash (Proxy @blk) actualHash))
+                                  }
+                            }
+                      , Cardano.Diffusion.readUseBootstrapPeers = rnGetUseBootstrapPeers
+                      }
 
-            stdGen <- StrictSTM.newTVarIO peerSelectionRng
-            let ntnApps =
-                  mkNodeToNodeApps
-                    ntnAppsRng
-                    rnTraceNTN
-                    llrnChainSyncIdleTimeout
-                    llrnGenesisConfig
-                    nodeKernelArgs
-                    nodeKernel
-                    churnMetrics
-                    encAddrNtN
-                    decAddrNtN
-                ntcApps = mkNodeToClientApps nodeKernelArgs nodeKernel
-                apps =
-                  mkDiffusionApplications
-                    stdGen
-                    consensusDiffusionArgs
-                    (miniProtocolParameters nodeKernelArgs)
-                    ntnApps
-                    ntcApps
-                    nodeKernel
+              stdGen <- StrictSTM.newTVarIO peerSelectionRng
+              let ntnApps =
+                    mkNodeToNodeApps
+                      ntnAppsRng
+                      rnTraceNTN
+                      llrnChainSyncIdleTimeout
+                      llrnGenesisConfig
+                      nodeKernelArgs
+                      nodeKernel
+                      churnMetrics
+                      encAddrNtN
+                      decAddrNtN
+                  ntcApps = mkNodeToClientApps nodeKernelArgs nodeKernel
+                  apps =
+                    mkDiffusionApplications
+                      stdGen
+                      consensusDiffusionArgs
+                      (miniProtocolParameters nodeKernelArgs)
+                      ntnApps
+                      ntcApps
+                      nodeKernel
 
-            llrnRunDataDiffusion nodeKernel consensusDiffusionArgs apps
+              llrnRunDataDiffusion nodeKernel consensusDiffusionArgs apps
  where
   (gsmAntiThunderingHerd, rng') = splitGen llrnRng
   (peerSelectionRng, rng'') = splitGen rng'
@@ -1090,8 +1103,6 @@ mkNodeKernelArgs ::
   (RunNode blk, IOLike m) =>
   ResourceRegistry m ->
   Diffusion.Salt ->
-  -- | Secret Leios transaction-cache salt, independent of the PRNGs below.
-  (Word64, Word64) ->
   StdGen ->
   StdGen ->
   TopLevelConfig blk ->
@@ -1103,6 +1114,7 @@ mkNodeKernelArgs ::
   (m GSM.GsmState -> HistoricityCheck m blk) ->
   ChainDB m blk ->
   LeiosDbHandle m ->
+  NodeLeiosTxCache m ->
   LeiosAcquisitions m ->
   STM m (NonEmpty (LeiosClaim, LeiosAnnouncement)) ->
   NominalDiffTime ->
@@ -1122,7 +1134,6 @@ mkNodeKernelArgs ::
 mkNodeKernelArgs
   registry
   bfcSalt
-  leiosTxCacheSalt
   gsmAntiThunderingHerd
   rng
   cfg
@@ -1134,6 +1145,7 @@ mkNodeKernelArgs
   chainSyncHistoricityCheck
   chainDB
   leiosDB
+  leiosTxCache
   leiosAcquisitions
   nextNewLeiosValidClaims
   maxCaughtUpAge
@@ -1165,6 +1177,7 @@ mkNodeKernelArgs
           , systemTime
           , chainDB
           , leiosDB
+          , leiosTxCache
           , initChainDB = nodeInitChainDB
           , chainSyncFutureCheck =
               InFutureCheck.realHeaderInFutureCheck maxClockSkew systemTime
@@ -1193,7 +1206,7 @@ mkNodeKernelArgs
           , leiosAcquisitions
           , nextNewLeiosValidClaims
           , leiosFetchRng = lfRng
-          , leiosTxCacheSalt
+          , leiosFetchConfig = defaultLeiosFetchStaticEnv
           , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
           , publicPeerSelectionStateVar
           , genesisArgs
@@ -1393,6 +1406,7 @@ stdLowLevelRunNodeArgsIO
       overBlockFetchConfiguration modifyBlockFetchConfiguration
         . modifyMempoolCapacityOverride
         . modifyLeiosAnnouncementAgeLimits
+        . maybe id (\config nka -> nka{leiosFetchConfig = config}) srnLeiosFetchConfig
      where
       modifyBlockFetchConfiguration =
         maybe
