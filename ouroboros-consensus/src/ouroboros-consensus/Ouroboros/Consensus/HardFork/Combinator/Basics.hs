@@ -476,11 +476,12 @@ injectHFCPerasEpochContextResolver =
           case resolver of
             PerasEpochContextResolverError err ->
               K $ PerasEpochContextResolverError err
-            PerasEpochContextResolver prevBoundedContext currBoundedContext ->
+            PerasEpochContextResolver prevBoundedContext currBoundedContext mbNextBoundedContext ->
               K $
                 PerasEpochContextResolver
                   (injectHFCBoundedPerasEpochContext . injectNS idx <$> prevBoundedContext)
                   (injectHFCBoundedPerasEpochContext . injectNS idx <$> currBoundedContext)
+                  (fmap (injectHFCBoundedPerasEpochContext . injectNS idx) <$> mbNextBoundedContext)
       )
 
 injectHFCValidatedPerasVote ::
