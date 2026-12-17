@@ -639,20 +639,20 @@ test_fetchedClosureSize = do
   (ctx0, notes) <- newContext
   modifyMVar_ (lfcOutstanding ctx0) (pure . recordReferencedPoint point (SJust onset))
   (ctx, bodies) <- withBodyAcquisitions ctx0
-  processLeiosBlock
-    ctx
-    peer
-    (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
-    (serialiseEndorserBlock eb)
-  _ <- awaitNotes notes 1
+  withBodyWorkers ctx $ do
+    processLeiosBlock ctx peer (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound) eb
+    void $ awaitNotes notes 1
   readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredFetched (SJust onset))])
 
 test_forgedClosureSize :: Assertion
 test_forgedClosureSize = do
   let (point, _eb, _txs) = fixture
-  (ctx0, _notes) <- newContext
+  (ctx0, notes) <- newContext
   (ctx, bodies) <- withBodyAcquisitions ctx0
-  acquireForgedEb ctx (fixtureElection point) fixtureForged
+  Receipts.withReceiptTasks (lfcReceiptTasks ctx) $ do
+    modifyMVar_ (lfcOutstanding ctx) (pure . markReceivingFromForge point)
+    submitFixtureForge ctx point (forgeLeiosEb minBound (fmap leiosTxBytes fixtureTxs))
+    void $ awaitNotes notes 2
   readTVarIO bodies >>= (@?= [(fixtureClosure, AcquiredForged)])
 
 assertNoBody :: LeiosPoint -> LeiosOutstanding peer -> Assertion

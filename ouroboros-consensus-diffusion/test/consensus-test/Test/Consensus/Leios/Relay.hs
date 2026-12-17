@@ -1050,7 +1050,7 @@ offersRelayedWhen beforeStart = runSimOrThrow $ do
         appendNotifyLog notifyLog (NotifyLog.NotifyAnnouncement anc) (RelativeTime 1000)
   next <- subscribeLeiosAcquisitions acquisitions
   let acquire = atomically $ do
-        emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000)
+        emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000 0 (AcquiredFetched SNothing))
         emitLeiosAcquisition acquisitions (AcquiredEbTxs somePoint)
   when beforeStart acquire
   withAsync (leiosOfferRelay next notifyLog) $ \_ -> do
@@ -1083,7 +1083,7 @@ offersAfterExpiry later staleAppend = runSimOrThrow $ do
     when later $ append (setAnnouncement someEbHash 1000 (forkLeiosBlock someAnnouncingBlock)) 10
     pruneNotifyLog notifyLog (RelativeTime 6)
     when staleAppend $ append someAnnouncingBlock 5
-    emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000)
+    emitLeiosAcquisition acquisitions (AcquiredEb somePoint 1000 0 (AcquiredFetched SNothing))
     emitLeiosAcquisition acquisitions (AcquiredEbTxs somePoint)
   withAsync (leiosOfferRelay next notifyLog) $ \_ -> do
     threadDelay 0.01
