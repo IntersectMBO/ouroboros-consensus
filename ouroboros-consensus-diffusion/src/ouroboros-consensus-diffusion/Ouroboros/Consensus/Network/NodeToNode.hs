@@ -572,7 +572,8 @@ mkHandlers
             objectDiffusionIdleTimeout
             (makePerasVotePoolReaderFromChainDB $ getChainDB)
             version
-      , hKeepAliveClient = \_version -> keepAliveClientWithRtt (Node.keepAliveClientTracer tracers) keepAliveRng
+      , hKeepAliveClient = \_version _controlMessageSTM _peer ->
+          keepAliveClientWithRtt (Node.keepAliveClientTracer tracers) keepAliveRng
       , hKeepAliveServer = \_version _peer -> keepAliveServer
       , hPeerSharingClient = \_version controlMessageSTM _peer -> peerSharingClient controlMessageSTM
       , hPeerSharingServer = \_version _peer -> peerSharingServer getPeerSharingAPI
@@ -1398,7 +1399,7 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
                 (KeepAliveInterval 10)
 
       ((), trailing) <-
-        bracketKeepAliveClientWithRtt (getKeepAliveRegistry kernel) them kacApp
+        bracketKeepAliveClientWithRtt (getKeepAliveRegistry kernel) them controlMessageSTM kacApp
       return (NoInitiatorResult, trailing)
 
   aKeepAliveServer ::

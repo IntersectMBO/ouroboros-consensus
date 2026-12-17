@@ -29,14 +29,13 @@ import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
 import qualified Data.Vector.Strict as V
 import Network.Mux.Timeout (withTimeoutSerial)
-import Network.TypedProtocol.Codec (AnyMessage (..), Codec, CodecF (..))
+import Network.TypedProtocol.Codec (AnyMessage (..), Codec)
 import Network.TypedProtocol.Driver (runPipelinedPeerWithDriver)
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
   , LeiosPoint (..)
   , LeiosTx (..)
   , Serialised (..)
-  , maxEndorserBlockBytesSize
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
   ( LeiosFetchClientPeerPipelined
@@ -72,8 +71,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   , Message (..)
   , SingLeiosFetch
   , TxsBitmap
-  , leiosBlockMessageOverhead
-  , maxLeiosTxsResponseBytesSize
   , timeLimitsLeiosFetch
   , txsBitmapToTxIndices
   )
@@ -98,8 +95,6 @@ import Ouroboros.Network.ControlMessage (ControlMessageSTM)
 import Ouroboros.Network.Driver.Limits (ProtocolSizeLimits, TraceSendRecv)
 import Ouroboros.Network.Driver.Progress
   ( MessageReceipt (receiptObservedAt)
-  , ProgressCodec (..)
-  , ProgressLimits (..)
   , ReceiveScope (..)
   , progressDriverWithLimits
   )
@@ -168,22 +163,18 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
           forall (st :: LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx).
           SingLeiosFetch st -> m (ReceiveScope m)
         scope _ = do
-          (key, attempt) <- atomically (R.receiverAttempt client)
-          let bound = case R.attemptWork attempt of
-                L.Body{} -> maxEndorserBlockBytesSize + leiosBlockMessageOverhead
-                L.Job{} -> maxLeiosTxsResponseBytesSize
-              req = R.attemptRequest attempt
+          (key, attempt) <- atomically $ do
+            captured <- R.receiverAttempt client
+            -- Retained input is local work too. Defer peer expiry until the
+            -- decoder either establishes the terminal receipt or needs more
+            -- channel input. This changes no absolute deadline or allowance.
+            R.publishInput client True
+            pure captured
+          let req = R.attemptRequest attempt
           pure
             ReceiveScope
-              { receiveLimits = ProgressLimits bound 0 0
-              , -- Retained input is local work too. Defer peer expiry until the
-                -- decoder either establishes the terminal receipt or needs more
-                -- channel input. This changes no absolute deadline or allowance.
-                receiveStarted = atomically (R.publishInput client True)
-              , receiveInputStarting = atomically (R.publishInput client True)
-              , receiveInput = \_ -> pure ()
-              , receiveAwaitInput = atomically (R.publishInput client False)
-              , receiveProgress = \_ -> throwIO R.MissingAttempt
+              { receivedChunk = atomically (R.publishInput client True)
+              , receiveAwaiting = atomically (R.publishInput client False)
               , receiveComplete = \receipt _ -> do
                   handlingAt <- getMonotonicTime
                   events <- atomically $ do
@@ -193,7 +184,7 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
                     handling <- A.transition rt key req FetchHandlerStarted handlingAt
                     pure [received, handling]
                   emitContextObservations ctx events
-              , receiveAbort = \_ -> atomically (R.publishInput client False)
+              , receiveFailed = \_ -> atomically (R.publishInput client False)
               }
         observe (AnyMessage msg) at = case msg of
           MsgLeiosBlockRequest{} -> sent at
@@ -220,17 +211,11 @@ runLeiosFetchClient tracer codec sizes ctx client peer channel = do
           let !captured = A.forceObservations events
           emitContextObservations ctx captured
     -- This policy consumes complete replies through the ordinary codec.
-    -- Ignore the general driver's element emitter: it adds no per-TX prefix
-    -- salvage.
     driver <-
       progressDriverWithLimits
         tracer
         timeoutFn
-        ProgressCodec
-          { progressEncode = encode codec
-          , progressDecode = \_emitter tok -> decode codec tok
-          }
-        BL.null
+        codec
         sizes
         timeLimitsLeiosFetch
         (fromIntegral maxLeiosFetchIngressBytes)
