@@ -49,6 +49,7 @@ import GHC.Generics (Generic)
 import GHC.Stack
 import NoThunks.Class (NoThunks)
 import Ouroboros.Consensus.Block
+import Ouroboros.Consensus.Committee.Types (PoolId)
 import Ouroboros.Consensus.HardFork.Combinator.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.AcrossEras
 import Ouroboros.Consensus.HardFork.Combinator.Basics
@@ -476,9 +477,10 @@ instance CanHardFork xs => LeiosProtocol (HardForkProtocol xs) where
       forall blk.
       SingleEraBlock blk =>
       (Maybe :.: WrapCanBeLeader) blk ->
-      K [LeiosSigningKey] blk
+      K [(Maybe PoolId, LeiosSigningKey)] blk
     getOne (Comp mCanBeLeader) =
-      K $ foldMap (getLeiosKeys (Proxy @(BlockProtocol blk)) . unwrapCanBeLeader) mCanBeLeader
+      K $
+        foldMap (getLeiosKeys (Proxy @(BlockProtocol blk)) . unwrapCanBeLeader) mCanBeLeader
   validateLeiosAnnouncement = validateAnnouncement
   leiosAnnouncementToCertify = announcementToCertify
   getLeiosLedgerView _proxy view =

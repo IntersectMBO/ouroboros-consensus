@@ -19,6 +19,7 @@ module Ouroboros.Consensus.Committee.Crypto.BLS
   , KeyScope
   , PrivateKey (privateKeyScope)
   , rawDeserialisePrivateKey
+  , privateKeyFromSignKeyDSIGN
   , rawSerialisePrivateKey
   , coercePrivateKey
   , derivePublicKey
@@ -113,6 +114,20 @@ rawDeserialisePrivateKey scope bs = do
       { unPrivateKey = key
       , privateKeyScope = scope
       }
+
+-- | Wrap already-typed BLS signing-key material without serialising it.
+--
+-- This is intentionally the only safe way to construct a private key from
+-- in-memory 'SignKeyDSIGN' material; the 'PrivateKey' constructor stays hidden.
+privateKeyFromSignKeyDSIGN ::
+  KeyScope ->
+  SignKeyDSIGN BLS12381MinSigDSIGN ->
+  PrivateKey r
+privateKeyFromSignKeyDSIGN scope key =
+  PrivateKey
+    { unPrivateKey = key
+    , privateKeyScope = scope
+    }
 
 rawSerialisePrivateKey ::
   PrivateKey r ->
