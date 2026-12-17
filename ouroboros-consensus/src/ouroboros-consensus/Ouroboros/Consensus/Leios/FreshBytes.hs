@@ -35,6 +35,7 @@ import Cardano.Slotting.Slot (SlotNo, WithOrigin (..))
 import Control.Monad (when)
 import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Time.Clock (NominalDiffTime)
+import Data.Word (Word64)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (RelativeTime, diffRelTime)
 import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..))
 import Ouroboros.Consensus.Leios.Protocol (LeiosLedgerView (..), LeiosProtocol (..))
@@ -52,7 +53,7 @@ freshWindow = 20
 -- | The window, the counter and the newest adopted slot it has considered.
 data FreshBytes m = FreshBytes
   { fbWindow :: !NominalDiffTime
-  , fbBytes :: !(StrictTVar m Int)
+  , fbBytes :: !(StrictTVar m Word64)
   , fbLastSlot :: !(StrictTVar m (WithOrigin SlotNo))
   }
 
@@ -62,7 +63,7 @@ data FreshBytes m = FreshBytes
 newFreshBytes :: IOLike m => NominalDiffTime -> WithOrigin SlotNo -> m (FreshBytes m)
 newFreshBytes fbWindow tip = FreshBytes fbWindow <$> newTVarIO 0 <*> newTVarIO tip
 
-readFreshBytes :: IOLike m => FreshBytes m -> STM m Int
+readFreshBytes :: IOLike m => FreshBytes m -> STM m Word64
 readFreshBytes = readTVar . fbBytes
 
 -- | The bytes a newly adopted chain adds, and the newest slot considered after
@@ -94,7 +95,7 @@ addAdopted FreshBytes{fbWindow, fbBytes, fbLastSlot} chain = do
   lastSlot <- readTVar fbLastSlot
   let (n, lastSlot') = adoptedBytes fbWindow lastSlot chain
   when (lastSlot' /= lastSlot) $ writeTVar fbLastSlot lastSlot'
-  when (n > 0) $ modifyTVar fbBytes (+ n)
+  when (n > 0) $ modifyTVar fbBytes (+ fromIntegral n)
 
 -- | What an endorser block's closure adds when the node first holds the
 -- body, at @now@: all of its bytes if the node forged it, or if an
@@ -120,7 +121,7 @@ closureCredit window now from bytes
 
 -- | Add bytes; only a change is written.
 addFresh :: IOLike m => FreshBytes m -> Int -> STM m ()
-addFresh FreshBytes{fbBytes} n = when (n > 0) $ modifyTVar fbBytes (+ n)
+addFresh FreshBytes{fbBytes} n = when (n > 0) $ modifyTVar fbBytes (+ fromIntegral n)
 
 -- | The fragment's blocks newest first, lazily, so a walk that stops early
 -- (as 'adoptedBytes' does at the first block past the window) never builds

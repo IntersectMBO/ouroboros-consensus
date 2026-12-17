@@ -314,7 +314,7 @@ data NodeKernel m addrNTN addrNTC blk = NodeKernel
   , getTxSubmissionConfig :: NodeToNodeVersion -> TxSubmissionConfig
   -- ^ The tx-submission configuration of a connection, by its negotiated
   -- version.
-  , getFreshBytes :: STM m Int
+  , getFreshBytes :: STM m Word64
   -- ^ The bytes the chain has freshly announced (see
   -- 'Ouroboros.Consensus.Leios.FreshBytes'), read by diffusion's egress credit.
   , getFreshMaxBytes :: STM m Int

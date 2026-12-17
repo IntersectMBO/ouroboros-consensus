@@ -1252,4 +1252,4 @@ prop_closureFreshBytes closures =
       pure (closureCredit freshWindow at from n)
     threadDelay 0.001
     got <- atomically $ getFreshBytes (nodeKernel node)
-    pure $ counterexample (show credits) (got === sum credits)
+    pure $ counterexample (show credits) (got === fromIntegral (sum credits))

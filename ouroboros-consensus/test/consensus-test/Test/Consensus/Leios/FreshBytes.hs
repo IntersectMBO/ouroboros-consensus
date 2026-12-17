@@ -142,7 +142,7 @@ prop_counter h@(History w _ _) =
         fb <- newFreshBytes w Origin
         for_ handed $ atomically . addAdopted fb
         atomically (readFreshBytes fb)
-   in got === expected
+   in got === fromIntegral expected
 
 -- | A fragment of this many blocks, anchored this many blocks into a chain
 -- (zero: at genesis), so the anchor is sometimes a block and the fragment is
