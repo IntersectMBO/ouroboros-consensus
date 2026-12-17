@@ -95,12 +95,8 @@ import Ouroboros.Consensus.HardFork.Combinator.State.Types
 import Ouroboros.Consensus.HardFork.Combinator.Translation
 import Ouroboros.Consensus.HardFork.History
   ( Bound (..)
-  , EpochToPerasRoundInfo
-  , EraIndexed
   , EraParams
   , SafeZone (..)
-  , eraIndexedToNS
-  , forgetEraIndex
   )
 import qualified Ouroboros.Consensus.HardFork.History as History
 import Ouroboros.Consensus.HeaderValidation
@@ -450,13 +446,6 @@ instance
   CanHardFork xs =>
   StateSupportsPerasEpochContext (HardForkBlock xs)
   where
-  type
-    MaybeEraIndexedEpochToPerasRoundInfo (HardForkBlock xs) =
-      EraIndexed xs EpochToPerasRoundInfo
-
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = id
-
   mkPerasParamsFromLedger cfg (HardForkLedgerState st) =
     derivePerasParamsFromLedger
       (State.epochInfoLedger cfg st)
@@ -495,34 +484,20 @@ instance
           $ Match.matchNS
             (projectTickedLedgerState tickedLedgerState)
             (projectTickedHeaderState tickedHeaderState)
-      -- Check that the epoch-to-round info belongs to that same era too
-      nsEraInfoLedgerStateHeaderState <-
-        first
-          ( \_mismatch ->
-              "mkBoundedPerasEpochContextFromTickedState for HFC block: the "
-                ++ "epoch-to-round info and the (ledger state, header state) "
-                ++ "belong to different eras"
-          )
-          $ Match.matchNS
-            (eraIndexedToNS epochToPerasRoundInfo)
-            nsLedgerStateHeaderState
       -- Dispatch to the era-specific implementation
       fmap injectHFCBoundedPerasEpochContext
         . hsequence'
         . hcmap
           proxySingle
-          ( \( Pair
-                 (K epochToPerasRoundInfo')
-                 (Pair (FlipTickedLedgerState tickedLedgerState') (Comp tickedHeaderState'))
-               ) ->
-                Comp $
-                  mkBoundedPerasEpochContextFromTickedState
-                    epochToPerasRoundInfo'
-                    (castPerasParams params) -- See note below about 'PerasParams'.
-                    tickedLedgerState'
-                    tickedHeaderState'
+          ( \(Pair (FlipTickedLedgerState tickedLedgerState') (Comp tickedHeaderState')) ->
+              Comp $
+                mkBoundedPerasEpochContextFromTickedState
+                  epochToPerasRoundInfo
+                  (castPerasParams params) -- See note below about 'PerasParams'.
+                  tickedLedgerState'
+                  tickedHeaderState'
           )
-        $ nsEraInfoLedgerStateHeaderState
+        $ nsLedgerStateHeaderState
      where
       -- Project the ticked ledger state of the current era.
       projectTickedLedgerState =
@@ -560,31 +535,20 @@ instance
           $ Match.matchNS
             (projectLedgerState ledgerState)
             (projectHeaderState headerState)
-      -- Check that the epoch-to-round info belongs to that same era too
-      nsEraInfoLedgerStateHeaderState <-
-        first
-          ( \_mismatch ->
-              "mkBoundedPerasEpochContextFromUntickedState for HFC block: the "
-                ++ "epoch-to-round info and the (ledger state, header state) "
-                ++ "belong to different eras"
-          )
-          $ Match.matchNS
-            (eraIndexedToNS epochToPerasRoundInfo)
-            nsLedgerStateHeaderState
       -- Dispatch to the era-specific implementation
       fmap injectHFCBoundedPerasEpochContext
         . hsequence'
         . hcmap
           proxySingle
-          ( \(Pair (K epochToPerasRoundInfo') (Pair (Flip ledgerState') headerState')) ->
+          ( \(Pair (Flip ledgerState') headerState') ->
               Comp $
                 mkBoundedPerasEpochContextFromUntickedState
-                  epochToPerasRoundInfo'
+                  epochToPerasRoundInfo
                   (castPerasParams params) -- See note below about 'PerasParams'.
                   ledgerState'
                   headerState'
           )
-        $ nsEraInfoLedgerStateHeaderState
+        $ nsLedgerStateHeaderState
      where
       -- Project the ledger state of the current era.
       projectLedgerState =

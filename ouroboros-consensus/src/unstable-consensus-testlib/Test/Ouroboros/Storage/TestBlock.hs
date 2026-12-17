@@ -103,7 +103,6 @@ import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.Abstract
   ( ImmutableEraParams (immutableEraParams)
   )
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HardFork.History.EraParams
   ( EraParams (eraGenesisWin)
@@ -764,9 +763,6 @@ instance HasHardForkHistory TestBlock where
 -- distibution and on-chain parameters are defined using mocked up values that
 -- are sufficiently well defined for our current testing purposes.
 instance StateSupportsPerasEpochContext TestBlock where
-  type MaybeEraIndexedEpochToPerasRoundInfo TestBlock = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
