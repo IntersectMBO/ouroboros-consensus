@@ -351,7 +351,7 @@ injectInitialExtLedgerState cfg extLedgerState0 =
     PerasState
       { perasEpochContextResolver =
           initPerasEpochContextResolverFromUntickedState
-            (configLedger cfg)
+            cfg
             (forgetLedgerTables targetEraLedgerState)
             targetEraHeaderState
       , latestPerasCertOnChainRound =

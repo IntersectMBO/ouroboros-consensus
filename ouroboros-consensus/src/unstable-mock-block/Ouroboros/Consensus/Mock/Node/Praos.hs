@@ -38,29 +38,30 @@ protocolInfoPraos ::
   PraosEvolvingStake ->
   ProtocolInfo MockPraosBlock
 protocolInfoPraos numCoreNodes nid params eraParams eta0 evolvingStakeDist =
-  let ledgerConfig = SimpleLedgerConfig addrDist eraParams defaultMockConfig
+  let topLevelConfig =
+        TopLevelConfig
+          { topLevelConfigProtocol =
+              PraosConfig
+                { praosParams = params
+                , praosSignKeyVRF = signKeyVRF nid
+                , praosInitialEta = eta0
+                , praosInitialStake = genesisStakeDist addrDist
+                , praosEvolvingStake = evolvingStakeDist
+                , praosVerKeys = verKeys
+                }
+          , topLevelConfigLedger = SimpleLedgerConfig addrDist eraParams defaultMockConfig
+          , topLevelConfigBlock = SimpleBlockConfig
+          , topLevelConfigCodec = SimpleCodecConfig
+          , topLevelConfigStorage = SimpleStorageConfig (praosSecurityParam params)
+          , topLevelConfigCheckpoints = emptyCheckpointsMap
+          }
    in ProtocolInfo
         { pInfoConfig =
-            TopLevelConfig
-              { topLevelConfigProtocol =
-                  PraosConfig
-                    { praosParams = params
-                    , praosSignKeyVRF = signKeyVRF nid
-                    , praosInitialEta = eta0
-                    , praosInitialStake = genesisStakeDist addrDist
-                    , praosEvolvingStake = evolvingStakeDist
-                    , praosVerKeys = verKeys
-                    }
-              , topLevelConfigLedger = ledgerConfig
-              , topLevelConfigBlock = SimpleBlockConfig
-              , topLevelConfigCodec = SimpleCodecConfig
-              , topLevelConfigStorage = SimpleStorageConfig (praosSecurityParam params)
-              , topLevelConfigCheckpoints = emptyCheckpointsMap
-              }
+            topLevelConfig
         , pInfoInitLedger =
             let ledgerState = genesisSimpleLedgerState addrDist
                 headerState = genesisHeaderState (PraosChainDepState [])
-                perasState = initPerasState ledgerConfig ledgerState headerState
+                perasState = initPerasState topLevelConfig ledgerState headerState
              in ExtLedgerState
                   { ledgerState
                   , headerState

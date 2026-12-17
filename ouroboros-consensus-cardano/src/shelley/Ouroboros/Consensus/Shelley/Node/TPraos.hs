@@ -202,7 +202,7 @@ protocolInfoTPraosShelleyBased
     assertWithMsg (validateGenesis genesis) $ do
       ledgerState <- mkInitLedgerState
       let headerState = genesisHeaderState initChainDepState
-      let perasState = initPerasState ledgerConfig ledgerState headerState
+      let perasState = initPerasState topLevelConfig ledgerState headerState
       let initExtLedgerState =
             ExtLedgerState
               { ledgerState

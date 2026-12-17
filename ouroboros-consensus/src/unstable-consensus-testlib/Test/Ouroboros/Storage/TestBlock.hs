@@ -795,11 +795,11 @@ instance InspectLedger TestBlock
 testInitLedger :: LedgerState TestBlock EmptyMK
 testInitLedger = TestLedger GenesisPoint GenesisHash Nothing
 
-testInitExtLedger :: LedgerConfig TestBlock -> ExtLedgerState TestBlock EmptyMK
-testInitExtLedger ledgerConfig =
+testInitExtLedger :: TopLevelConfig TestBlock -> ExtLedgerState TestBlock EmptyMK
+testInitExtLedger topLevelConfig =
   let ledgerState = testInitLedger
       headerState = genesisHeaderState ()
-      perasState = initPerasState ledgerConfig ledgerState headerState
+      perasState = initPerasState topLevelConfig ledgerState headerState
    in ExtLedgerState
         { ledgerState
         , headerState
