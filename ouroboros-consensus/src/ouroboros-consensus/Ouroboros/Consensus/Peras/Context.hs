@@ -2,6 +2,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
@@ -30,7 +31,7 @@ module Ouroboros.Consensus.Peras.Context
   , perasEpochContextResolverBounds
   , PerasEpochContextResolverHandle (..)
   , mockPerasEpochContextResolverHandle
-  , withResolvedRoundNo
+  , resolveRoundNoWithHandle
   , verifyPerasVoteWithHandle
   , verifyPerasCertWithHandle
   , forgePerasVoteIfEligibleWithHandle
@@ -73,6 +74,7 @@ import Data.Maybe.Strict (StrictMaybe (..), fromSMaybe, strictMaybeToMaybe)
 import Data.Typeable (Typeable)
 import Data.Word (Word64, Word8)
 import GHC.Generics (Generic)
+import NoThunks.Class (NoThunks, OnlyCheckWhnfNamed (..))
 import Ouroboros.Consensus.Block.Abstract
   ( BlockProtocol
   , EpochNo (..)
@@ -139,12 +141,8 @@ import Ouroboros.Consensus.Storage.Serialisation
   )
 import Ouroboros.Consensus.Util.CBOR (decodeStrictMaybe, encodeStrictMaybe)
 import Ouroboros.Consensus.Util.IOLike
-  ( IOLike
-  , MonadSTM
+  ( MonadSTM
   , MonadThrow
-  , NoThunks (..)
-  , newTVarIO
-  , readTVar
   , throwSTM
   )
 
@@ -448,47 +446,36 @@ newtype PerasEpochContextResolverHandle m blk
   = PerasEpochContextResolverHandle
   { getPerasEpochContextResolver :: STM m (PerasEpochContextResolver blk)
   }
+  deriving
+    NoThunks
+    via OnlyCheckWhnfNamed "PerasEpochContextResolverHandle" (PerasEpochContextResolverHandle m blk)
 
 -- | A mocked 'PerasEpochContextResolverHandle' that always succeeds by
 -- resolving every round number to a fixed given (fixed) 'PerasEpochContext'.
 mockPerasEpochContextResolverHandle ::
-  ( IOLike m
-  , NoThunks (PerasEpochContext blk)
-  ) =>
+  MonadSTM m =>
   PerasEpochContext blk ->
-  m (PerasEpochContextResolverHandle m blk)
+  PerasEpochContextResolverHandle m blk
 mockPerasEpochContextResolverHandle context = do
-  resolverVar <-
-    newTVarIO
-      ( PerasEpochContextResolver
+  let resolver =
+        PerasEpochContextResolver
           NoPerasEnabled
           (PerasEnabled (BoundedPerasEpochContext minBound maxBound context))
           SNothing
-      )
-  pure $ PerasEpochContextResolverHandle (readTVar resolverVar)
+   in PerasEpochContextResolverHandle (pure resolver)
 
--- | Helper to resolve the epoch context for a given round a pass it to a
--- continuation for further processing.
---
--- NOTE: this function will throw an STM exception if round number cannot be
--- resolved, or if the continuation fails.
-withResolvedRoundNo ::
-  ( MonadSTM m
-  , MonadThrow (STM m)
-  , Exception err
-  ) =>
+-- | Resolve the epoch context for a given round number using a
+-- 'PerasEpochContextResolverHandle'. Returns either an error indicating that
+-- the context could not be found for the round, or the resolved
+-- 'PerasEpochContext'.
+resolveRoundNoWithHandle ::
+  MonadSTM m =>
   PerasEpochContextResolverHandle m blk ->
   PerasRoundNo ->
-  (PerasEpochContext blk -> Either err a) ->
-  STM m a
-withResolvedRoundNo handle roundNo k = do
+  STM m (Either PerasEpochContextNotFoundForRound (PerasEpochContext blk))
+resolveRoundNoWithHandle handle roundNo = do
   resolver <- getPerasEpochContextResolver handle
-  case resolveRoundNo resolver roundNo of
-    Left err -> throwSTM err
-    Right context ->
-      case k context of
-        Left err -> throwSTM err
-        Right a -> pure a
+  pure $ resolveRoundNo resolver roundNo
 
 -- | Like 'verifyPerasVote', but using a 'PerasEpochContextResolverHandle' to
 -- resolve the epoch context for the round number of the given vote.
@@ -501,8 +488,10 @@ verifyPerasVoteWithHandle ::
   PerasVote blk ->
   STM m (ValidatedPerasVote blk)
 verifyPerasVoteWithHandle handle vote =
-  withResolvedRoundNo handle (getPerasVoteRound vote) $ \context ->
-    verifyPerasVote context vote
+  resolveRoundNoWithHandle handle (getPerasVoteRound vote)
+    >>= ( either throwSTM $ \context ->
+            either throwSTM pure $ verifyPerasVote context vote
+        )
 
 -- | Like 'verifyPerasCert', but using a 'PerasEpochContextResolverHandle' to
 -- resolve the epoch context for the round number of the given certificate.
@@ -515,8 +504,10 @@ verifyPerasCertWithHandle ::
   PerasCert blk ->
   STM m (ValidatedPerasCert blk)
 verifyPerasCertWithHandle handle cert =
-  withResolvedRoundNo handle (getPerasCertRound cert) $ \context ->
-    verifyPerasCert context cert
+  resolveRoundNoWithHandle handle (getPerasCertRound cert)
+    >>= ( either throwSTM $ \context ->
+            either throwSTM pure $ verifyPerasCert context cert
+        )
 
 -- | Like 'forgePerasVoteIfEligible', but using a
 -- 'PerasEpochContextResolverHandle' to resolve the epoch context for the given
@@ -533,8 +524,10 @@ forgePerasVoteIfEligibleWithHandle ::
   Point blk ->
   STM m (Maybe (ValidatedPerasVote blk))
 forgePerasVoteIfEligibleWithHandle handle poolId privateKey roundNo point =
-  withResolvedRoundNo handle roundNo $ \context ->
-    forgePerasVoteIfEligible context poolId privateKey roundNo point
+  resolveRoundNoWithHandle handle roundNo
+    >>= ( either throwSTM $ \context ->
+            either throwSTM pure $ forgePerasVoteIfEligible context poolId privateKey roundNo point
+        )
 
 -- * Extracting and resolving Peras epoch contexts from the node state
 

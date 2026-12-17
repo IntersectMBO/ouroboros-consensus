@@ -30,9 +30,6 @@ module Ouroboros.Consensus.Ledger.Extended
   , encodeDiskExtLedgerState
   , encodeExtLedgerState
 
-    -- * Peras epoch context resolver helpers
-  , mkPerasEpochContextResolverHandle
-
     -- * Type family instances
   , LedgerTables (..)
   , Ticked (..)
@@ -79,14 +76,12 @@ import Ouroboros.Consensus.Leios.Cert (LeiosCertRejection)
 import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextNotFoundForRound
   , PerasEpochContextResolver (..)
-  , PerasEpochContextResolverHandle (..)
   , StateSupportsPerasEpochContext (..)
   , preparePerasEpochContextForNextEpochIfWithinStabWin
   , resolveRoundNo
   )
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.Serialisation
-import Ouroboros.Consensus.Util.IOLike (MonadSTM (STM))
 import Ouroboros.Consensus.Util.IndexedMemPack
 
 {-------------------------------------------------------------------------------
@@ -167,16 +162,6 @@ instance
 
 instance IsLedger LedgerState blk => GetTip (ExtLedgerState blk) where
   getTip = castPoint . getTip . ledgerState
-
-mkPerasEpochContextResolverHandle ::
-  MonadSTM m =>
-  STM m (ExtLedgerState blk mk) ->
-  PerasEpochContextResolverHandle m blk
-mkPerasEpochContextResolverHandle getLedgerStateSTM =
-  PerasEpochContextResolverHandle $
-    perasEpochContextResolver
-      . perasState
-      <$> getLedgerStateSTM
 
 {-------------------------------------------------------------------------------
   The extended ledger configuration
@@ -383,15 +368,26 @@ extractAndValidatePerasCertFromBlock perasResolver blk = do
       . except
       . getPerasCertInBlock
 
+  -- Here we are using the resolver of the volatile ExtLedgerState to validate
+  -- the Peras certificate. This means that the prepared next epoch context in
+  -- the resolver (if any) cannot be trusted, because we are not sure if the
+  -- immutable tip is already within the stabilisation window or not.
+  -- Fortunately, it should be impossible for a cert from the future to appear
+  -- in a block.
+  -- Still, as a precaution, we restrict the resolver slightly
   resolveRoundNoOrFail =
     withExcept ExtValidationErrorPerasEpochContextResolver
       . except
-      . resolveRoundNo perasResolver
+      . resolveRoundNo (forgetPreparedNextEpochContext perasResolver)
 
   verifyPerasCertOrFail context =
     withExcept ExtValidationErrorPerasCertInBlock
       . except
       . verifyPerasCert context
+
+  forgetPreparedNextEpochContext (PerasEpochContextResolver prev curr (SJust _next)) =
+    PerasEpochContextResolver prev curr SNothing
+  forgetPreparedNextEpochContext resolver = resolver
 
 instance
   ( GetBlockKeySets blk
