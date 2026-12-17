@@ -35,6 +35,18 @@
 --     representable state). This module specifies the STRICT order; the
 --     implementation-faithful variant would split 'Phase' into independent
 --     body/closure flags gated only on 'announced'.
+--
+-- Purely generic, like TypedProtocol.agda: 'module With' is the whole file's
+-- content, parameterized down to the PRIMITIVES an announcement carries
+-- (slot, issuer, the endorser block it names, its own identity) rather than
+-- the composite 'ElectionId'/'Point' -- those are DERIVED once, inside, so
+-- every instantiation gets them automatically and consistently (no
+-- per-instantiation 'ElectionId = Slot × Issuer' boilerplate to duplicate or
+-- drift out of sync). Nothing here is instantiated by default -- the only
+-- instantiation lives in HonestProtocol/Example.agda, with computable
+-- stand-ins for everything. A later, Haskell-faithful (abstract)
+-- instantiation would live in its own file, e.g. a future top-level
+-- 'LeiosNotify.agda'.
 module Leios.LeiosNotify.HonestProtocol where
 
 open import Data.List.Base using (List; []; _∷_; map)
@@ -56,56 +68,82 @@ open import Relation.Nullary using (Dec; yes; no)
 open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl)
 
 open import Leios.Constants using (leiosNotifyMaxVotesPerMessage)
-open import Leios.Messages using (Point; mkPoint; ByteSize; Slot; Hash)
+open import Leios.Messages using (ByteSize; Slot)
 import Leios.Protocol as Protocol
-open Protocol using (done; _⨾_)
+open Protocol using (done; _⨾_; fail)
 import Leios.LeiosNotify.TypedProtocol
-open Leios.LeiosNotify.TypedProtocol using (Announcement; Vote)
 
-------------------------------------------------------------------------
--- The semantic environment: spent elections, and per-point phases
-
--- Membership is stdlib's propositional _∈_ (Any (x ≡_)). What stdlib lacks
--- is the in-place list update at a membership position (its updateAt wants a
--- Fin index); defining it structurally over the proof keeps the All lemmas
--- two-liners.
-update : {A : Set} {x : A} {xs : List A} → x ∈ xs → A → List A
-update {xs = _ ∷ rest} (here _) y = y ∷ rest
-update {xs = z ∷ _} (there m) y = z ∷ update m y
-
--- Everything below is parameterized over the announcement/election/point/
--- vote types PLUS decidable equality on each (except Vote, needed only to
--- instantiate the matching TypedProtocol instantiation for 'lift' below) --
--- mirroring 'Eq anc' on Announcements.hs's 'insert', 'Ord ElectionId' on its
+-- Everything is parameterized down to what an announcement actually, and
+-- irreducibly, carries: who issued it, which slot its election proof spends,
+-- the endorser block it names, and its own identity (the ranking block it
+-- IS, i.e. its own hash -- e.g. what Votes' "announcing_rb_hash" would
+-- refer to). 'ElectionId'/'Point' are DERIVED from these below, not
+-- independent parameters, so they cannot drift out of sync with what an
+-- announcement actually carries, and no instantiation has to re-derive them
+-- by hand. Decidable equality is needed on 'Issuer'/'EndorserBlockHash'/
+-- 'RankingBlockHash' (mirroring 'Ord ElectionId' on Announcements.hs's
 -- 'Strict.Map' key, and 'Eq Point'/'Ord Point' wherever the real
--- implementation keys a Map/Set by Point (e.g. LeiosFetch.Decision's offer
--- tracking). A theorem proved here holds for ANY such instantiation; the
--- 'Spec' instantiation below plugs in the actual (abstract)
--- Announcement/ElectionId/Point/Vote used by the rest of this file, while a
--- fully concrete instantiation (see HonestProtocol/Example.agda) lets a
--- trace be written down directly and checked by 'refl', since there EVERY
--- decidable-equality parameter actually computes instead of being an opaque
--- postulate -- including Point's, which is why Point is a parameter here
--- rather than fixed to the real 'Leios.Messages.Point': fixing it would
--- leave a concrete instantiation stuck on '_≟-Point_' the moment 'ebState'
--- is touched, exactly as abstract a postulate as Announcement/ElectionId
--- would be without this genericity.
-module WithAnnouncements
+-- implementation keys a Map/Set by Point) -- NOT structurally on the whole
+-- 'Announcement', since the real 'Eq AnnouncingHeader' instance
+-- (Client/Announcements/Validation.hs) never compares announcements
+-- field-by-field either: it reduces entirely to 'headerHash (ancHeader a)
+-- == headerHash (ancHeader b)', i.e. 'RankingBlockHash' equality, which is
+-- what 'announcementRankingBlock' exposes here. A theorem proved
+-- here holds for ANY such instantiation; a fully concrete one (see
+-- HonestProtocol/Example.agda) lets a trace be written down directly and
+-- checked by 'refl', since there every decidable-equality parameter
+-- actually computes instead of being an opaque postulate.
+module With
   (Announcement : Set)
-  (ElectionId : Set)
-  (Point : Set)
+  (Issuer : Set)
+  (EndorserBlockHash : Set)
+  (RankingBlockHash : Set)
   (Vote : Set)
-  (announcementElectionId : Announcement → ElectionId)
-  (announcementPoint : Announcement → Point)
-  (_≟-Announcement_ : (a b : Announcement) → Dec (a ≡ b))
-  (_≟-ElectionId_ : (a b : ElectionId) → Dec (a ≡ b))
-  (_≟-Point_ : (p q : Point) → Dec (p ≡ q))
+  (announcementSlot : Announcement → Slot)
+  (announcementIssuer : Announcement → Issuer)
+  (announcementEndorserBlock : Announcement → EndorserBlockHash)
+  (announcementRankingBlock : Announcement → RankingBlockHash)
+  (_≟-RankingBlockHash_ : (a b : RankingBlockHash) → Dec (a ≡ b))
+  (_≟-Issuer_ : (a b : Issuer) → Dec (a ≡ b))
+  (_≟-EndorserBlockHash_ : (a b : EndorserBlockHash) → Dec (a ≡ b))
   where
 
   -- The matching TypedProtocol instantiation for THIS (Announcement, Vote,
-  -- Point) triple -- both 'Msg's own type (paired with 'Typed.State') and
-  -- 'lift'/'liftMsg' (bridging from 'Typed.Msg'/'Typed.Trace') need it.
-  module Typed = Leios.LeiosNotify.TypedProtocol.WithAnnouncement Announcement Vote Point
+  -- EndorserBlockHash) triple -- both 'Msg's own type (paired with
+  -- 'Typed.State') and 'lift'/'liftMsg' (bridging from 'Typed.Msg'/
+  -- 'Typed.Trace') need it; 'Point' is reused from it directly (see below),
+  -- rather than re-derived, so the two are guaranteed to agree.
+  module Typed = Leios.LeiosNotify.TypedProtocol.With Announcement Vote EndorserBlockHash
+
+  -- ElectionId = (slot, electee): Announcements.hs's 'inSlot' ("'ElectionId'
+  -- orders slot-first, so those elections are a contiguous range").
+  ElectionId : Set
+  ElectionId = Slot × Issuer
+
+  announcementElectionId : Announcement → ElectionId
+  announcementElectionId ann = announcementSlot ann , announcementIssuer ann
+
+  -- Mirrors 'Ord ElectionId' on Announcements.hs's 'Strict.Map' key
+  -- (decidable equality is all the ordering this module needs); the slot's
+  -- piece is free since Slot = ℕ, so only Issuer's needs its own parameter.
+  _≟-ElectionId_ : (a b : ElectionId) → Dec (a ≡ b)
+  _≟-ElectionId_ = ≡-dec _≟_ _≟-Issuer_
+
+  -- Point = [slotno, eb_hash] (Leios.Messages's CDDL comment) -- literally
+  -- 'Typed.Point', not re-derived, so 'ebState' (keyed by this Point) and
+  -- 'Typed.Msg's offer/txs-offer payloads (keyed by Typed's own Point) are
+  -- the SAME type by construction.
+  Point : Set
+  Point = Typed.Point
+
+  announcementPoint : Announcement → Point
+  announcementPoint ann = announcementSlot ann , announcementEndorserBlock ann
+
+  _≟-Point_ : (p q : Point) → Dec (p ≡ q)
+  _≟-Point_ = ≡-dec _≟_ _≟-EndorserBlockHash_
+
+  ------------------------------------------------------------------------
+  -- The semantic environment: spent elections, and per-point phases
 
   -- Per-point offer lifecycle.
   data Phase : Set where
@@ -150,7 +188,9 @@ module WithAnnouncements
   -- relation: 'nothing' is a repeat (ErrRepeat) or a third (ErrThird), both
   -- rejections with nowhere further to record either. 'go' walks the
   -- assoc-list to find (or not find) this announcement's election bucket,
-  -- and also advances 'ebState' via 'insertAnnouncedPoint'.
+  -- and also advances 'ebState' via 'insertAnnouncedPoint'. The repeat check
+  -- compares 'announcementRankingBlock', not the whole announcement, to
+  -- match 'Eq AnnouncingHeader's header-hash-only comparison.
   insertAnnouncement : Announcement → State → Maybe State
   insertAnnouncement ann st =
     Maybe.map
@@ -161,7 +201,8 @@ module WithAnnouncements
       (go (State.announceState st))
    where
     upd : SeenAnnouncements → Maybe SeenAnnouncements
-    upd (oneAnnouncement x) with ann ≟-Announcement x
+    upd (oneAnnouncement x)
+      with announcementRankingBlock ann ≟-RankingBlockHash announcementRankingBlock x
     ... | yes _ = nothing                         -- ErrRepeat
     ... | no _ = just (twoAnnouncements x ann)     -- equivocation evidence
     upd (twoAnnouncements _ _) = nothing            -- ErrThird
@@ -230,8 +271,34 @@ module WithAnnouncements
       insertTxsOffer p st ≡ just st' →
       Msg (Typed.StBusy , st) (Typed.StIdle , st')
 
+  -- 'insertAnnouncement'/'insertOffer'/'insertTxsOffer' don't yet
+  -- distinguish WHY they reject (ErrRepeat vs ErrThird, wrong phase vs never
+  -- announced, ...) -- they all collapse to 'nothing'. But 'fail' can still
+  -- name WHAT was rejected: a 'Honest.Msg' can't represent a failed attempt
+  -- (that's exactly what its precondition rules out), so 'RejectedMessage'
+  -- instead carries the UNREFINED 'Typed.Msg' that was actually sent --
+  -- whatever a wire log would show, regardless of whether it was accepted.
+  -- '{source target}' are implicit: Agda infers them from the attempted
+  -- message's own type at each use site.
+  record RejectedMessage : Set where
+    constructor rejected
+    field
+      {source target} : Typed.State
+      attempted : Typed.Msg source target
+
+  -- The full failure report a 'fail' carries. Only 'rejectedMessage' so far
+  -- -- 'insertAnnouncement'/'insertOffer'/'insertTxsOffer' don't yet return
+  -- WHY they rejected, only that they did. Kept as its own record (rather
+  -- than using 'RejectedMessage' directly as 'Err') so a future 'reason'
+  -- field (ErrRepeat vs ErrThird, wrong phase vs never announced, ...) can
+  -- be added here without changing 'Trace's shape again.
+  record Error : Set where
+    constructor mkError
+    field
+      rejectedMessage : RejectedMessage
+
   Trace : (Typed.State × State) → (Typed.State × State) → Set
-  Trace = Protocol.Trace Msg
+  Trace = Protocol.Trace Error Msg
 
   -- ----------------------------------------------------------------------
   -- -- Lifting an UNREFINED plain trace (what a wire log actually looks
@@ -279,52 +346,24 @@ module WithAnnouncements
   ...   | nothing = nothing
   ...   | just (st' , t') = just (st' , m' ⨾ t')
 
-------------------------------------------------------------------------
--- The instantiation used by the rest of this file: Announcement is
--- Leios.LeiosNotify.TypedProtocol.Announcement (abstract). Only genuinely
--- INDEPENDENT facts about an
--- announcement are postulated -- who issued it, which slot its election
--- proof spends, the endorser block it names, and its own identity (the RB
--- hash, e.g. what Votes' "announcing_rb_hash" refers to). 'ElectionId' and
--- 'Point' are DERIVED from these as plain functions/type aliases below, not
--- independently postulated, so they cannot drift out of sync with what an
--- announcement actually carries (previously 'ElectionId'/'announcementPoint'
--- were their own postulates, which could in principle have disagreed with
--- announcementSlot/announcementIssuer/announcementEndorserBlock).
-postulate
-  Issuer : Set
-  announcementSlot : Announcement → Slot
-  announcementIssuer : Announcement → Issuer
-  announcementEndorserBlock : Announcement → Hash
-  announcementRankingBlock : Announcement → Hash
-  _≟-Announcement_ : (a b : Announcement) → Dec (a ≡ b)
-  _≟-Issuer_ : (a b : Issuer) → Dec (a ≡ b)
-  _≟-Point_ : (p q : Point) → Dec (p ≡ q)
-
--- ElectionId = (slot, electee): Announcements.hs's 'inSlot' ("'ElectionId'
--- orders slot-first, so those elections are a contiguous range").
-ElectionId : Set
-ElectionId = Slot × Issuer
-
-announcementElectionId : Announcement → ElectionId
-announcementElectionId ann = announcementSlot ann , announcementIssuer ann
-
--- Mirrors 'Ord ElectionId' on Announcements.hs's 'Strict.Map' key
--- (decidable equality is all the ordering this module needs); the slot's
--- piece is free since Slot = ℕ, so only Issuer's needs its own postulate.
-_≟-ElectionId_ : (a b : ElectionId) → Dec (a ≡ b)
-_≟-ElectionId_ = ≡-dec _≟_ _≟-Issuer_
-
--- Point = [slotno, eb_hash] (Leios.Messages's CDDL comment): the point an
--- announcement names is its election's slot together with the EB hash it
--- carries.
-announcementPoint : Announcement → Point
-announcementPoint ann = mkPoint (announcementSlot ann) (announcementEndorserBlock ann)
-
-open WithAnnouncements
-  Announcement ElectionId Point Vote announcementElectionId announcementPoint
-  _≟-Announcement_ _≟-ElectionId_ _≟-Point_
-  public
+  -- A TOTAL counterpart to 'lift': never 'Maybe'-wraps the answer, because a
+  -- rejection is now a 'fail (mkError (rejected m))' VALUE inside the
+  -- returned 'Trace' itself -- recording the EXACT unrefined message 'm'
+  -- that was attempted -- terminated at wherever (q, st) it was reached. No
+  -- further messages past that point are processed (nothing after the
+  -- failure is forged into the result), matching how a real peer
+  -- disconnects rather than skipping ahead. Lets a failing example be
+  -- written down and PATTERN-MATCHED or displayed as a genuine compiling
+  -- value, not merely demonstrated by a commented-out ill-typed term.
+  liftOrFail :
+    ∀ {q q' : Typed.State} →
+    Typed.Trace q q' → (st : State) →
+    Σ (Typed.State × State) (λ r → Trace (q , st) r)
+  liftOrFail done st = (_ , st) , done
+  liftOrFail (m ⨾ t) st with liftMsg m st
+  ... | nothing = (_ , st) , fail (mkError (rejected m))
+  ... | just (st1 , m') with liftOrFail t st1
+  ...   | (r , t') = r , (m' ⨾ t')
 
 --   MsgLeiosVotes :
 --     ∀ {els env n} →
