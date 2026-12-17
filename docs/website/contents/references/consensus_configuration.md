@@ -55,7 +55,7 @@ them.
 | `rnGenesisConfig` | The Ouroboros Genesis configuration, see [Genesis configuration](#genesis-configuration). |
 | `rnFeatureFlags` | Set of enabled experimental features (e.g. Peras). |
 | `rnMempoolTimeoutConfig` | Optional mempool validation timeouts, see [Mempool](#mempool). `Nothing` disables the timeouts. |
-| `rnTxSubmissionLogicVersion` | Which version of the tx-submission *logic* to run (see the [network spec](https://ouroboros-network.cardano.intersectmbo.org/pdfs/network-spec/network-spec.pdf)). It sets the default `miniProtocolParameters`, so `llrnCustomiseNodeKernelArgs` can override it. |
+| `rnTxSubmissionLogic` | Which tx-submission *logic* to run, as `cardano-config` parses it (see the [network spec](https://ouroboros-network.cardano.intersectmbo.org/pdfs/network-spec/network-spec.pdf)): `TxSubmissionLogicV1`, or `TxSubmissionLogicV2` with its `NodeTxSubmissionConfig`, the tx-submission window (`maxNumUnacknowledgedTxIds`) and request size (`maxNumTxIdsToRequest`). Only V2 reads those, on connections from `NodeToNodeV_16`. It sets the default `miniProtocolParameters`, so `llrnCustomiseNodeKernelArgs` can override it. The node halts if the settings are invalid. |
 | `rnTxSubmissionInitDelay` | Delay before the tx-submission server starts processing transactions, used to avoid load spikes right after startup. |
 
 ## `StdRunNodeArgs`: what the node configures
@@ -110,7 +110,7 @@ which `llrnCustomiseNodeKernelArgs` can override:
 | Value | Default | Meaning |
 |---|---|---|
 | `blockFetchConfiguration` | `defaultBlockFetchConfiguration` from `ouroboros-network` (seeded with `llrnBfcSalt`) | BlockFetch decision-logic parameters. The node only exposes the two concurrency overrides (`srnBfcMaxConcurrency*`); the remaining defaults are owned by `ouroboros-network`. |
-| `miniProtocolParameters` | `mkDefaultMiniProtocolParameters` from `ouroboros-network`, for `rnTxSubmissionLogicVersion` | Pipelining depths, tx-submission settings and other mini-protocol limits. |
+| `miniProtocolParameters` | `mkDefaultMiniProtocolParameters` from `ouroboros-network`, for `rnTxSubmissionLogic` (with `cardano-config`'s `txSubmissionLogicParameters`) | Pipelining depths, tx-submission settings and other mini-protocol limits. |
 | `mempoolCapacityOverride` | `NoMempoolCapacityBytesOverride` | See [Mempool](#mempool). |
 | `getDiffusionPipeliningSupport` | `DiffusionPipeliningOn` | Whether diffusion pipelining is enabled. |
 
@@ -357,8 +357,8 @@ semantics and defaults are owned elsewhere:
   `StdRunNodeArgs`.
 - **Mini-protocol parameters** (`MiniProtocolParameters`, e.g.
   `blockFetchPipeliningMax`): defaults from `ouroboros-network`'s
-  `mkDefaultMiniProtocolParameters`, with the node's tx-submission logic
-  version (`rnTxSubmissionLogicVersion`); Consensus clamps customisations to
+  `mkDefaultMiniProtocolParameters`, with the node's tx-submission logic and
+  its settings (`rnTxSubmissionLogic`); Consensus clamps customisations to
   protocol-safe values (`nodeKernelArgsEnforceInvariants`).
 - **ChainSync idle timeout** (`srnChainSyncIdleTimeout`): default defined in
   `Cardano.Network.Diffusion.Configuration`.

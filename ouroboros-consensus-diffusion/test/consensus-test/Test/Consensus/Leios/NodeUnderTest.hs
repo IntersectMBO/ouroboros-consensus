@@ -53,7 +53,6 @@ import Cardano.Crypto.Leios (LeiosCommittee)
 import Cardano.Ledger.BaseTypes (Milliseconds32 (..), UnitInterval, knownNonZeroBounded)
 import Cardano.Network.Diffusion.Configuration
   ( defaultChainSyncIdleTimeout
-  , defaultTxSubmissionLogicVersion
   )
 import Cardano.Network.NodeToNode.Version
   ( DiffusionMode (..)
@@ -124,7 +123,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validat
 import qualified Ouroboros.Consensus.Network.NodeToClient as NTC
 import qualified Ouroboros.Consensus.Network.NodeToNode as NTN
 import Ouroboros.Consensus.Node
-  ( delaySnapshotsOnceCaughtUp
+  ( TxSubmissionLogic (..)
+  , delaySnapshotsOnceCaughtUp
   , mkNodeKernelArgs
   , mkNodeToNodeApps
   , mkNodeToNodeInitiatorResponderVersions
@@ -437,7 +437,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
               genesisArgs
               DiffusionPipeliningOn
               Nothing
-              defaultTxSubmissionLogicVersion
+              TxSubmissionLogicV1
               OneSlotBefore
               NoTxSubmissionInitDelay
         kernel <- initNodeKernel kernelArgs

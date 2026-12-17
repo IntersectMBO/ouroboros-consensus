@@ -50,6 +50,7 @@ module Ouroboros.Consensus.Node
   , ProtocolInfo (..)
   , RunNode
   , RunNodeArgs (..)
+  , TxSubmissionLogic (..)
   , SnapshotPolicyArgs (..)
   , Tracers
   , Tracers' (..)
@@ -65,6 +66,7 @@ module Ouroboros.Consensus.Node
   ) where
 
 import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
+import Cardano.Configuration (TxSubmissionLogic (..), txSubmissionLogicParameters)
 import Cardano.Crypto.Seed (readSeedFromSystemEntropy, runMonadRandomWithSeed)
 import Cardano.Crypto.Util (getRandomWord64)
 import qualified Cardano.Network.Diffusion as Cardano.Diffusion
@@ -197,7 +199,6 @@ import Ouroboros.Network.PeerSelection.PeerSharing.Codec
 import Ouroboros.Network.PerasSupport (PerasSupport (..))
 import Ouroboros.Network.Protocol.Handshake.Version (Versions)
 import Ouroboros.Network.RethrowPolicy
-import Ouroboros.Network.TxSubmission.Inbound.V2 (TxSubmissionLogicVersion)
 import Ouroboros.Network.TxSubmission.Inbound.V2.Types (TxSubmissionInitDelay)
 import qualified SafeWildCards
 import System.Exit (ExitCode (..))
@@ -273,8 +274,15 @@ data RunNodeArgs m addrNTN addrNTC blk = RunNodeArgs
   --
   -- A block forged without preparation certifies and announces no endorser
   -- block, so 'NoPreparation' turns off Leios in the blocks the node forges.
-  , rnTxSubmissionLogicVersion :: TxSubmissionLogicVersion
-  -- ^ Version of the tx-submission logic to run.
+  , rnTxSubmissionLogic :: TxSubmissionLogic
+  -- ^ The tx-submission logic to run, as @cardano-config@ parses it:
+  -- 'TxSubmissionLogicV1', or 'TxSubmissionLogicV2' with its
+  -- @NodeTxSubmissionConfig@, the tx-submission window and request size. Only
+  -- the V2 logic reads those, on connections from @NodeToNodeV_16@.
+  --
+  -- 'TxSubmissionLogic' will eventually be upstreamed from @cardano-config@
+  -- to @ouroboros-network@.
+  --
   -- See the networking specs' section on tx-submission
   -- https://ouroboros-network.cardano.intersectmbo.org/pdfs/network-spec/network-spec.pdf.
   , rnTxSubmissionInitDelay :: TxSubmissionInitDelay
@@ -664,7 +672,7 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                   genesisArgs
                   DiffusionPipeliningOn
                   rnMempoolTimeoutConfig
-                  rnTxSubmissionLogicVersion
+                  rnTxSubmissionLogic
                   rnPreparedForgingLeadSlots
                   rnTxSubmissionInitDelay
             nodeKernel <- initNodeKernel nodeKernelArgs
@@ -1102,7 +1110,7 @@ mkNodeKernelArgs ::
   GenesisNodeKernelArgs m blk ->
   DiffusionPipeliningSupport ->
   Maybe Mempool.MempoolTimeoutConfig ->
-  TxSubmissionLogicVersion ->
+  TxSubmissionLogic ->
   PreparationLeadSlots ->
   TxSubmissionInitDelay ->
   m (NodeKernelArgs m addrNTN (ConnectionId addrNTC) blk)
@@ -1132,7 +1140,7 @@ mkNodeKernelArgs
   genesisArgs
   getDiffusionPipeliningSupport
   mempoolTimeoutConfig
-  txLogicVersion
+  txSubmissionLogic
   preparedForgingLeadSlots
   txSubmissionInitDelay =
     do
@@ -1140,9 +1148,8 @@ mkNodeKernelArgs
           (psRng, rng'') = splitGen rng'
           (lfRng, ttRng) = splitGen rng''
           miniProtocolParameters =
-            mkDefaultMiniProtocolParameters
-              txLogicVersion
-              Diffusion.defaultNodeTxSubmissionConfig
+            uncurry mkDefaultMiniProtocolParameters $
+              txSubmissionLogicParameters txSubmissionLogic
       return
         NodeKernelArgs
           { tracers
