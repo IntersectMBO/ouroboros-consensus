@@ -113,8 +113,18 @@ import Ouroboros.Consensus.HeaderValidation
   , Ticked
   , annTipSlotNo
   , headerStateTip
+  , tickHeaderState
   )
-import Ouroboros.Consensus.Ledger.Abstract (EmptyMK, LedgerConfig, LedgerState)
+import Ouroboros.Consensus.Ledger.Abstract
+  ( ComputeLedgerEvents (OmitLedgerEvents)
+  , DiffMK
+  , EmptyMK
+  , LedgerConfig
+  , LedgerState
+  , applyChainTick
+  )
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol (protocolLedgerView))
+import Ouroboros.Consensus.Ledger.Tables.Utils (forgetLedgerTables)
 import Ouroboros.Consensus.Peras.Params
   ( PerasEnabled
   , PerasParams
@@ -624,7 +634,9 @@ class
 -- would have done by then.
 initPerasEpochContextResolverFromUntickedState ::
   forall blk.
-  StateSupportsPerasEpochContext blk =>
+  ( LedgerSupportsProtocol blk
+  , StateSupportsPerasEpochContext blk
+  ) =>
   TopLevelConfig blk ->
   LedgerState blk EmptyMK ->
   HeaderState blk ->
@@ -863,12 +875,30 @@ mkPEBoundedPerasEpochContextFromUntickedState
 -- stabilised, i.e. when applying the first block of an epoch to fall within
 -- the last 'stabilisationWindow' slots of that epoch.
 --
+-- The next epoch context is built from the ledger and header states ticked to
+-- the first slot of the next epoch, as 'applyChainTickLedgerResult' does for
+-- the 'ExtLedgerState'.
+-- This should guarantee that the built context for next epoch is identical to
+-- the one 'tickPerasEpochContextResolver' would have built when entering that
+-- next epoch without a prepared context.
+
+-- If the resolver
+-- already has a next epoch context, it is kept as is (since we unfortunately
+-- can't communicate warnings in this context).
+-- If the resolver is in an error state, it is returned unchanged, as there is
+-- no window to add the next epoch context to. It will be re-initialised when
+-- ticking into the next epoch anyway (see 'tickPerasEpochContextResolver').
+--
 -- NOTE: to avoid circular dependencies, this function takes the
 -- 'TopLevelConfig' (i.e. the contents of the config of the 'ExtLedgerState')
 -- instead of the config of the 'ExtLedgerState' itself.
 --
--- TODO: this is a placeholder, implement the actual update.
+-- PRECONDITON: We should be in the stabilisation window
 preparePerasEpochContextForNextEpoch ::
+  forall blk mk.
+  ( LedgerSupportsProtocol blk
+  , StateSupportsPerasEpochContext blk
+  ) =>
   TopLevelConfig blk ->
   -- | Ledger state resulting from applying that block
   LedgerState blk mk ->
@@ -880,7 +910,50 @@ preparePerasEpochContextForNextEpoch ::
   PerasEnabled EpochToPerasRoundInfo ->
   PerasEpochContextResolver blk ->
   PerasEpochContextResolver blk
-preparePerasEpochContextForNextEpoch _cfg _ledgerState _headerState _firstSlotNextEpoch _nextEpochToPerasRoundInfo = id
+preparePerasEpochContextForNextEpoch
+  cfg
+  ledgerState
+  headerState
+  firstSlotNextEpoch
+  nextEpochToPerasRoundInfo
+  resolver =
+    case resolver of
+      -- The resolver is in an error state => nothing to prepare
+      PerasEpochContextResolverError{} ->
+        resolver
+      -- The next epoch context has already been prepared => keep it
+      -- This shouldn't happen; but we unfortunately have no way to log a
+      -- warning here
+      PerasEpochContextResolver _prevEpochContext _currEpochContext SJust{} ->
+        resolver
+      -- The next epoch context hasn't been prepared yet => build it from the
+      -- states ticked to the first slot of the next epoch
+      PerasEpochContextResolver prevEpochContext currEpochContext SNothing ->
+        case mkPEBoundedPerasEpochContextFromTickedState
+          (configLedger cfg)
+          (forgetLedgerTables tickedLedger) -- TODO: are we allowed to forget the ledger tables here?
+          tickedHeader
+          nextEpochToPerasRoundInfo of
+          Left err -> PerasEpochContextResolverError err
+          Right nextPEBoundedContext -> PerasEpochContextResolver prevEpochContext currEpochContext (SJust nextPEBoundedContext)
+   where
+    -- Tick the ledger and header states to the first slot of the next epoch,
+    -- as
+    tickedLedger :: Ticked LedgerState blk DiffMK
+    tickedLedger =
+      applyChainTick
+        OmitLedgerEvents -- TODO: is it the right LedgerEvents choice here?
+        (configLedger cfg)
+        firstSlotNextEpoch
+        (forgetLedgerTables ledgerState)
+
+    tickedHeader :: Ticked (HeaderState blk)
+    tickedHeader =
+      tickHeaderState
+        (configConsensus cfg)
+        (protocolLedgerView (configLedger cfg) tickedLedger)
+        firstSlotNextEpoch
+        headerState
 
 -- | Apply 'preparePerasEpochContextForNextEpoch' to the
 -- 'PerasEpochContextResolver' if the applied block is the first block of its
@@ -891,7 +964,9 @@ preparePerasEpochContextForNextEpoch _cfg _ledgerState _headerState _firstSlotNe
 -- both result in the same 'PerasState'.
 preparePerasEpochContextForNextEpochIfWithinStabWin ::
   forall blk mk.
-  StateSupportsPerasEpochContext blk =>
+  ( LedgerSupportsProtocol blk
+  , StateSupportsPerasEpochContext blk
+  ) =>
   TopLevelConfig blk ->
   -- | Ledger state resulting from applying the block (for time resolution)
   LedgerState blk mk ->
