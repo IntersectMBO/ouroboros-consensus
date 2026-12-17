@@ -74,9 +74,7 @@ import Ouroboros.Consensus.HardFork.Combinator.Condense
 import Ouroboros.Consensus.HardFork.Combinator.Serialisation.Common
 import Ouroboros.Consensus.HardFork.History
   ( Bound (..)
-  , EpochToPerasRoundInfo
   , EraParams (..)
-  , forgetEraIndex
   )
 import qualified Ouroboros.Consensus.HardFork.History as History
 import Ouroboros.Consensus.HeaderValidation
@@ -359,9 +357,6 @@ instance HasHardForkHistory BlockA where
   hardForkSummary = error "BlockA being used as a SingleEraBlock"
 
 instance StateSupportsPerasEpochContext BlockA where
-  type MaybeEraIndexedEpochToPerasRoundInfo BlockA = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =

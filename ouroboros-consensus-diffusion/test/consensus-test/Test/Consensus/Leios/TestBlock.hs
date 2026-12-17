@@ -129,7 +129,6 @@ import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.Abstract
   ( ImmutableEraParams (immutableEraParams)
   )
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -675,9 +674,6 @@ instance LedgerSupportsProtocol LeiosTestBlock where
     constantForecastInRange (Just (ltlcForecastRange cfg)) (ltlcLeios cfg) (getTipSlot st)
 
 instance StateSupportsPerasEpochContext LeiosTestBlock where
-  type MaybeEraIndexedEpochToPerasRoundInfo LeiosTestBlock = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =

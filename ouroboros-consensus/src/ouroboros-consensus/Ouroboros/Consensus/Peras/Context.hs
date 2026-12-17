@@ -69,11 +69,7 @@ import Control.Exception (Exception)
 import Control.Monad.Class.MonadSTM (STM)
 import Data.Bifunctor (Bifunctor (..))
 import qualified Data.ByteString.Char8 as ByteString
-import Data.Data (Proxy (..))
-import Data.Kind (Type)
 import Data.Maybe.Strict (StrictMaybe (..), fromSMaybe, strictMaybeToMaybe)
-import Data.SOP (K (..))
-import Data.SOP.Strict (NS (..))
 import Data.Typeable (Typeable)
 import Data.Word (Word64, Word8)
 import GHC.Generics (Generic)
@@ -108,7 +104,6 @@ import Ouroboros.Consensus.HardFork.History.Qry
   , Qry
   , epochToPerasRoundInfo
   , epochToSlot'
-  , forgetEraIndex
   , runQuery
   , runQueryEraIndexed
   , slotToEpoch'
@@ -571,28 +566,6 @@ class
   ) =>
   StateSupportsPerasEpochContext blk
   where
-  -- | Epoch-dependent information needed to resolve a 'PerasRoundNo' into its
-  -- corresponding 'PerasEpochContext'. In practice, this is always an
-  -- 'EpochToPerasRoundInfo', with the exception of the 'HardForkBlock', which
-  -- additionally takes advantage of the era index returned by
-  -- 'runQueryEraIndexed' to be able to dispatch to the correct era-specific
-  -- implementation.
-  type MaybeEraIndexedEpochToPerasRoundInfo blk :: Type
-
-  -- | Extract a 'EpochToPerasRoundInfo' the opaque
-  -- 'MaybeEraIndexedEpochToPerasRoundInfo' of this block.
-  fromMaybeEraIndexedEpochToPerasRoundInfo ::
-    proxy blk ->
-    MaybeEraIndexedEpochToPerasRoundInfo blk ->
-    EpochToPerasRoundInfo
-
-  -- | Inject an era-indexed 'EpochToPerasRoundInfo' into an opaque
-  -- 'MaybeEraIndexedEpochToPerasRoundInfo' of this block.
-  toMaybeEraIndexedEpochToPerasRoundInfo ::
-    proxy blk ->
-    EraIndexed (HardForkIndices blk) EpochToPerasRoundInfo ->
-    MaybeEraIndexedEpochToPerasRoundInfo blk
-
   -- | Derive parameters from an unticked concrete ledger state.
   mkPerasParamsFromLedger ::
     LedgerConfig blk ->
@@ -608,7 +581,7 @@ class
   -- | Create a bounded epoch context from a given epoch-to-round info, using
   -- the ticked ledger and header states.
   mkBoundedPerasEpochContextFromTickedState ::
-    MaybeEraIndexedEpochToPerasRoundInfo blk ->
+    EpochToPerasRoundInfo ->
     PerasParams blk ->
     Ticked LedgerState blk EmptyMK ->
     Ticked (HeaderState blk) ->
@@ -617,7 +590,7 @@ class
   -- | Create a bounded epoch context from a given epoch-to-round info, using
   -- the unticked ledger and header states.
   mkBoundedPerasEpochContextFromUntickedState ::
-    MaybeEraIndexedEpochToPerasRoundInfo blk ->
+    EpochToPerasRoundInfo ->
     PerasParams blk ->
     LedgerState blk EmptyMK ->
     HeaderState blk ->
@@ -675,10 +648,10 @@ initPerasEpochContextResolverFromUntickedState
         -- into a 'PerasEpochContextResolverError' constructor.
         either PerasEpochContextResolverError id $ do
           -- Resolve the epoch of the chain tip into its Peras round range
-          eraIndexedEpochToPerasRoundInfo <-
+          peEpochToPerasRoundInfo <-
             first show $ resolveEpochToRoundInfo slotNo
           -- Check whether Peras is enabled in the era of that epoch
-          case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
+          case peEpochToPerasRoundInfo of
             NoPerasEnabled ->
               let initResolver = PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
                in Right $
@@ -699,7 +672,7 @@ initPerasEpochContextResolverFromUntickedState
                       Origin
                       slotNo
                       initResolver
-            PerasEnabled eiEpochToPerasRoundInfo -> do
+            PerasEnabled epochToRoundInfo -> do
               -- Derive the Peras parameters from the unticked ledger state
               params <-
                 mkPerasParamsFromLedger (configLedger cfg) ledgerState
@@ -707,10 +680,7 @@ initPerasEpochContextResolverFromUntickedState
               -- the unticked ledger and header states
               boundedContext <-
                 mkBoundedPerasEpochContextFromUntickedState
-                  ( toMaybeEraIndexedEpochToPerasRoundInfo
-                      (Proxy @blk)
-                      eiEpochToPerasRoundInfo
-                  )
+                  epochToRoundInfo
                   params
                   ledgerState
                   headerState
@@ -734,14 +704,9 @@ initPerasEpochContextResolverFromUntickedState
       fmap annTipSlotNo (headerStateTip headerState)
     timeResolutionContext =
       TimeResolutionContext (configLedger cfg) ledgerState
-    resolveEpochToRoundInfo slotNo = do
-      (epochNo, _) <-
-        runQueryWithContext
-          timeResolutionContext
-          (slotToEpoch' slotNo)
-      runQueryEraIndexedWithContext
-        timeResolutionContext
-        (epochToPerasRoundInfo epochNo)
+    resolveEpochToRoundInfo slotNo = runQueryWithContext timeResolutionContext $ do
+      (epochNo, _) <- slotToEpoch' slotNo
+      epochToPerasRoundInfo epochNo
 
 -- | Tick a 'PerasEpochContextResolver' to a target 'SlotNo'.
 --
@@ -771,7 +736,7 @@ tickPerasEpochContextResolver
       Right SameEpoch ->
         -- No epoch boundary was crossed: keep the current resolver as is.
         perasEpochContextResolver
-      Right (NextEpoch eraIndexedEpochToPerasRoundInfo) ->
+      Right (NextEpoch peEpochToPerasRoundInfo) ->
         -- Exactly one epoch boundary was crossed: advance the resolver
         -- incrementally by one step (sliding window; the current context
         -- becomes the previous one, the next one, if prepared, becomes the
@@ -781,7 +746,7 @@ tickPerasEpochContextResolver
           -- unless it doesn't match the epoch actually entered, in which case
           -- the resolver goes into its error state
           PerasEpochContextResolver _prevEpochContext currEpochContext (SJust nextEpochContext) ->
-            case checkPreparedEpochContext nextEpochContext eraIndexedEpochToPerasRoundInfo of
+            case checkPreparedEpochContext nextEpochContext peEpochToPerasRoundInfo of
               Left err ->
                 PerasEpochContextResolverError err
               Right () ->
@@ -799,7 +764,7 @@ tickPerasEpochContextResolver
                     newEpochContext
                     SNothing
               )
-              eraIndexedEpochToPerasRoundInfo
+              peEpochToPerasRoundInfo
           -- The previous resolver is in an error state => re-initialise the
           -- window, leaving the previous epoch context disabled
           PerasEpochContextResolverError{} ->
@@ -810,8 +775,8 @@ tickPerasEpochContextResolver
                     newEpochContext
                     SNothing
               )
-              eraIndexedEpochToPerasRoundInfo
-      Right (ManyEpochsCrossed eraIndexedEpochToPerasRoundInfo) ->
+              peEpochToPerasRoundInfo
+      Right (ManyEpochsCrossed peEpochToPerasRoundInfo) ->
         -- More than one epoch boundary was crossed at once, which is only
         -- possible when the chain skips one or more entire epochs (e.g. a
         -- sparse/empty chain, or a node ticking its ledger far ahead of its
@@ -832,7 +797,7 @@ tickPerasEpochContextResolver
                 newEpochContext
                 SNothing
           )
-          eraIndexedEpochToPerasRoundInfo
+          peEpochToPerasRoundInfo
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
@@ -849,20 +814,17 @@ tickPerasEpochContextResolver
     -- existing one.
     buildAndEmbedBoundedPerasEpochContextWith ::
       (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
-      EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
+      PerasEnabled EpochToPerasRoundInfo ->
       PerasEpochContextResolver blk
-    buildAndEmbedBoundedPerasEpochContextWith embedF eraIndexedEpochToPerasRoundInfo =
-      case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
-        PerasEnabled eiEpochToPerasRoundInfo ->
+    buildAndEmbedBoundedPerasEpochContextWith embedF peEpochToPerasRoundInfo =
+      case peEpochToPerasRoundInfo of
+        PerasEnabled epochToRoundInfo ->
           case mkPerasParamsFromTickedLedger ledgerConfig tickedLedger of
             Left err ->
               PerasEpochContextResolverError err
             Right params ->
               case mkBoundedPerasEpochContextFromTickedState
-                ( toMaybeEraIndexedEpochToPerasRoundInfo
-                    (Proxy @blk)
-                    eiEpochToPerasRoundInfo
-                )
+                epochToRoundInfo
                 params
                 tickedLedger
                 tickedHeader of
@@ -878,9 +840,9 @@ tickPerasEpochContextResolver
     -- with the same range of rounds.
     checkPreparedEpochContext ::
       PerasEnabled (BoundedPerasEpochContext blk) ->
-      EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
+      PerasEnabled EpochToPerasRoundInfo ->
       Either String ()
-    checkPreparedEpochContext preparedEpochContext eraIndexedEpochToPerasRoundInfo
+    checkPreparedEpochContext preparedEpochContext peEpochToPerasRoundInfo
       | preparedRounds == enteredRounds =
           Right ()
       | otherwise =
@@ -898,7 +860,7 @@ tickPerasEpochContextResolver
           <$> perasEnabledToMaybe preparedEpochContext
       enteredRounds =
         (\info -> (etpriEpochStartPerasRound info, etpriEpochEndPerasRound info))
-          <$> perasEnabledToMaybe (forgetEraIndex eraIndexedEpochToPerasRoundInfo)
+          <$> perasEnabledToMaybe peEpochToPerasRoundInfo
       describeRounds =
         maybe
           "Peras disabled"
@@ -1041,23 +1003,6 @@ preparePerasEpochContextForNextEpochIfWithinStabWin
                   -- longer evolving at its slot.
                   not (stillEvolvingAt slot)
 
--- | Swap the positions of the 'EraIndexed' and 'PerasEnabled' wrappers, so we
--- can directly pattern-match on the 'PerasEnabled' information.
-collapseEraIndexed ::
-  EraIndexed xs (PerasEnabled a) ->
-  PerasEnabled (EraIndexed xs a)
-collapseEraIndexed (EraIndexed ns) = case go ns of
-  PerasEnabled ns' -> PerasEnabled (EraIndexed ns')
-  NoPerasEnabled -> NoPerasEnabled
- where
-  go :: NS (K (PerasEnabled a)) xs' -> PerasEnabled (NS (K a) xs')
-  go (Z (K pea)) = case pea of
-    PerasEnabled a -> PerasEnabled (Z (K a))
-    NoPerasEnabled -> NoPerasEnabled
-  go (S r) = case go r of
-    PerasEnabled r' -> PerasEnabled (S r')
-    NoPerasEnabled -> NoPerasEnabled
-
 -- * Time resolution
 
 -- | Data needed to run time-dependent queries.
@@ -1155,12 +1100,7 @@ isNextEpoch ::
   SlotNo ->
   Either
     DetectNextEpochError
-    ( EpochCrossing
-        ( EraIndexed
-            (HardForkIndices blk)
-            (PerasEnabled EpochToPerasRoundInfo)
-        )
-    )
+    (EpochCrossing (PerasEnabled EpochToPerasRoundInfo))
 isNextEpoch context mbPrevSlot nextSlot = do
   resolveEpochCrossing >>= traverse resolvePerasInfoForEpoch
  where
@@ -1171,7 +1111,7 @@ isNextEpoch context mbPrevSlot nextSlot = do
 
   resolvePerasInfoForEpoch epochNo =
     bimap DetectNextEpochPastHorizonError id $
-      runQueryEraIndexedWithContext context (epochToPerasRoundInfo epochNo)
+      runQueryWithContext context (epochToPerasRoundInfo epochNo)
 
   resolveEpochCrossing =
     case mbPrevSlot of
