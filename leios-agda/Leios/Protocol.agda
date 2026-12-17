@@ -5,11 +5,16 @@ module Leios.Protocol where
 data Agency : Set where
   clientAgency serverAgency nobodyAgency : Agency
 
--- A sequence of protocol transitions from one state to another.
--- @Trace Msg s t@ is a well-typed run of the mini-protocol: each message
--- must be sent from the state the previous one reached.
-data Trace {S : Set} (Msg : S → S → Set) : S → S → Set where
-  done : ∀ {s} → Trace Msg s s
-  _⨾_ : ∀ {s t u} → Msg s t → Trace Msg t u → Trace Msg s u
+-- A sequence of protocol transitions from one state to another, which may
+-- end EITHER successfully ('done', at the state reached) OR by ABORTING
+-- with an error ('fail') -- a value-level alternative to a message simply
+-- having no constructor: 'fail err' records that something was rejected,
+-- and why, rather than leaving no trace at all. 'Err' is a type parameter
+-- so a protocol with no failure notion (nothing can ever be rejected) can
+-- instantiate it to '⊥', making 'fail' unusable there, same as today.
+data Trace {S : Set} (Err : Set) (Msg : S → S → Set) : S → S → Set where
+  done : ∀ {s} → Trace Err Msg s s
+  _⨾_ : ∀ {s t u} → Msg s t → Trace Err Msg t u → Trace Err Msg s u
+  fail : ∀ {s} → Err → Trace Err Msg s s
 
 infixr 5 _⨾_
