@@ -651,54 +651,26 @@ initPerasEpochContextResolverFromUntickedState
           peEpochToPerasRoundInfo <-
             first show $ resolveEpochToRoundInfo slotNo
           -- Check whether Peras is enabled in the era of that epoch
-          case peEpochToPerasRoundInfo of
-            NoPerasEnabled ->
-              let initResolver = PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
-               in Right $
-                    -- 'preparePerasEpochContextForNextEpochIfWithinStabWin'
-                    -- is given 'Origin' as the slot of the previously applied
-                    -- block. This does not mean that the chain is empty: it
-                    -- just means that no previous block could have prepared the
-                    -- next epoch context already.
-                    --
-                    -- NOTE: we call this function even in the 'NoPerasEnabled'
-                    -- case, because 'chainTipSlot' could be at the very end of
-                    -- a Peras-disabled era, where the next era is close enough
-                    -- for stabilisation, and is Peras-enabled.
-                    preparePerasEpochContextForNextEpochIfWithinStabWin
-                      cfg
-                      ledgerState
-                      headerState
-                      Origin
-                      slotNo
-                      initResolver
-            PerasEnabled epochToRoundInfo -> do
-              -- Derive the Peras parameters from the unticked ledger state
-              params <-
-                mkPerasParamsFromLedger (configLedger cfg) ledgerState
-              -- Build the bounded epoch context of the chain tip epoch from
-              -- the unticked ledger and header states
-              boundedContext <-
-                mkBoundedPerasEpochContextFromUntickedState
-                  epochToRoundInfo
-                  params
+          newPEBoundedContext <-
+            mkPEBoundedPerasEpochContextFromUntickedState
+              (configLedger cfg)
+              ledgerState
+              headerState
+              peEpochToPerasRoundInfo
+          let initResolver = PerasEpochContextResolver NoPerasEnabled newPEBoundedContext SNothing
+           in Right $
+                -- 'preparePerasEpochContextForNextEpochIfWithinStabWin'
+                -- is given 'Origin' as the slot of the previously applied
+                -- block. This does not mean that the chain is empty: it
+                -- just means that no previous block could have prepared the
+                -- next epoch context already.
+                preparePerasEpochContextForNextEpochIfWithinStabWin
+                  cfg
                   ledgerState
                   headerState
-              -- Wrap it into a fresh resolver
-              let initResolver = PerasEpochContextResolver NoPerasEnabled (PerasEnabled boundedContext) SNothing
-               in Right $
-                    -- 'preparePerasEpochContextForNextEpochIfWithinStabWin'
-                    -- is given 'Origin' as the slot of the previously applied
-                    -- block. This does not mean that the chain is empty: it
-                    -- just means that no previous block could have prepared the
-                    -- next epoch context already.
-                    preparePerasEpochContextForNextEpochIfWithinStabWin
-                      cfg
-                      ledgerState
-                      headerState
-                      Origin
-                      slotNo
-                      initResolver
+                  Origin
+                  slotNo
+                  initResolver
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
@@ -757,25 +729,23 @@ tickPerasEpochContextResolver
           -- The next epoch context hasn't been prepared => build it from the
           -- ticked state and slide the window forward
           PerasEpochContextResolver _prevEpochContext currEpochContext SNothing ->
-            buildAndEmbedBoundedPerasEpochContextWith
-              ( \newEpochContext ->
-                  PerasEpochContextResolver
-                    currEpochContext
-                    newEpochContext
-                    SNothing
-              )
-              peEpochToPerasRoundInfo
+            case mkPEBoundedPerasEpochContextFromTickedState
+              ledgerConfig
+              tickedLedger
+              tickedHeader
+              peEpochToPerasRoundInfo of
+              Left err -> PerasEpochContextResolverError err
+              Right newPEBoundedContext -> PerasEpochContextResolver currEpochContext newPEBoundedContext SNothing
           -- The previous resolver is in an error state => re-initialise the
           -- window, leaving the previous epoch context disabled
           PerasEpochContextResolverError{} ->
-            buildAndEmbedBoundedPerasEpochContextWith
-              ( \newEpochContext ->
-                  PerasEpochContextResolver
-                    NoPerasEnabled
-                    newEpochContext
-                    SNothing
-              )
-              peEpochToPerasRoundInfo
+            case mkPEBoundedPerasEpochContextFromTickedState
+              ledgerConfig
+              tickedLedger
+              tickedHeader
+              peEpochToPerasRoundInfo of
+              Left err -> PerasEpochContextResolverError err
+              Right newPEBoundedContext -> PerasEpochContextResolver NoPerasEnabled newPEBoundedContext SNothing
       Right (ManyEpochsCrossed peEpochToPerasRoundInfo) ->
         -- More than one epoch boundary was crossed at once, which is only
         -- possible when the chain skips one or more entire epochs (e.g. a
@@ -790,50 +760,18 @@ tickPerasEpochContextResolver
         -- handle this case in a way that doesn't break the more lenient
         -- test suites, where we might tick the ledger far ahead of its tip.
         -- See: https://github.com/tweag/cardano-peras/issues/260
-        buildAndEmbedBoundedPerasEpochContextWith
-          ( \newEpochContext ->
-              PerasEpochContextResolver
-                NoPerasEnabled
-                newEpochContext
-                SNothing
-          )
-          peEpochToPerasRoundInfo
+        case mkPEBoundedPerasEpochContextFromTickedState
+          ledgerConfig
+          tickedLedger
+          tickedHeader
+          peEpochToPerasRoundInfo of
+          Left err -> PerasEpochContextResolverError err
+          Right newPEBoundedContext -> PerasEpochContextResolver NoPerasEnabled newPEBoundedContext SNothing
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
     timeResolutionContext =
       TimeResolutionContext ledgerConfig ledgerState
-
-    -- Build the Peras params out of the ticked ledger state and use them to
-    -- then construct a bounded Peras epoch context for the target epoch.
-    -- The resulting bounded Peras epoch context is then transformed into a
-    -- Peras epoch context resolver using the supplied embedding function.
-    --
-    -- NOTE: the embedding function allows us to share the same logic depending
-    -- on whether we are creating a fresh epoch context resolver or advancing an
-    -- existing one.
-    buildAndEmbedBoundedPerasEpochContextWith ::
-      (PerasEnabled (BoundedPerasEpochContext blk) -> PerasEpochContextResolver blk) ->
-      PerasEnabled EpochToPerasRoundInfo ->
-      PerasEpochContextResolver blk
-    buildAndEmbedBoundedPerasEpochContextWith embedF peEpochToPerasRoundInfo =
-      case peEpochToPerasRoundInfo of
-        PerasEnabled epochToRoundInfo ->
-          case mkPerasParamsFromTickedLedger ledgerConfig tickedLedger of
-            Left err ->
-              PerasEpochContextResolverError err
-            Right params ->
-              case mkBoundedPerasEpochContextFromTickedState
-                epochToRoundInfo
-                params
-                tickedLedger
-                tickedHeader of
-                Left err ->
-                  PerasEpochContextResolverError err
-                Right boundedContext ->
-                  embedF (PerasEnabled boundedContext)
-        NoPerasEnabled ->
-          embedF NoPerasEnabled
 
     -- Check that a prepared next epoch context matches the epoch actually
     -- entered, i.e. that Peras is either disabled in both, or enabled in both
@@ -865,6 +803,60 @@ tickPerasEpochContextResolver
         maybe
           "Peras disabled"
           (\(start, end) -> "rounds [" <> show start <> ", " <> show end <> ")")
+
+-- | Build the Peras params out of a ticked ledger state and use them to then
+-- construct a bounded Peras epoch context for the epoch described by the given
+-- 'EpochToPerasRoundInfo', if Peras is enabled in it.
+--
+-- The ledger and header states must be ticked to a slot of that epoch.
+mkPEBoundedPerasEpochContextFromTickedState ::
+  StateSupportsPerasEpochContext blk =>
+  LedgerConfig blk ->
+  Ticked LedgerState blk EmptyMK ->
+  Ticked (HeaderState blk) ->
+  PerasEnabled EpochToPerasRoundInfo ->
+  Either String (PerasEnabled (BoundedPerasEpochContext blk))
+mkPEBoundedPerasEpochContextFromTickedState
+  ledgerConfig
+  tickedLedgerState
+  tickedHeaderState
+  peEpochToPerasRoundInfo =
+    case peEpochToPerasRoundInfo of
+      PerasEnabled epochToRoundInfo -> do
+        params <- mkPerasParamsFromTickedLedger ledgerConfig tickedLedgerState
+        PerasEnabled
+          <$> mkBoundedPerasEpochContextFromTickedState
+            epochToRoundInfo
+            params
+            tickedLedgerState
+            tickedHeaderState
+      NoPerasEnabled -> Right NoPerasEnabled
+
+-- | Build the Peras params out of an unticked ledger state and use them to then
+-- construct a bounded Peras epoch context for the epoch described by the given
+-- 'EpochToPerasRoundInfo', if Peras is enabled in it.
+mkPEBoundedPerasEpochContextFromUntickedState ::
+  StateSupportsPerasEpochContext blk =>
+  LedgerConfig blk ->
+  LedgerState blk EmptyMK ->
+  HeaderState blk ->
+  PerasEnabled EpochToPerasRoundInfo ->
+  Either String (PerasEnabled (BoundedPerasEpochContext blk))
+mkPEBoundedPerasEpochContextFromUntickedState
+  ledgerConfig
+  ledgerState
+  headerState
+  peEpochToPerasRoundInfo =
+    case peEpochToPerasRoundInfo of
+      PerasEnabled epochToRoundInfo -> do
+        params <- mkPerasParamsFromLedger ledgerConfig ledgerState
+        PerasEnabled
+          <$> mkBoundedPerasEpochContextFromUntickedState
+            epochToRoundInfo
+            params
+            ledgerState
+            headerState
+      NoPerasEnabled -> Right NoPerasEnabled
 
 -- | Add the Peras epoch context of the next epoch to the
 -- 'PerasEpochContextResolver', once the candidate nonce for the next epoch is
