@@ -365,10 +365,11 @@ instance Isomorphic PerasState where
           case perasEpochContextResolver of
             PerasEpochContextResolverError err ->
               PerasEpochContextResolverError err
-            PerasEpochContextResolver hfcPrevBoundedContext hfcCurrBoundedContext ->
+            PerasEpochContextResolver hfcPrev hfcCurr hfcMbNext ->
               PerasEpochContextResolver
-                (fromZ . projectHFCBoundedPerasEpochContext <$> hfcPrevBoundedContext)
-                (fromZ . projectHFCBoundedPerasEpochContext <$> hfcCurrBoundedContext)
+                (fromZ . projectHFCBoundedPerasEpochContext <$> hfcPrev)
+                (fromZ . projectHFCBoundedPerasEpochContext <$> hfcCurr)
+                (fmap (fromZ . projectHFCBoundedPerasEpochContext) <$> hfcMbNext)
       , latestPerasCertOnChainRound =
           latestPerasCertOnChainRound
       }

@@ -71,6 +71,7 @@ import Data.Bifunctor (Bifunctor (..))
 import qualified Data.ByteString.Char8 as ByteString
 import Data.Data (Proxy (..))
 import Data.Kind (Type)
+import Data.Maybe.Strict (StrictMaybe (..), fromSMaybe, strictMaybeToMaybe)
 import Data.SOP (K (..))
 import Data.SOP.Strict (NS (..))
 import Data.Typeable (Typeable)
@@ -107,6 +108,7 @@ import Ouroboros.Consensus.HardFork.History.Qry
   , Qry
   , epochToPerasRoundInfo
   , epochToSlot'
+  , forgetEraIndex
   , runQuery
   , runQueryEraIndexed
   , slotToEpoch'
@@ -130,6 +132,7 @@ import Ouroboros.Consensus.Storage.Serialisation
   ( DecodeDisk (..)
   , EncodeDisk (..)
   )
+import Ouroboros.Consensus.Util.CBOR (decodeStrictMaybe, encodeStrictMaybe)
 import Ouroboros.Consensus.Util.IOLike
   ( IOLike
   , MonadSTM
@@ -230,7 +233,7 @@ withinEpochContext roundNo boundedContext
 
 -- * Peras epoch context resolver (and handle)
 
--- | A two-epoch window of Peras epoch contexts, which can be used to resolve
+-- | A 2 or 3-epoch window of Peras epoch contexts, which can be used to resolve
 -- round numbers into their corresponding Peras contexts.
 data PerasEpochContextResolver blk
   = -- | The resolver is in an error state, and cannot resolve any round number.
@@ -246,6 +249,9 @@ data PerasEpochContextResolver blk
       !(PerasEnabled (BoundedPerasEpochContext blk))
       -- | Current epoch context
       !(PerasEnabled (BoundedPerasEpochContext blk))
+      -- | Next epoch context, if within the stabilisation window (see
+      -- 'stabilisationWindow' in 'StateSupportsPerasEpochContext' class)
+      !(StrictMaybe (PerasEnabled (BoundedPerasEpochContext blk)))
 
 deriving instance
   Show (PerasEpochContext blk) =>
@@ -272,10 +278,11 @@ instance
       (2, 0) -> do
         reason <- ByteString.unpack <$> fromCBOR
         pure $ PerasEpochContextResolverError reason
-      (3, 1) -> do
+      (4, 1) -> do
         prev <- fromCBOR
         curr <- fromCBOR
-        pure $ PerasEpochContextResolver prev curr
+        mbNext <- decodeStrictMaybe fromCBOR
+        pure $ PerasEpochContextResolver prev curr mbNext
       _ ->
         fail $
           "PerasEpochContextResolver: unexpected list length and tag: "
@@ -292,11 +299,12 @@ instance
       encodeListLen 2
         <> toCBOR (0 :: Word8)
         <> toCBOR (ByteString.pack reason)
-    PerasEpochContextResolver prev curr ->
-      encodeListLen 3
+    PerasEpochContextResolver prev curr mbNext ->
+      encodeListLen 4
         <> toCBOR (1 :: Word8)
         <> toCBOR prev
         <> toCBOR curr
+        <> encodeStrictMaybe toCBOR mbNext
 
 instance
   FromCBOR (PerasEpochContextResolver blk) =>
@@ -320,62 +328,11 @@ data PerasEpochContextNotFoundForRound
       !String
   deriving (Eq, Show, Generic, NoThunks, Exception)
 
--- | Initialise a 'PerasEpochContextResolver' using a bounded context.
---
--- NOTE: regarding why this function uses a hardcoded 'NoPerasEnabled' for the
--- epoch prior to the one being used to initialize this bounded context: please
--- notice that this function is only used in cases where we don't have
--- information about the previous epoch:
---
---  * When creating a new context resolver from scratch, where we don't have any
---    information about Peras for the previous epoch (there might not even be a
---    previous epoch if we are boostrapping from Genesis).
---
---  * When ticking the resolver out of an error state. This could occur due to
---    bad parameterization leading to an error while creating a voting committee
---    for a given epoch.
---
---  * When ticking the resolver more than one epoch at a time, in which case we
---    cannot faitfully build a context for the previous (gap) epoch. This only
---    happens in tests, though.
---
--- In all these cases, using 'NoPerasEnabled' for the previous epoch is the only
--- safe option, although in the future we might want to make each of the cases
--- mentioned above more explicitly representable.
-newPerasEpochContextResolver ::
-  PerasEnabled (BoundedPerasEpochContext blk) ->
-  PerasEpochContextResolver blk
-newPerasEpochContextResolver currEpochContext =
-  PerasEpochContextResolver
-    NoPerasEnabled
-    currEpochContext
-
--- | Advance a 'PerasEpochContextResolver' to the next epoch, given a new
--- bounded context for the next epoch.
---
--- NOTE: this will recover from an error state, but it will leave the previous
--- epoch context disabled.
-advancePerasEpochContextResolver ::
-  PerasEpochContextResolver blk ->
-  PerasEnabled (BoundedPerasEpochContext blk) ->
-  PerasEpochContextResolver blk
-advancePerasEpochContextResolver resolver newEpochContext =
-  case resolver of
-    -- The previous resolver is in a valid state => slide the window forward
-    PerasEpochContextResolver _prevEpochContext currEpochContext ->
-      PerasEpochContextResolver
-        currEpochContext
-        newEpochContext
-    -- The previous resolver is in an error state => re-initialise the window
-    PerasEpochContextResolverError{} ->
-      newPerasEpochContextResolver
-        newEpochContext
-
 -- | Resolve a 'PerasRoundNo' into its corresponding 'PerasEpochContext' using a
 -- 'PerasEpochContextResolver'.
 --
 -- Fails with 'PerasEpochContextNotFoundForRound' if the round number is not
--- within the bounds of either the current or previous epoch context, or if the
+-- within the bounds of one of the carried epoch contexts, or if the
 -- resolver is in an error state.
 resolveRoundNo ::
   PerasEpochContextResolver blk ->
@@ -385,23 +342,28 @@ resolveRoundNo resolver roundNo = case resolver of
   PerasEpochContextResolverError reason ->
     Left $
       PerasEpochContextNotFoundForRound roundNo reason
-  PerasEpochContextResolver prev curr ->
-    case (lookupBounded "current" curr, lookupBounded "previous" prev) of
-      -- The round number is within the bounds of the current epoch context
-      (Right context, _) ->
-        Right context
-      -- The round number is within the bounds of the previous epoch context
-      (_, Right context) ->
-        Right context
-      -- The round number is not within the bounds of either epoch context
-      (Left reason1, Left reason2) ->
-        Left $
-          PerasEpochContextNotFoundForRound roundNo (reason1 <> "; " <> reason2)
+  PerasEpochContextResolver prev curr mbNext ->
+    let eitherNext = maybeToEither "Next epoch context hasn't been prepared" (strictMaybeToMaybe mbNext)
+     in case (lookupBounded "current" curr, lookupBounded "previous" prev, lookupBounded "next" =<< eitherNext) of
+          -- The round number is within the bounds of the current epoch context
+          (Right context, _, _) ->
+            Right context
+          -- The round number is within the bounds of the previous epoch context
+          (_, Right context, _) ->
+            Right context
+          (_, _, Right context) ->
+            Right context
+          -- The round number is not within the bounds of either epoch context
+          (Left reason1, Left reason2, Left reason3) ->
+            Left $
+              PerasEpochContextNotFoundForRound
+                roundNo
+                (reason1 <> "; " <> reason2 <> "; " <> reason3)
  where
   lookupBounded name mbContext = do
     boundedContext <-
       maybeToEither
-        ("no " <> name <> " epoch context available because Peras isn't enabled")
+        ("no " <> name <> " epoch context available because Peras isn't enabled in that epoch")
         (perasEnabledToMaybe mbContext)
     maybeToEither
       ( name
@@ -420,8 +382,16 @@ resolveRoundNo resolver roundNo = case resolver of
 -- | Compute the bounds of the Peras round numbers that are covered by the
 -- given 'PerasEpochContextResolver'.
 --
--- NOTE: the upper bound is exclusive, thus we return an empty range [0,0) when
--- the resolver doesn't cover any Peras round.
+-- NOTES:
+-- - The lower bound is the start of the left-most (i.e. earliest) enabled epoch
+--   context, and the upper bound is the end of the right-most (i.e. latest)
+--   one.
+-- - The upper bound is exclusive, thus we return an empty range [0,0) when
+--   the resolver doesn't cover any Peras round.
+-- - Since eras span several epochs, Peras cannot be disabled for a single
+--   epoch. Thus, the current epoch context cannot be disabled while both the
+--   previous and next ones are enabled (we raise an error if this happens), and
+--   the covered rounds always form a contiguous range.
 perasEpochContextResolverBounds ::
   PerasEpochContextResolver blk ->
   (PerasRoundNo, PerasRoundNo)
@@ -430,22 +400,42 @@ perasEpochContextResolverBounds = \case
     ( 0
     , 0
     )
-  PerasEpochContextResolver NoPerasEnabled NoPerasEnabled ->
-    ( 0
-    , 0
-    )
-  PerasEpochContextResolver NoPerasEnabled (PerasEnabled curr) ->
-    ( startPerasRoundNo curr
-    , endPerasRoundNo curr
-    )
-  PerasEpochContextResolver (PerasEnabled prev) NoPerasEnabled ->
-    ( startPerasRoundNo prev
-    , endPerasRoundNo prev
-    )
-  PerasEpochContextResolver (PerasEnabled prev) (PerasEnabled curr) ->
-    ( min (startPerasRoundNo curr) (startPerasRoundNo prev)
-    , max (endPerasRoundNo curr) (endPerasRoundNo prev)
-    )
+  PerasEpochContextResolver prev curr mbNext ->
+    -- A missing next epoch context covers no rounds, just like a disabled one
+    let next = fromSMaybe NoPerasEnabled mbNext
+     in case (prev, curr, next) of
+          (NoPerasEnabled, NoPerasEnabled, NoPerasEnabled) ->
+            ( 0
+            , 0
+            )
+          (NoPerasEnabled, NoPerasEnabled, PerasEnabled nextContext) ->
+            ( startPerasRoundNo nextContext
+            , endPerasRoundNo nextContext
+            )
+          (NoPerasEnabled, PerasEnabled currContext, NoPerasEnabled) ->
+            ( startPerasRoundNo currContext
+            , endPerasRoundNo currContext
+            )
+          (NoPerasEnabled, PerasEnabled currContext, PerasEnabled nextContext) ->
+            ( startPerasRoundNo currContext
+            , endPerasRoundNo nextContext
+            )
+          (PerasEnabled prevContext, NoPerasEnabled, NoPerasEnabled) ->
+            ( startPerasRoundNo prevContext
+            , endPerasRoundNo prevContext
+            )
+          (PerasEnabled _, NoPerasEnabled, PerasEnabled _) ->
+            error $
+              "perasEpochContextResolverBounds: impossible, Peras is disabled in the "
+                <> "current epoch but enabled in both the previous and next ones"
+          (PerasEnabled prevContext, PerasEnabled currContext, NoPerasEnabled) ->
+            ( startPerasRoundNo prevContext
+            , endPerasRoundNo currContext
+            )
+          (PerasEnabled prevContext, PerasEnabled _, PerasEnabled nextContext) ->
+            ( startPerasRoundNo prevContext
+            , endPerasRoundNo nextContext
+            )
 
 -- | A handle to a 'PerasEpochContextResolver' that can be used in 'STM' to
 -- resolve round numbers into their corresponding 'PerasEpochContext's.
@@ -468,6 +458,7 @@ mockPerasEpochContextResolverHandle context = do
       ( PerasEpochContextResolver
           NoPerasEnabled
           (PerasEnabled (BoundedPerasEpochContext minBound maxBound context))
+          SNothing
       )
   pure $ PerasEpochContextResolverHandle (readTVar resolverVar)
 
@@ -654,6 +645,10 @@ class
 --
 -- See the documentation of 'StateSupportsPerasEpochContext' for why this
 -- requires constructing epoch contexts from unticked states.
+--
+-- PRECONDITION: the current slot within the epoch is *outside* of the
+-- stabilisation window, because this function doesn't prepare the next epoch
+-- context.
 initPerasEpochContextResolverFromUntickedState ::
   forall blk.
   StateSupportsPerasEpochContext blk =>
@@ -665,11 +660,16 @@ initPerasEpochContextResolverFromUntickedState
   ledgerConfig
   ledgerState
   headerState =
+    -- NOTE: the resolver is created from scratch here, so we don't have any
+    -- information about Peras for the previous epoch (there might not even be
+    -- a previous epoch if we are bootstrapping from Genesis). Hence, using
+    -- 'NoPerasEnabled' for the previous epoch context is the only safe option.
     case chainTipSlot of
       Origin ->
         -- No block has been applied yet, so there is no epoch to build a
         -- context for.
-        newPerasEpochContextResolver NoPerasEnabled
+        PerasEpochContextResolverError
+          "Chain tip slot is at the origin; cannot initialize a proper Peras epoch context resolver."
       NotOrigin slotNo ->
         -- If any error (i.e. 'Left') arises in the following block, embed it
         -- into a 'PerasEpochContextResolverError' constructor.
@@ -680,7 +680,7 @@ initPerasEpochContextResolverFromUntickedState
           -- Check whether Peras is enabled in the era of that epoch
           case collapseEraIndexed eraIndexedEpochToPerasRoundInfo of
             NoPerasEnabled ->
-              Right $ newPerasEpochContextResolver NoPerasEnabled
+              Right $ PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
             PerasEnabled eiEpochToPerasRoundInfo -> do
               -- Derive the Peras parameters from the unticked ledger state
               params <-
@@ -697,7 +697,7 @@ initPerasEpochContextResolverFromUntickedState
                   ledgerState
                   headerState
               -- Wrap it into a fresh resolver
-              Right $ newPerasEpochContextResolver (PerasEnabled boundedContext)
+              Right $ PerasEpochContextResolver NoPerasEnabled (PerasEnabled boundedContext) SNothing
    where
     chainTipSlot =
       fmap annTipSlotNo (headerStateTip headerState)
@@ -714,13 +714,8 @@ initPerasEpochContextResolverFromUntickedState
 
 -- | Tick a 'PerasEpochContextResolver' to a target 'SlotNo'.
 --
--- NOTES:
---   1. To avoid circular dependencies, this function uses a deconstructed
---      'ExtLedgerState' instead of the 'ExtLedgerState' itself.
---   2. It doesn't seem to bring much to differentiate a
---      'PerasEpochContextResolver' from a ticked one at type level, since they
---      need to carry exactly the same information. We tried, and it didn't
---      improve readability.
+-- NOTE: To avoid circular dependencies, this function uses a deconstructed
+-- 'ExtLedgerState' instead of the 'ExtLedgerState' itself.
 tickPerasEpochContextResolver ::
   forall blk.
   StateSupportsPerasEpochContext blk =>
@@ -747,16 +742,52 @@ tickPerasEpochContextResolver
         perasEpochContextResolver
       Right (NextEpoch eraIndexedEpochToPerasRoundInfo) ->
         -- Exactly one epoch boundary was crossed: advance the resolver
-        -- incrementally by one step (sliding window; the current context becomes the previous one).
-        buildAndEmbedBoundedPerasEpochContextWith
-          (advancePerasEpochContextResolver perasEpochContextResolver)
-          eraIndexedEpochToPerasRoundInfo
+        -- incrementally by one step (sliding window; the current context
+        -- becomes the previous one, the next one, if prepared, becomes the
+        -- current one).
+        case perasEpochContextResolver of
+          -- The next epoch context has already been prepared => switch to it,
+          -- unless it doesn't match the epoch actually entered, in which case
+          -- the resolver goes into its error state
+          PerasEpochContextResolver _prevEpochContext currEpochContext (SJust nextEpochContext) ->
+            case checkPreparedEpochContext nextEpochContext eraIndexedEpochToPerasRoundInfo of
+              Left err ->
+                PerasEpochContextResolverError err
+              Right () ->
+                PerasEpochContextResolver
+                  currEpochContext
+                  nextEpochContext
+                  SNothing
+          -- The next epoch context hasn't been prepared => build it from the
+          -- ticked state and slide the window forward
+          PerasEpochContextResolver _prevEpochContext currEpochContext SNothing ->
+            buildAndEmbedBoundedPerasEpochContextWith
+              ( \newEpochContext ->
+                  PerasEpochContextResolver
+                    currEpochContext
+                    newEpochContext
+                    SNothing
+              )
+              eraIndexedEpochToPerasRoundInfo
+          -- The previous resolver is in an error state => re-initialise the
+          -- window, leaving the previous epoch context disabled
+          PerasEpochContextResolverError{} ->
+            buildAndEmbedBoundedPerasEpochContextWith
+              ( \newEpochContext ->
+                  PerasEpochContextResolver
+                    NoPerasEnabled
+                    newEpochContext
+                    SNothing
+              )
+              eraIndexedEpochToPerasRoundInfo
       Right (ManyEpochsCrossed eraIndexedEpochToPerasRoundInfo) ->
         -- More than one epoch boundary was crossed at once, which is only
         -- possible when the chain skips one or more entire epochs (e.g. a
         -- sparse/empty chain, or a node ticking its ledger far ahead of its
         -- tip). The sliding window cannot be advanced incrementally
-        -- across the gap, so we re-initialise it at the target epoch.
+        -- across the gap, so we re-initialise it at the target epoch. Since we
+        -- cannot faithfully build a context for the previous (gap) epoch, using
+        -- 'NoPerasEnabled' for it is the only safe option.
         --
         -- NOTE: this should be an impossible case in production, as we
         -- expect at least one block per epoch. However, we still need to
@@ -764,7 +795,12 @@ tickPerasEpochContextResolver
         -- test suites, where we might tick the ledger far ahead of its tip.
         -- See: https://github.com/tweag/cardano-peras/issues/260
         buildAndEmbedBoundedPerasEpochContextWith
-          newPerasEpochContextResolver
+          ( \newEpochContext ->
+              PerasEpochContextResolver
+                NoPerasEnabled
+                newEpochContext
+                SNothing
+          )
           eraIndexedEpochToPerasRoundInfo
    where
     chainTipSlot =
@@ -805,6 +841,37 @@ tickPerasEpochContextResolver
                   embedF (PerasEnabled boundedContext)
         NoPerasEnabled ->
           embedF NoPerasEnabled
+
+    -- Check that a prepared next epoch context matches the epoch actually
+    -- entered, i.e. that Peras is either disabled in both, or enabled in both
+    -- with the same range of rounds.
+    checkPreparedEpochContext ::
+      PerasEnabled (BoundedPerasEpochContext blk) ->
+      EraIndexed (HardForkIndices blk) (PerasEnabled EpochToPerasRoundInfo) ->
+      Either String ()
+    checkPreparedEpochContext preparedEpochContext eraIndexedEpochToPerasRoundInfo
+      | preparedRounds == enteredRounds =
+          Right ()
+      | otherwise =
+          Left $
+            "tickPerasEpochContextResolver: when ticking to "
+              <> show targetSlot
+              <> ", the prepared next epoch context ("
+              <> describeRounds preparedRounds
+              <> ") doesn't match the epoch actually entered ("
+              <> describeRounds enteredRounds
+              <> ")"
+     where
+      preparedRounds =
+        (\context -> (startPerasRoundNo context, endPerasRoundNo context))
+          <$> perasEnabledToMaybe preparedEpochContext
+      enteredRounds =
+        (\info -> (etpriEpochStartPerasRound info, etpriEpochEndPerasRound info))
+          <$> perasEnabledToMaybe (forgetEraIndex eraIndexedEpochToPerasRoundInfo)
+      describeRounds =
+        maybe
+          "Peras disabled"
+          (\(start, end) -> "rounds [" <> show start <> ", " <> show end <> ")")
 
 -- | Add the Peras epoch context of the next epoch to the
 -- 'PerasEpochContextResolver', once the candidate nonce for the next epoch is

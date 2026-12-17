@@ -555,7 +555,8 @@ decodeExtLedgerState
 
     defaultPerasState =
       PerasState
-        { perasEpochContextResolver = PerasEpochContextResolver NoPerasEnabled NoPerasEnabled
+        { perasEpochContextResolver =
+            PerasEpochContextResolver NoPerasEnabled NoPerasEnabled SNothing
         , latestPerasCertOnChainRound = SNothing
         }
 
