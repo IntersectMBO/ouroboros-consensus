@@ -66,46 +66,46 @@ protocolInfoBinary
   eraParams2
   toPartialConsensusConfig2
   toPartialLedgerConfig2 =
-    let ledgerConfig =
-          HardForkLedgerConfig
-            { hardForkLedgerConfigShape = shape
-            , hardForkLedgerConfigPerEra =
-                PerEraLedgerConfig
-                  ( WrapPartialLedgerConfig (toPartialLedgerConfig1 ledgerConfig1)
-                      :* WrapPartialLedgerConfig (toPartialLedgerConfig2 ledgerConfig2)
-                      :* Nil
-                  )
+    let topLevelConfig =
+          TopLevelConfig
+            { topLevelConfigProtocol =
+                HardForkConsensusConfig
+                  { hardForkConsensusConfigK = k
+                  , hardForkConsensusConfigShape = shape
+                  , hardForkConsensusConfigPerEra =
+                      PerEraConsensusConfig
+                        ( WrapPartialConsensusConfig (toPartialConsensusConfig1 consensusConfig1)
+                            :* WrapPartialConsensusConfig (toPartialConsensusConfig2 consensusConfig2)
+                            :* Nil
+                        )
+                  }
+            , topLevelConfigLedger =
+                HardForkLedgerConfig
+                  { hardForkLedgerConfigShape = shape
+                  , hardForkLedgerConfigPerEra =
+                      PerEraLedgerConfig
+                        ( WrapPartialLedgerConfig (toPartialLedgerConfig1 ledgerConfig1)
+                            :* WrapPartialLedgerConfig (toPartialLedgerConfig2 ledgerConfig2)
+                            :* Nil
+                        )
+                  }
+            , topLevelConfigBlock =
+                HardForkBlockConfig $
+                  PerEraBlockConfig $
+                    (blockConfig1 :* blockConfig2 :* Nil)
+            , topLevelConfigCodec =
+                HardForkCodecConfig $
+                  PerEraCodecConfig $
+                    (codecConfig1 :* codecConfig2 :* Nil)
+            , topLevelConfigStorage =
+                HardForkStorageConfig $
+                  PerEraStorageConfig $
+                    (storageConfig1 :* storageConfig2 :* Nil)
+            , topLevelConfigCheckpoints = emptyCheckpointsMap
             }
      in ( ProtocolInfo
             { pInfoConfig =
-                TopLevelConfig
-                  { topLevelConfigProtocol =
-                      HardForkConsensusConfig
-                        { hardForkConsensusConfigK = k
-                        , hardForkConsensusConfigShape = shape
-                        , hardForkConsensusConfigPerEra =
-                            PerEraConsensusConfig
-                              ( WrapPartialConsensusConfig (toPartialConsensusConfig1 consensusConfig1)
-                                  :* WrapPartialConsensusConfig (toPartialConsensusConfig2 consensusConfig2)
-                                  :* Nil
-                              )
-                        }
-                  , topLevelConfigLedger =
-                      ledgerConfig
-                  , topLevelConfigBlock =
-                      HardForkBlockConfig $
-                        PerEraBlockConfig $
-                          (blockConfig1 :* blockConfig2 :* Nil)
-                  , topLevelConfigCodec =
-                      HardForkCodecConfig $
-                        PerEraCodecConfig $
-                          (codecConfig1 :* codecConfig2 :* Nil)
-                  , topLevelConfigStorage =
-                      HardForkStorageConfig $
-                        PerEraStorageConfig $
-                          (storageConfig1 :* storageConfig2 :* Nil)
-                  , topLevelConfigCheckpoints = emptyCheckpointsMap
-                  }
+                topLevelConfig
             , pInfoInitLedger =
                 let ledgerState =
                       HardForkLedgerState $
@@ -117,7 +117,7 @@ protocolInfoBinary
                             headerStateChainDep initHeaderState1
                     perasState =
                       initPerasState
-                        ledgerConfig
+                        topLevelConfig
                         ledgerState
                         headerState
                  in ExtLedgerState

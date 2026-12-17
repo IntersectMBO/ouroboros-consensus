@@ -755,7 +755,7 @@ benchmarkLedgerOps mOutfile ledgerAppMode AnalysisEnv{db, registry, startFrom, c
     LedgerDB.push intLedgerDB . maybe id (prependDiffs . fst) ebDiffs $
       let ledgerState = (prependDiffs tkLdgrSt newLedger)
           headerState = newHeader
-          perasState = initPerasState lcfg ledgerState headerState
+          perasState = initPerasState cfg ledgerState headerState
        in ExtLedgerState
             { ledgerState
             , headerState

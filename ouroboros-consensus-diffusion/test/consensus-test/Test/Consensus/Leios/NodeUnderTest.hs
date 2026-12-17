@@ -372,7 +372,7 @@ withNodeUnderTest cfg tracers nodeDBs leiosDB body = do
           <$> openChainDB
             dbRegistry
             (topLevelConfigOf cfg)
-            (leiosTestInitExtLedger (nodeConfigLedger cfg))
+            (leiosTestInitExtLedger (topLevelConfigOf cfg))
             (mountedIn (nodeDBsImm nodeDBs))
             (mountedIn (nodeDBsVol nodeDBs))
             (seedSnapshotDelay seeds)

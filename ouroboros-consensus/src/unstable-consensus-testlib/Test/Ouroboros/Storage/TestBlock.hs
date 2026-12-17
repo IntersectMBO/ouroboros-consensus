@@ -103,7 +103,6 @@ import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.Abstract
   ( ImmutableEraParams (immutableEraParams)
   )
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HardFork.History.EraParams
   ( EraParams (eraGenesisWin)
@@ -764,15 +763,13 @@ instance HasHardForkHistory TestBlock where
 -- distibution and on-chain parameters are defined using mocked up values that
 -- are sufficiently well defined for our current testing purposes.
 instance StateSupportsPerasEpochContext TestBlock where
-  type MaybeEraIndexedEpochToPerasRoundInfo TestBlock = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
+  stabilisationWindow _ _ = 0 -- TODO: fix to a proper value if we want this test block to work with Genesis sync
 
 -- NOTE: this is a mocked up implementation without crypto!
 instance BlockSupportsPeras TestBlock where
@@ -794,11 +791,11 @@ instance InspectLedger TestBlock
 testInitLedger :: LedgerState TestBlock EmptyMK
 testInitLedger = TestLedger GenesisPoint GenesisHash Nothing
 
-testInitExtLedger :: LedgerConfig TestBlock -> ExtLedgerState TestBlock EmptyMK
-testInitExtLedger ledgerConfig =
+testInitExtLedger :: TopLevelConfig TestBlock -> ExtLedgerState TestBlock EmptyMK
+testInitExtLedger topLevelConfig =
   let ledgerState = testInitLedger
       headerState = genesisHeaderState ()
-      perasState = initPerasState ledgerConfig ledgerState headerState
+      perasState = initPerasState topLevelConfig ledgerState headerState
    in ExtLedgerState
         { ledgerState
         , headerState

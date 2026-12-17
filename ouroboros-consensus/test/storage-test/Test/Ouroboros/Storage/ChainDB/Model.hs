@@ -45,6 +45,7 @@ module Test.Ouroboros.Storage.ChainDB.Model
   , immutableChain
   , immutableSlotNo
   , invalid
+  , isGCed
   , isOpen
   , isValid
   , roundNoOfLatestCertSeen
@@ -95,7 +96,6 @@ import Control.Monad.Except (runExcept)
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Containers.ListUtils (nubOrdOn)
-import Data.Foldable (foldMap')
 import Data.Function (on, (&))
 import Data.Functor (($>), (<&>))
 import Data.List (isInfixOf, isPrefixOf, sortBy)
@@ -106,6 +106,7 @@ import Data.Proxy
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.TreeDiff
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (WithArrivalTime (..))
@@ -174,6 +175,9 @@ data Model blk = Model
   -- other functions in this module ignore this for simplicity. The mock
   -- ChainDB that wraps this model will throw a 'ClosedDBError' whenever
   -- it is used while closed.
+  , isGCed :: Bool
+  -- ^ Whether the ChainDB has been GCed since the last block insertion.
+  -- This is used to determine whether a PerasCert may make the immutable tip recede.
   }
   deriving Generic
 
@@ -267,76 +271,62 @@ tipPoint = maybe GenesisPoint blockPoint . tipBlock
 getMaxSlotNo :: HasHeader blk => Model blk -> MaxSlotNo
 getMaxSlotNo = foldMap (MaxSlotNo . blockSlot) . blocks
 
--- | Actual amount of weight that can be rolled back. This can non-trivially
--- smaller than @k@ in the following cases:
+-- | Actual number of blocks that can be rolled back. This can non-trivially
+-- be smaller than @k@ in the following cases:
 --
--- * Near genesis, the chain might not have grown sufficiently yet.
--- * After VolatileDB corruption, the whole chain might have more than weight
---   @k@, but the tip of the ImmutableDB might be buried under significantly
---   less than weight @k@ worth of blocks.
-maxActualRollback ::
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
-  SecurityParam -> Model blk -> PerasWeight
+-- * Near genesis, the chain might not be @k@ blocks long yet.
+-- * After VolatileDB corruption, the whole chain might be >= @k@ blocks, but
+--   the tip of the ImmutableDB might be closer than @k@ blocks away from the
+--   current chain's tip.
+maxActualRollback :: HasHeader blk => SecurityParam -> Model blk -> Int
 maxActualRollback k m =
-  foldMap' (weightBoostOfPoint weights)
+  length
     . takeWhile (/= immutableTipPoint)
     . map blockPoint
     . Chain.toNewestFirst
     . currentChain
     $ m
  where
-  weights = perasWeights m
-
   immutableTipPoint = Chain.headPoint (immutableChain k m)
 
 -- | Return the immutable prefix of the current chain.
 --
 -- This is the longest of the given two chains:
 --
--- 1. The current chain with the longest suffix of weight at most @k@ dropped.
+-- 1. The current chain with the longest suffix of length at most @k@ dropped.
 -- 2. The chain formed by the blocks in 'immutableDbChain', i.e., the
 --    \"ImmutableDB\". We need to take this case in consideration because the
 --    VolatileDB might have been wiped.
 --
--- We need this because we do not allow rolling back more than weight @k@, but
+-- We need this because we do not allow rolling back more than length @k@, but
 -- the background thread copying blocks from the VolatileDB to the ImmutableDB
 -- might not have caught up yet. This means we cannot use the tip of the
 -- ImmutableDB to know the most recent \"immutable\" block.
 immutableChain ::
   forall blk.
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
   SecurityParam ->
   Model blk ->
   Chain blk
 immutableChain k m =
-  maxBy
-    -- As one of the two chains is a prefix of the other, Peras weight doesn't
-    -- matter here.
-    Chain.length
-    (dropAtMostWeight (maxRollbackWeight k) (currentChain m))
+  longest
+    (dropAtMostLength (unNonZero $ maxRollbacks k) (currentChain m))
     (immutableDbChain m)
  where
-  maxBy f a b
-    | f a >= f b = a
+  longest a b
+    | Chain.length a >= Chain.length b = a
     | otherwise = b
 
-  weights = perasWeights m
-
-  -- Drop the longest suffix with at most the given weight.
-  dropAtMostWeight :: PerasWeight -> Chain blk -> Chain blk
-  dropAtMostWeight budget = go mempty
+  -- Drop the longest suffix with at most the given length.
+  dropAtMostLength :: Word64 -> Chain blk -> Chain blk
+  dropAtMostLength budget = go 0
    where
     go w = \case
       Genesis -> Genesis
-      c@(c' :> b)
+      c@(c' :> _block)
         | w' <= budget -> go w' c'
         | otherwise -> c
        where
-        w' = w <> PerasWeight 1 <> weightBoostOfPoint weights (blockPoint b)
+        w' = w + 1
 
 -- | Return the volatile suffix of the current chain.
 --
@@ -344,13 +334,12 @@ immutableChain k m =
 --
 -- This is the shortest of the given two chain fragments:
 --
--- 1. The longest suffix of the current chain with weight at most @k@.
+-- 1. The longest suffix of the current chain with length at most @k@.
 -- 2. The suffix of the current chain not part of the 'immutableDbChain', i.e.,
 --    the \"ImmutableDB\".
 volatileChain ::
   ( HasHeader a
   , HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
   ) =>
   SecurityParam ->
   -- | Provided since 'AnchoredFragment' is not a functor
@@ -376,9 +365,7 @@ volatileChain k f m =
 -- because the background thread copying blocks to the ImmutableDB might not
 -- have caught up.
 immutableBlockNo ::
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  HasHeader blk =>
   SecurityParam -> Model blk -> WithOrigin BlockNo
 immutableBlockNo k = Chain.headBlockNo . immutableChain k
 
@@ -388,9 +375,7 @@ immutableBlockNo k = Chain.headBlockNo . immutableChain k
 -- This is used for garbage collection of the VolatileDB, which is done in
 -- terms of slot numbers, not in terms of block numbers.
 immutableSlotNo ::
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  HasHeader blk =>
   SecurityParam ->
   Model blk ->
   WithOrigin SlotNo
@@ -461,6 +446,7 @@ empty loe initLedger =
     , invalid = Map.empty
     , isOpen = True
     , loeFragment = loe $> Fragment.Empty Fragment.AnchorGenesis
+    , isGCed = True
     }
 
 addBlock ::
@@ -481,6 +467,11 @@ addBlock cfg blk m
         cfg
         m
           { volatileDbBlocks = Map.insert (blockHash blk) blk (volatileDbBlocks m)
+          , -- We set 'isGCed' to False here because we have added a new block.
+            -- This can cause chain selection to switch to a longer/different chain,
+            -- thus making some blocks in the volatile DB eligible to the immutable DB
+            -- and collectable by GC.
+            isGCed = False
           }
  where
   secParam = configSecurityParam cfg
@@ -565,6 +556,7 @@ chainSelection cfg m =
     , invalid = invalid'
     , isOpen = True
     , loeFragment = loeFragment m
+    , isGCed = isGCed m
     }
  where
   secParam = configSecurityParam cfg
@@ -732,9 +724,7 @@ updateLoE cfg f m = (tipPoint m', m')
 -------------------------------------------------------------------------------}
 
 stream ::
-  ( GetPrevHash blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  GetPrevHash blk =>
   SecurityParam ->
   StreamFrom blk ->
   StreamTo blk ->
@@ -1044,9 +1034,7 @@ successors = Map.unionsWith Map.union . map single
 
 between ::
   forall blk.
-  ( GetPrevHash blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  GetPrevHash blk =>
   SecurityParam ->
   StreamFrom blk ->
   StreamTo blk ->
@@ -1056,8 +1044,7 @@ between k from to m = do
   fork <- errFork
   -- See #871.
   if partOfCurrentChain fork
-    || Fragment.forksAtMostKWeight
-      (perasWeights m)
+    || Fragment.forksAtMostKLength
       (maxActualRollback k m)
       currentFrag
       fork
@@ -1148,9 +1135,7 @@ between k from to m = do
 -- tip).
 garbageCollectable ::
   forall blk.
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  HasHeader blk =>
   SecurityParam -> Model blk -> blk -> Bool
 garbageCollectable secParam m b =
   -- Note: we don't use the block number but the slot number, as the
@@ -1166,9 +1151,7 @@ garbageCollectable secParam m b =
 -- case from a block that was never added to the model in the first place.
 garbageCollectablePoint ::
   forall blk.
-  ( HasHeader blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  HasHeader blk =>
   SecurityParam -> Model blk -> RealPoint blk -> Bool
 garbageCollectablePoint secParam m pt
   | Just blk <- getBlock (realPointHash pt) m =
@@ -1181,9 +1164,7 @@ garbageCollectablePoint secParam m pt
 -- garbage collected it.
 garbageCollectableIteratorNext ::
   forall blk.
-  ( ModelSupportsBlock blk
-  , IsPerasCert (PerasCert blk) blk
-  ) =>
+  ModelSupportsBlock blk =>
   SecurityParam -> Model blk -> IteratorId -> Bool
 garbageCollectableIteratorNext secParam m itId =
   case fst (iteratorNext itId GetBlock m) of
@@ -1214,6 +1195,7 @@ garbageCollect secParam m@Model{..} =
     , perasVoteModel = case gcSlot of
         Origin -> perasVoteModel
         NotOrigin slotNo -> PerasVoteDBModel.garbageCollect slotNo perasVoteModel
+    , isGCed = True
     }
  where
   gcSlot = immutableSlotNo secParam m
@@ -1284,6 +1266,7 @@ wipeVolatileDB cfg m =
         -- VolDB can invalidate this when some immutable blocks have not yet
         -- been persisted.
         loeFragment = Fragment.Empty Fragment.AnchorGenesis <$ loeFragment m
+      , isGCed = True
       }
 
   -- Get the chain ending at the ImmutableDB by doing chain selection on the

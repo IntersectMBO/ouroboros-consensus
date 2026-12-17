@@ -87,7 +87,7 @@ instance ChainOrder (TiebreakerView proto) => ChainOrder (WeightedSelectView pro
       GT -> ShouldNotSwitch GT
 
 -- | Get the 'WeightedSelectView' for a fragment using the given
--- 'PerasWeightSnapshot'. Note that this is only meanigful for comparisons
+-- 'PerasWeightSnapshot'. Note that this is only meaningful for comparisons
 -- against other fragments /with the same anchor/.
 --
 -- Returns 'EmptyFragment' iff the input fragment is empty.

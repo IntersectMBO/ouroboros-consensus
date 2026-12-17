@@ -58,7 +58,6 @@ import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory (..))
 import Ouroboros.Consensus.HardFork.Combinator
 import Ouroboros.Consensus.HardFork.Combinator.Condense
 import Ouroboros.Consensus.HardFork.Combinator.Serialisation.Common
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as History
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -312,15 +311,13 @@ instance HasHardForkHistory BlockB where
   hardForkSummary = error "BlockB being used as a SingleEraBlock"
 
 instance StateSupportsPerasEpochContext BlockB where
-  type MaybeEraIndexedEpochToPerasRoundInfo BlockB = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
+  stabilisationWindow _ _ = 0 -- TODO: fix to a proper value if we want this test block to work with Genesis sync
 
 instance BlockSupportsPeras BlockB where
   type PerasCrypto BlockB = MockPerasCrypto BlockB

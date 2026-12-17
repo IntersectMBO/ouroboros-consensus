@@ -844,7 +844,7 @@ protocolInfoCardano (SomeHasFS hasFS) paramsCardano
     st' <- hsequence' (hap perEraInjections st)
     let ledgerState = HardForkLedgerState st'
     let headerState = initHeaderState
-    let perasState = initPerasState ledgerConfig ledgerState headerState
+    let perasState = initPerasState cfg ledgerState headerState
     pure
       ExtLedgerState
         { ledgerState

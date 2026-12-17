@@ -58,8 +58,9 @@ import NoThunks.Class
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.HeaderValidation (HeaderWithTime (..))
-import Ouroboros.Consensus.Ledger.Extended (mkPerasEpochContextResolverHandle)
+import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (perasState))
 import Ouroboros.Consensus.Ledger.Inspect
+import Ouroboros.Consensus.Ledger.Peras (PerasState (perasEpochContextResolver))
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextResolverHandle (..)
@@ -239,7 +240,9 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
   lift $ do
     traceWith tracer $ TraceOpenEvent OpenedLgrDB
 
-    let resolverHandle = mkPerasEpochContextResolverHandle (LedgerDB.getVolatileTip lgrDB)
+    let resolverHandle =
+          PerasEpochContextResolverHandle $
+            (perasEpochContextResolver . perasState) <$> LedgerDB.getImmutableTip lgrDB
     perasCertDB <- PerasCertDB.createDB argsPerasCertDB
     perasVoteDB <- PerasVoteDB.createDB argsPerasVoteDB resolverHandle
 
@@ -323,6 +326,7 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
             , cdbChainSelStarvation = varChainSelStarvation
             , cdbPerasCertDB = perasCertDB
             , cdbPerasVoteDB = perasVoteDB
+            , cdbPerasEpochContextResolverHandle = resolverHandle
             , cdbSnapshotDelayRNG = varSnapshotDelayRNG
             , cdbLeiosDb = leiosDb
             , cdbAcquiredEbs = varAcquiredEbs
@@ -371,10 +375,7 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
             , addPerasVoteWithAsyncCertHandling = getEnv1 h ChainSel.addPerasVoteWithAsyncCertHandling
             , getPerasVotesAfter = getEnvSTM1 h Query.getPerasVotesAfter
             , getPerasVoteIds = getEnvSTM h Query.getPerasVoteIds
-            , getPerasEpochContextResolverHandle =
-                PerasEpochContextResolverHandle $
-                  getEnvSTM h $
-                    Query.getPerasEpochContextResolver
+            , getPerasEpochContextResolverHandle = resolverHandle
             , getPerasVotingViewHandle =
                 PerasVotingViewHandle $ \roundNo ->
                   getEnvSTM h $

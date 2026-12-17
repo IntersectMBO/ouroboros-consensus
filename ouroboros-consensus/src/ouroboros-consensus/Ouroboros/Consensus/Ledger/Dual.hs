@@ -83,7 +83,6 @@ import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Config.SupportsNode
 import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.PartialConfig
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.CommonProtocolParams
@@ -1252,13 +1251,11 @@ instance
   ) =>
   StateSupportsPerasEpochContext (DualBlock m a)
   where
-  type MaybeEraIndexedEpochToPerasRoundInfo (DualBlock m a) = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "DualBlock does not support Peras"
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "DualBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "DualBlock does not support Peras"
+  stabilisationWindow _ _ = 0
 
 instance
   ( StandardHash m

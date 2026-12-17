@@ -29,34 +29,35 @@ protocolInfoBft ::
   HardFork.EraParams ->
   ProtocolInfo MockBftBlock
 protocolInfoBft numCoreNodes nid securityParam eraParams =
-  let ledgerConfig = SimpleLedgerConfig () eraParams defaultMockConfig
+  let topLevelConfig =
+        TopLevelConfig
+          { topLevelConfigProtocol =
+              BftConfig
+                { bftParams =
+                    BftParams
+                      { bftNumNodes = numCoreNodes
+                      , bftSecurityParam = securityParam
+                      }
+                , bftSignKey = signKey nid
+                , bftVerKeys =
+                    Map.fromList
+                      [ (CoreId n, verKey n)
+                      | n <- enumCoreNodes numCoreNodes
+                      ]
+                }
+          , topLevelConfigLedger = SimpleLedgerConfig () eraParams defaultMockConfig
+          , topLevelConfigBlock = SimpleBlockConfig
+          , topLevelConfigCodec = SimpleCodecConfig
+          , topLevelConfigStorage = SimpleStorageConfig securityParam
+          , topLevelConfigCheckpoints = emptyCheckpointsMap
+          }
    in ProtocolInfo
         { pInfoConfig =
-            TopLevelConfig
-              { topLevelConfigProtocol =
-                  BftConfig
-                    { bftParams =
-                        BftParams
-                          { bftNumNodes = numCoreNodes
-                          , bftSecurityParam = securityParam
-                          }
-                    , bftSignKey = signKey nid
-                    , bftVerKeys =
-                        Map.fromList
-                          [ (CoreId n, verKey n)
-                          | n <- enumCoreNodes numCoreNodes
-                          ]
-                    }
-              , topLevelConfigLedger = ledgerConfig
-              , topLevelConfigBlock = SimpleBlockConfig
-              , topLevelConfigCodec = SimpleCodecConfig
-              , topLevelConfigStorage = SimpleStorageConfig securityParam
-              , topLevelConfigCheckpoints = emptyCheckpointsMap
-              }
+            topLevelConfig
         , pInfoInitLedger =
             let ledgerState = genesisSimpleLedgerState addrDist
                 headerState = genesisHeaderState ()
-                perasState = initPerasState ledgerConfig ledgerState headerState
+                perasState = initPerasState topLevelConfig ledgerState headerState
              in ExtLedgerState
                   { ledgerState
                   , headerState

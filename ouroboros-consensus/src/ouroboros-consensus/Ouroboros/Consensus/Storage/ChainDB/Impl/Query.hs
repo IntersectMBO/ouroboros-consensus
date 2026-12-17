@@ -5,7 +5,6 @@
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
-{-# LANGUAGE TypeOperators #-}
 
 -- | Queries
 module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
@@ -31,7 +30,6 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
   , getLatestPerasCertOnChainRound
   , getPerasVotingView
   , getPerasCertInclusionView
-  , getPerasEpochContextResolver
   , getTimeResolutionContext
   , getStatistics
   , getTipBlock
@@ -49,7 +47,7 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
   , getChainSelStarvation
   ) where
 
-import Cardano.Ledger.BaseTypes (WithOrigin (..))
+import Cardano.Ledger.BaseTypes (NonZero (..), WithOrigin (..))
 import Control.Monad (void)
 import Control.Monad.Trans.Class
 import Control.ResourceRegistry
@@ -75,10 +73,9 @@ import Ouroboros.Consensus.Peras.Cert.Inclusion
   , mkPerasCertInclusionView
   )
 import Ouroboros.Consensus.Peras.Context
-  ( PerasEpochContextResolver
-  , StateSupportsPerasEpochContext
+  ( StateSupportsPerasEpochContext
   , TimeResolutionContext (..)
-  , resolveRoundNo
+  , resolveRoundNoWithHandle
   )
 import Ouroboros.Consensus.Peras.Voting.View
   ( PerasVotingView
@@ -86,10 +83,7 @@ import Ouroboros.Consensus.Peras.Voting.View
   , perasChainAtCandidateBlock
   , runPerasQry
   )
-import Ouroboros.Consensus.Peras.Weight
-  ( PerasWeightSnapshot
-  , takeVolatileSuffix
-  )
+import Ouroboros.Consensus.Peras.Weight (PerasWeightSnapshot)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( BlockComponent (..)
@@ -127,23 +121,22 @@ import Ouroboros.Network.Protocol.LocalStateQuery.Type
 
 -- | Return the last @k@ headers.
 --
--- While the in-memory fragment ('cdbChain') might temporarily have more weight
--- than @k@ (until the background thread has copied those blocks to the
--- ImmutableDB), this function will never return a fragment heavier than @k@.
+-- While the in-memory fragment ('cdbChain') might temporarily have more than
+-- @k@ blocks (until the background thread has copied those blocks to the
+-- ImmutableDB), this function will never return a fragment lengthier than @k@.
 --
 -- The anchor point of the returned fragment will be the most recent
 -- \"immutable\" block, i.e. a block that cannot be rolled back. In
 -- ChainDB.md, we call this block @i@.
 --
--- Note that the returned fragment may have weight less than @k@ in case the
--- whole chain itself weights less than @k@, or in case the VolatileDB was
+-- Note that the returned fragment may have fewer than @k@ blocks in case the
+-- whole chain itself is shorter than @k@, or in case the VolatileDB was
 -- corrupted. In the latter case, we don't take blocks already in the
 -- ImmutableDB into account, as we know they /must/ have been \"immutable\" at
 -- some point, and, therefore, /must/ still be \"immutable\".
 getCurrentChain ::
   forall m blk.
   ( IOLike m
-  , StandardHash blk
   , HasHeader (Header blk)
   , ConsensusProtocol (BlockProtocol blk)
   ) =>
@@ -172,19 +165,16 @@ getCurrentChainWithTime cdb@CDB{..} =
 getCurrentChainLike ::
   forall m blk h.
   ( IOLike m
-  , StandardHash blk
   , HasHeader h
-  , HeaderHash blk ~ HeaderHash h
   , ConsensusProtocol (BlockProtocol blk)
   ) =>
   ChainDbEnv m blk ->
   STM m (AnchoredFragment h) ->
   STM m (AnchoredFragment h)
-getCurrentChainLike cdb@CDB{..} getCurChain = do
-  weights <- forgetFingerprint <$> getPerasWeightSnapshot cdb
-  takeVolatileSuffix weights k <$> getCurChain
+getCurrentChainLike CDB{..} getCurChain = do
+  AF.anchorNewest (unNonZero k) <$> getCurChain
  where
-  k = configSecurityParam cdbTopLevelConfig
+  SecurityParam k = configSecurityParam cdbTopLevelConfig
 
 -- | Get a 'HeaderStateHistory' populated with the 'HeaderState's of the
 -- last @k@ blocks of the current chain.
@@ -408,13 +398,6 @@ getLatestPerasCertOnChainRound CDB{..} = do
     . perasState
     <$> LedgerDB.getVolatileTip cdbLedgerDB
 
-getPerasEpochContextResolver ::
-  MonadSTM m =>
-  ChainDbEnv m blk ->
-  STM m (PerasEpochContextResolver blk)
-getPerasEpochContextResolver =
-  fmap (perasEpochContextResolver . perasState) . getCurrentLedger
-
 getPerasVotingView ::
   ( StateSupportsPerasEpochContext blk
   , IOLike m
@@ -431,9 +414,7 @@ getPerasVotingView ::
         (PerasVotingView (WithArrivalTime (ValidatedPerasCert blk)) blk)
     )
 getPerasVotingView roundNo env = do
-  resolver <-
-    getPerasEpochContextResolver env
-  case resolveRoundNo resolver roundNo of
+  resolveRoundNoWithHandle (cdbPerasEpochContextResolverHandle env) roundNo >>= \case
     Left err ->
       pure $ Left $ PerasVotingViewEpochContextNotFoundForRound err
     Right epochContext -> do
@@ -473,9 +454,7 @@ getPerasCertInclusionView roundNo env =
     Nothing ->
       pure $ Right Nothing
     Just latestCertSeen -> do
-      resolver <-
-        getPerasEpochContextResolver env
-      case resolveRoundNo resolver roundNo of
+      resolveRoundNoWithHandle (cdbPerasEpochContextResolverHandle env) roundNo >>= \case
         Left err ->
           pure $ Left (PerasCertInclusionEpochContextNotFoundForRound err)
         Right epochContext -> do

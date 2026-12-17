@@ -73,6 +73,7 @@ import qualified Data.SOP.Tails as Tails
 import Data.SOP.Telescope (Telescope (..))
 import qualified Data.SOP.Telescope as Telescope
 import Data.Typeable
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks (..))
 import Ouroboros.Consensus.Block
@@ -94,12 +95,8 @@ import Ouroboros.Consensus.HardFork.Combinator.State.Types
 import Ouroboros.Consensus.HardFork.Combinator.Translation
 import Ouroboros.Consensus.HardFork.History
   ( Bound (..)
-  , EpochToPerasRoundInfo
-  , EraIndexed
   , EraParams
   , SafeZone (..)
-  , eraIndexedToNS
-  , forgetEraIndex
   )
 import qualified Ouroboros.Consensus.HardFork.History as History
 import Ouroboros.Consensus.HeaderValidation
@@ -449,13 +446,6 @@ instance
   CanHardFork xs =>
   StateSupportsPerasEpochContext (HardForkBlock xs)
   where
-  type
-    MaybeEraIndexedEpochToPerasRoundInfo (HardForkBlock xs) =
-      EraIndexed xs EpochToPerasRoundInfo
-
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = id
-
   mkPerasParamsFromLedger cfg (HardForkLedgerState st) =
     derivePerasParamsFromLedger
       (State.epochInfoLedger cfg st)
@@ -494,34 +484,20 @@ instance
           $ Match.matchNS
             (projectTickedLedgerState tickedLedgerState)
             (projectTickedHeaderState tickedHeaderState)
-      -- Check that the epoch-to-round info belongs to that same era too
-      nsEraInfoLedgerStateHeaderState <-
-        first
-          ( \_mismatch ->
-              "mkBoundedPerasEpochContextFromTickedState for HFC block: the "
-                ++ "epoch-to-round info and the (ledger state, header state) "
-                ++ "belong to different eras"
-          )
-          $ Match.matchNS
-            (eraIndexedToNS epochToPerasRoundInfo)
-            nsLedgerStateHeaderState
       -- Dispatch to the era-specific implementation
       fmap injectHFCBoundedPerasEpochContext
         . hsequence'
         . hcmap
           proxySingle
-          ( \( Pair
-                 (K epochToPerasRoundInfo')
-                 (Pair (FlipTickedLedgerState tickedLedgerState') (Comp tickedHeaderState'))
-               ) ->
-                Comp $
-                  mkBoundedPerasEpochContextFromTickedState
-                    epochToPerasRoundInfo'
-                    (castPerasParams params) -- See note below about 'PerasParams'.
-                    tickedLedgerState'
-                    tickedHeaderState'
+          ( \(Pair (FlipTickedLedgerState tickedLedgerState') (Comp tickedHeaderState')) ->
+              Comp $
+                mkBoundedPerasEpochContextFromTickedState
+                  epochToPerasRoundInfo
+                  (castPerasParams params) -- See note below about 'PerasParams'.
+                  tickedLedgerState'
+                  tickedHeaderState'
           )
-        $ nsEraInfoLedgerStateHeaderState
+        $ nsLedgerStateHeaderState
      where
       -- Project the ticked ledger state of the current era.
       projectTickedLedgerState =
@@ -559,31 +535,20 @@ instance
           $ Match.matchNS
             (projectLedgerState ledgerState)
             (projectHeaderState headerState)
-      -- Check that the epoch-to-round info belongs to that same era too
-      nsEraInfoLedgerStateHeaderState <-
-        first
-          ( \_mismatch ->
-              "mkBoundedPerasEpochContextFromUntickedState for HFC block: the "
-                ++ "epoch-to-round info and the (ledger state, header state) "
-                ++ "belong to different eras"
-          )
-          $ Match.matchNS
-            (eraIndexedToNS epochToPerasRoundInfo)
-            nsLedgerStateHeaderState
       -- Dispatch to the era-specific implementation
       fmap injectHFCBoundedPerasEpochContext
         . hsequence'
         . hcmap
           proxySingle
-          ( \(Pair (K epochToPerasRoundInfo') (Pair (Flip ledgerState') headerState')) ->
+          ( \(Pair (Flip ledgerState') headerState') ->
               Comp $
                 mkBoundedPerasEpochContextFromUntickedState
-                  epochToPerasRoundInfo'
+                  epochToPerasRoundInfo
                   (castPerasParams params) -- See note below about 'PerasParams'.
                   ledgerState'
                   headerState'
           )
-        $ nsEraInfoLedgerStateHeaderState
+        $ nsLedgerStateHeaderState
      where
       -- Project the ledger state of the current era.
       projectLedgerState =
@@ -598,6 +563,35 @@ instance
         hmap
           (\(WrapChainDepState st) -> HeaderState Origin st)
           (State.tip headerStateChainDep)
+
+  stabilisationWindow
+    HardForkConsensusConfig{hardForkConsensusConfigPerEra}
+    HeaderState{headerStateChainDep} =
+      hcollapse $
+        hczipWith
+          proxySingle
+          stabilisationWindowEra
+          (getPerEraConsensusConfig hardForkConsensusConfigPerEra)
+          (State.tip headerStateChainDep)
+     where
+      -- NOTE: unlike its ticked counterpart, the unticked chain-dependent
+      -- state carries no 'EpochInfo'. A dummy one suffices to complete the
+      -- consensus config, since the stabilisation window is a static protocol
+      -- parameter.
+      --
+      -- NOTE: see 'mkBoundedPerasEpochContextFromTickedState' about the tip of
+      -- the header state built here.
+      stabilisationWindowEra ::
+        forall blk.
+        SingleEraBlock blk =>
+        WrapPartialConsensusConfig blk ->
+        WrapChainDepState blk ->
+        K Word64 blk
+      stabilisationWindowEra cfg (WrapChainDepState st) =
+        K $
+          stabilisationWindow @blk
+            (completeConsensusConfig' History.dummyEpochInfo cfg)
+            (HeaderState Origin st)
 
 -- | Derive 'PerasParams' from a 'LedgerState' of a 'HardForkBlock'.
 --

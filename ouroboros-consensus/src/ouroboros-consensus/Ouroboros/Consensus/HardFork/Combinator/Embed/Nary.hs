@@ -53,6 +53,7 @@ import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (..))
 import Ouroboros.Consensus.Ledger.Peras (PerasState (..))
 import Ouroboros.Consensus.Ledger.Query
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import Ouroboros.Consensus.Ledger.Tables.Utils
 import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextResolver (..)
@@ -289,7 +290,7 @@ instance Inject (Flip ExtLedgerState mk) where
 -- not rely on that class.
 injectInitialExtLedgerState ::
   forall x xs.
-  (CanHardFork (x ': xs), HasLedgerTables LedgerState (HardForkBlock (x : xs))) =>
+  (CanHardFork (x ': xs), LedgerSupportsProtocol (HardForkBlock (x ': xs))) =>
   TopLevelConfig (HardForkBlock (x ': xs)) ->
   ExtLedgerState x ValuesMK ->
   ExtLedgerState (HardForkBlock (x ': xs)) ValuesMK
@@ -351,7 +352,7 @@ injectInitialExtLedgerState cfg extLedgerState0 =
     PerasState
       { perasEpochContextResolver =
           initPerasEpochContextResolverFromUntickedState
-            (configLedger cfg)
+            cfg
             (forgetLedgerTables targetEraLedgerState)
             targetEraHeaderState
       , latestPerasCertOnChainRound =
