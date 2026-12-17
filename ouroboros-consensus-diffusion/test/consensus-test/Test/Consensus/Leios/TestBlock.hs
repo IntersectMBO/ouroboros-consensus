@@ -580,7 +580,7 @@ leiosCodecVersion = natVersion @12
 
 type instance LedgerCfg LedgerState LeiosTestBlock = LeiosTestLedgerConfig
 
-leiosTestInitExtLedger :: LeiosTestLedgerConfig -> ExtLedgerState LeiosTestBlock ValuesMK
+leiosTestInitExtLedger :: TopLevelConfig LeiosTestBlock -> ExtLedgerState LeiosTestBlock ValuesMK
 leiosTestInitExtLedger cfg =
   ExtLedgerState
     { ledgerState

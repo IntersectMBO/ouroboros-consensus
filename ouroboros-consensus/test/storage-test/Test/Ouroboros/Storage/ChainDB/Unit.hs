@@ -379,7 +379,7 @@ runModelIO loe expr = toAssertion (runModel newModel topLevelConfig expr)
  where
   chunkInfo = ImmutableDB.simpleChunkInfo 100
   k = SecurityParam (knownNonZeroBounded @2)
-  newModel = Model.empty loe (testInitExtLedger (topLevelConfigLedger topLevelConfig))
+  newModel = Model.empty loe (testInitExtLedger topLevelConfig)
   topLevelConfig = mkTestCfg k chunkInfo
 
 -- | Helper function to run the test against the actual chain database and
@@ -392,7 +392,7 @@ runSystemIO expr = runSystem withChainDbEnv expr >>= toAssertion
   topLevelConfig = mkTestCfg k chunkInfo
   withChainDbEnv =
     withTestChainDbEnv topLevelConfig chunkInfo $
-      convertMapKind (testInitExtLedger (topLevelConfigLedger topLevelConfig))
+      convertMapKind (testInitExtLedger topLevelConfig)
 
 newtype TestFailure = TestFailure String deriving Show
 

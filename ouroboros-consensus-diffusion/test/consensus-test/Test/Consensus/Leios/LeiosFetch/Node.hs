@@ -64,7 +64,7 @@ import Ouroboros.Consensus.Block
   )
 import Ouroboros.Consensus.BlockchainTime.WallClock.Default (defaultSystemTime)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (SystemStart (SystemStart))
-import Ouroboros.Consensus.Config (configBlock, configLedger)
+import Ouroboros.Consensus.Config (configBlock)
 import Ouroboros.Consensus.Config.SupportsNode (getSystemStart)
 import Ouroboros.Consensus.Ledger.Extended (ExtLedgerState (..))
 import Ouroboros.Consensus.Ledger.Tables.Utils (forgetLedgerTables)
@@ -1267,7 +1267,7 @@ newListenerWith node immTip offset = do
   cfg = nodeTopLevelConfig node
 
   immLedger =
-    (forgetLedgerTables (leiosTestInitExtLedger (configLedger cfg)))
+    (forgetLedgerTables (leiosTestInitExtLedger cfg))
       { ledgerState = LeiosTestLedger immTip Nothing
       }
 

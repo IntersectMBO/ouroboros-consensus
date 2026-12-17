@@ -87,37 +87,37 @@ protocolInfoDualByron ::
   , m [BlockForging m DualByronBlock]
   )
 protocolInfoDualByron abstractGenesis@ByronSpecGenesis{..} params credss =
-  let ledgerConfig =
-        DualLedgerConfig
-          { dualLedgerConfigMain = concreteGenesis
-          , dualLedgerConfigAux = abstractConfig
+  let topLevelConfig =
+        TopLevelConfig
+          { topLevelConfigProtocol =
+              PBftConfig
+                { pbftParams = params
+                }
+          , topLevelConfigLedger =
+              DualLedgerConfig
+                { dualLedgerConfigMain = concreteGenesis
+                , dualLedgerConfigAux = abstractConfig
+                }
+          , topLevelConfigBlock =
+              DualBlockConfig
+                { dualBlockConfigMain = concreteConfig
+                , dualBlockConfigAux = ByronSpecBlockConfig
+                }
+          , topLevelConfigCodec =
+              DualCodecConfig
+                { dualCodecConfigMain = mkByronCodecConfig concreteGenesis
+                , dualCodecConfigAux = ByronSpecCodecConfig
+                }
+          , topLevelConfigStorage =
+              DualStorageConfig
+                { dualStorageConfigMain = ByronStorageConfig concreteConfig
+                , dualStorageConfigAux = ByronSpecStorageConfig
+                }
+          , topLevelConfigCheckpoints = emptyCheckpointsMap
           }
    in ( ProtocolInfo
           { pInfoConfig =
-              TopLevelConfig
-                { topLevelConfigProtocol =
-                    PBftConfig
-                      { pbftParams = params
-                      }
-                , topLevelConfigLedger =
-                    ledgerConfig
-                , topLevelConfigBlock =
-                    DualBlockConfig
-                      { dualBlockConfigMain = concreteConfig
-                      , dualBlockConfigAux = ByronSpecBlockConfig
-                      }
-                , topLevelConfigCodec =
-                    DualCodecConfig
-                      { dualCodecConfigMain = mkByronCodecConfig concreteGenesis
-                      , dualCodecConfigAux = ByronSpecCodecConfig
-                      }
-                , topLevelConfigStorage =
-                    DualStorageConfig
-                      { dualStorageConfigMain = ByronStorageConfig concreteConfig
-                      , dualStorageConfigAux = ByronSpecStorageConfig
-                      }
-                , topLevelConfigCheckpoints = emptyCheckpointsMap
-                }
+              topLevelConfig
           , pInfoInitLedger =
               let ledgerState =
                     DualLedgerState
@@ -126,7 +126,7 @@ protocolInfoDualByron abstractGenesis@ByronSpecGenesis{..} params credss =
                       , dualLedgerStateBridge = initBridge
                       }
                   headerState = genesisHeaderState S.empty
-                  perasState = initPerasState ledgerConfig ledgerState headerState
+                  perasState = initPerasState topLevelConfig ledgerState headerState
                in ExtLedgerState
                     { ledgerState
                     , headerState

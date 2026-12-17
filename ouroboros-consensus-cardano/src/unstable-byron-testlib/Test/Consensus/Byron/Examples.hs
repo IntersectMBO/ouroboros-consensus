@@ -251,7 +251,7 @@ exampleExtLedgerState :: ExtLedgerState ByronBlock ValuesMK
 exampleExtLedgerState =
   let ledgerState = exampleLedgerState
       headerState = exampleHeaderState
-      perasState = initPerasState ledgerConfig ledgerState headerState
+      perasState = initPerasState topLevelConfig ledgerState headerState
    in ExtLedgerState
         { ledgerState
         , headerState

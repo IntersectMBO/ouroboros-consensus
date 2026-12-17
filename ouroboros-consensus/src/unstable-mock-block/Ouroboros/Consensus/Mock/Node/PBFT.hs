@@ -30,24 +30,25 @@ protocolInfoMockPBFT ::
   HardFork.EraParams ->
   ProtocolInfo MockPBftBlock
 protocolInfoMockPBFT params eraParams =
-  let ledgerConfig = SimpleLedgerConfig ledgerView eraParams defaultMockConfig
+  let topLevelConfig =
+        TopLevelConfig
+          { topLevelConfigProtocol =
+              PBftConfig
+                { pbftParams = params
+                }
+          , topLevelConfigLedger = SimpleLedgerConfig ledgerView eraParams defaultMockConfig
+          , topLevelConfigBlock = SimpleBlockConfig
+          , topLevelConfigCodec = SimpleCodecConfig
+          , topLevelConfigStorage = SimpleStorageConfig (pbftSecurityParam params)
+          , topLevelConfigCheckpoints = emptyCheckpointsMap
+          }
    in ProtocolInfo
         { pInfoConfig =
-            TopLevelConfig
-              { topLevelConfigProtocol =
-                  PBftConfig
-                    { pbftParams = params
-                    }
-              , topLevelConfigLedger = ledgerConfig
-              , topLevelConfigBlock = SimpleBlockConfig
-              , topLevelConfigCodec = SimpleCodecConfig
-              , topLevelConfigStorage = SimpleStorageConfig (pbftSecurityParam params)
-              , topLevelConfigCheckpoints = emptyCheckpointsMap
-              }
+            topLevelConfig
         , pInfoInitLedger =
             let ledgerState = genesisSimpleLedgerState addrDist
                 headerState = genesisHeaderState S.empty
-                perasState = initPerasState ledgerConfig ledgerState headerState
+                perasState = initPerasState topLevelConfig ledgerState headerState
              in ExtLedgerState
                   { ledgerState
                   , headerState

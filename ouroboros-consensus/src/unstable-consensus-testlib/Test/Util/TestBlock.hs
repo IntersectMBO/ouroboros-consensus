@@ -137,7 +137,7 @@ import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Inspect
-import Ouroboros.Consensus.Ledger.Peras (initPerasState)
+import Ouroboros.Consensus.Ledger.Peras
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
   ( ByteSize32
@@ -153,7 +153,8 @@ import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.NodeId
 import Ouroboros.Consensus.Peras.Cert.Mock (MockPerasCert (..))
 import Ouroboros.Consensus.Peras.Context
-  ( StateSupportsPerasEpochContext (..)
+  ( PerasEpochContextResolver (PerasEpochContextResolverError)
+  , StateSupportsPerasEpochContext (..)
   )
 import Ouroboros.Consensus.Peras.Crypto.Mock
   ( MockPerasCrypto
@@ -651,20 +652,32 @@ deriving anyclass instance
   (NoThunksMK mk, NoThunks (PayloadDependentState ptype mk)) =>
   NoThunks (Ticked LedgerState (TestBlockWith ptype) mk)
 
+-- | Extended ledger state at genesis, with the given payload-dependent state.
 testInitExtLedgerWithState ::
-  ( Typeable ptype
-  , HasLedgerTables LedgerState (TestBlockWith ptype)
-  ) =>
   PayloadDependentState ptype mk -> ExtLedgerState (TestBlockWith ptype) mk
 testInitExtLedgerWithState st =
-  let ledgerState = testInitLedgerWithState st
-      headerState = genesisHeaderState ()
-      perasState = initPerasState (configLedger singleNodeTestConfig) ledgerState headerState
-   in ExtLedgerState
-        { ledgerState
-        , headerState
-        , perasState
-        }
+  ExtLedgerState
+    { ledgerState = testInitLedgerWithState st
+    , headerState = genesisHeaderState ()
+    , perasState = genesisPerasState
+    }
+ where
+  -- NOTE: we use 'genesisPerasState' rather than 'initPerasState', as the
+  -- latter requires a 'TopLevelConfig', which we don't have for an arbitrary
+  -- @ptype@ (e.g. 'singleNodeTestConfig' only exists for 'TestBlock'). This
+  -- is fine because the header state is 'genesisHeaderState', i.e. the chain
+  -- tip is at 'Origin', in which case 'initPerasState' ignores its config
+  -- and returns 'genesisPerasState' anyway. The Peras epoch context
+  -- resolver is then properly initialised when ticking to the slot of the
+  -- first block, as ticking from 'Origin' always counts as crossing an epoch
+  -- boundary (see 'tickPerasEpochContextResolver').
+  genesisPerasState =
+    PerasState
+      { perasEpochContextResolver =
+          PerasEpochContextResolverError
+            "Chain tip slot is at the origin; cannot initialize a proper Peras epoch context resolver."
+      , latestPerasCertOnChainRound = SNothing
+      }
 
 data TestBlockLedgerConfig = TestBlockLedgerConfig
   { tblcHardForkParams :: !HardFork.EraParams
