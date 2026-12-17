@@ -242,9 +242,9 @@ data PerasEpochContextResolver blk
   | -- | The resolver has a two-epoch window of Peras epoch contexts, which may
     -- be empty if Peras is not enabled in either of these epochs.
     PerasEpochContextResolver
-      -- | Current epoch context
-      !(PerasEnabled (BoundedPerasEpochContext blk))
       -- | Previous epoch context
+      !(PerasEnabled (BoundedPerasEpochContext blk))
+      -- | Current epoch context
       !(PerasEnabled (BoundedPerasEpochContext blk))
 
 deriving instance
@@ -273,9 +273,9 @@ instance
         reason <- ByteString.unpack <$> fromCBOR
         pure $ PerasEpochContextResolverError reason
       (3, 1) -> do
-        curr <- fromCBOR
         prev <- fromCBOR
-        pure $ PerasEpochContextResolver curr prev
+        curr <- fromCBOR
+        pure $ PerasEpochContextResolver prev curr
       _ ->
         fail $
           "PerasEpochContextResolver: unexpected list length and tag: "
@@ -292,11 +292,11 @@ instance
       encodeListLen 2
         <> toCBOR (0 :: Word8)
         <> toCBOR (ByteString.pack reason)
-    PerasEpochContextResolver curr prev ->
+    PerasEpochContextResolver prev curr ->
       encodeListLen 3
         <> toCBOR (1 :: Word8)
-        <> toCBOR curr
         <> toCBOR prev
+        <> toCBOR curr
 
 instance
   FromCBOR (PerasEpochContextResolver blk) =>
@@ -347,8 +347,8 @@ newPerasEpochContextResolver ::
   PerasEpochContextResolver blk
 newPerasEpochContextResolver currEpochContext =
   PerasEpochContextResolver
-    currEpochContext
     NoPerasEnabled
+    currEpochContext
 
 -- | Advance a 'PerasEpochContextResolver' to the next epoch, given a new
 -- bounded context for the next epoch.
@@ -362,10 +362,10 @@ advancePerasEpochContextResolver ::
 advancePerasEpochContextResolver resolver newEpochContext =
   case resolver of
     -- The previous resolver is in a valid state => slide the window forward
-    PerasEpochContextResolver currEpochContext _prevEpochContext ->
+    PerasEpochContextResolver _prevEpochContext currEpochContext ->
       PerasEpochContextResolver
-        newEpochContext
         currEpochContext
+        newEpochContext
     -- The previous resolver is in an error state => re-initialise the window
     PerasEpochContextResolverError{} ->
       newPerasEpochContextResolver
@@ -385,7 +385,7 @@ resolveRoundNo resolver roundNo = case resolver of
   PerasEpochContextResolverError reason ->
     Left $
       PerasEpochContextNotFoundForRound roundNo reason
-  PerasEpochContextResolver curr prev ->
+  PerasEpochContextResolver prev curr ->
     case (lookupBounded "current" curr, lookupBounded "previous" prev) of
       -- The round number is within the bounds of the current epoch context
       (Right context, _) ->
@@ -434,15 +434,15 @@ perasEpochContextResolverBounds = \case
     ( 0
     , 0
     )
-  PerasEpochContextResolver (PerasEnabled curr) NoPerasEnabled ->
+  PerasEpochContextResolver NoPerasEnabled (PerasEnabled curr) ->
     ( startPerasRoundNo curr
     , endPerasRoundNo curr
     )
-  PerasEpochContextResolver NoPerasEnabled (PerasEnabled prev) ->
+  PerasEpochContextResolver (PerasEnabled prev) NoPerasEnabled ->
     ( startPerasRoundNo prev
     , endPerasRoundNo prev
     )
-  PerasEpochContextResolver (PerasEnabled curr) (PerasEnabled prev) ->
+  PerasEpochContextResolver (PerasEnabled prev) (PerasEnabled curr) ->
     ( min (startPerasRoundNo curr) (startPerasRoundNo prev)
     , max (endPerasRoundNo curr) (endPerasRoundNo prev)
     )
@@ -466,8 +466,8 @@ mockPerasEpochContextResolverHandle context = do
   resolverVar <-
     newTVarIO
       ( PerasEpochContextResolver
-          (PerasEnabled (BoundedPerasEpochContext minBound maxBound context))
           NoPerasEnabled
+          (PerasEnabled (BoundedPerasEpochContext minBound maxBound context))
       )
   pure $ PerasEpochContextResolverHandle (readTVar resolverVar)
 
