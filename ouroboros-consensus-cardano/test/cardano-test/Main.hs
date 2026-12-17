@@ -8,6 +8,7 @@ import qualified Test.Consensus.Cardano.Golden
 import qualified Test.Consensus.Cardano.LeiosCertifiable
 import qualified Test.Consensus.Cardano.LeiosFetch
 import qualified Test.Consensus.Cardano.LeiosNotify
+import qualified Test.Consensus.Cardano.LocalTxMonitorTx
 import qualified Test.Consensus.Cardano.MiniProtocol.ChainSync.Server
 import qualified Test.Consensus.Cardano.MiniProtocol.LocalTxSubmission.Server
 import qualified Test.Consensus.Cardano.Serialisation (tests)
@@ -44,6 +45,7 @@ tests =
           [ Test.Consensus.Cardano.Golden.tests
           , Test.Consensus.Cardano.LeiosFetch.tests
           , Test.Consensus.Cardano.LeiosNotify.tests
+          , Test.Consensus.Cardano.LocalTxMonitorTx.tests
           , Test.Consensus.Cardano.Serialisation.tests
           ]
     , Test.Consensus.Cardano.SupportedNetworkProtocolVersion.tests

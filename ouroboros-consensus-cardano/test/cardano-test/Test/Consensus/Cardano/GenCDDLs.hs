@@ -64,6 +64,11 @@ withCDDLs f =
             ntnLeiosFetch <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/leiosfetch/leiosFetch.cddl"
             BS.writeFile "ntnleiosfetch.cddl" . cddlSpec $ ntnLeiosFetch
 
+            ntcLocalTxMonitorTx <-
+              cddlc "ouroboros-consensus-cardano/cddl/node-to-client/localtxmonitor/tx.cddl"
+            ntcLocalTxMonitorTx' <- fixupLedgerCDDL ntcLocalTxMonitorTx
+            BS.writeFile "ntclocaltxmonitortx.cddl" . cddlSpec $ ntcLocalTxMonitorTx'
+
             diskState <- cddlc "ouroboros-consensus-cardano/cddl/disk/ledger/stateFile.cddl"
             BS.writeFile "diskstate.cddl" . cddlSpec $ diskState
         )
@@ -74,6 +79,7 @@ withCDDLs f =
             D.removeFile "ntntxid.cddl"
             D.removeFile "ntnleiosnotify.cddl"
             D.removeFile "ntnleiosfetch.cddl"
+            D.removeFile "ntclocaltxmonitortx.cddl"
             D.removeFile "diskstate.cddl"
         )
         (\_ -> f)
