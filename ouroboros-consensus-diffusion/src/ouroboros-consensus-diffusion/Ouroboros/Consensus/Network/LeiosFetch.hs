@@ -6,6 +6,7 @@ module Ouroboros.Consensus.Network.LeiosFetch
   ) where
 
 import qualified Network.Mux.Types as Mux
+import Ouroboros.Consensus.Leios.Types (maxEndorserBlockTxsBytesSize)
 
 leiosFetchMiniProtocolNum :: Mux.MiniProtocolNum
 leiosFetchMiniProtocolNum = Mux.MiniProtocolNum 19
@@ -21,10 +22,10 @@ leiosFetchPipelineDepth :: Int
 leiosFetchPipelineDepth = 150
 
 -- | The most reply bytes the node's client may have requested and not yet
--- consumed on one connection: five endorser blocks' closures of the largest
--- size, 12 MB each, CIP-0164's @S_EB-tx@. So a big-ledger peer can be asked
--- for several whole closures at once, while an adversarial peer still cannot
--- drown the node.
+-- consumed on one connection: five endorser blocks' closures of
+-- 'maxEndorserBlockTxsBytesSize', CIP-0164's @S_EB-tx@, each. So a big-ledger
+-- peer can be asked for several whole closures at once, while an adversarial
+-- peer still cannot drown the node.
 --
 -- The client must never leave more requested bytes outstanding than this, else
 -- the mux tears the connection down (@Network.Mux.Ingress@'s
@@ -33,4 +34,4 @@ leiosFetchPipelineDepth = 150
 -- TODO Make it the constitution's guardrail on @maxEndorserBlockTxsSize@, as for
 -- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize'.
 maxLeiosFetchIngressBytes :: Int
-maxLeiosFetchIngressBytes = 5 * 12 * 1000 * 1000
+maxLeiosFetchIngressBytes = 5 * fromIntegral maxEndorserBlockTxsBytesSize

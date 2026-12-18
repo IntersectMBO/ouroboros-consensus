@@ -200,10 +200,12 @@ experimentalErasEnabled =
   runIdentity . Cfg.experimentalHardForksEnabled . Cfg.testingConfiguration
 
 -- | Inherited from cardano-node's @Cardano.Node.Protocol.Dijkstra@, by way of
--- the copy of that module these tools used to vendor. The fields that
--- @cardano-ledger@ added later, which cardano-node does not set, take the values
--- of the ledger's example Dijkstra genesis (@Test.Cardano.Ledger.Dijkstra.Examples@),
--- which the Leios fields below already match.
+-- the copy of that module these tools used to vendor. The Leios cadence,
+-- committee and Peras fields that @cardano-ledger@ added later, which
+-- cardano-node does not set, take the values of the ledger's example Dijkstra
+-- genesis (@Test.Cardano.Ledger.Dijkstra.Examples@). The endorser-block
+-- capacity fields instead track CIP-0164's production design ceilings, not
+-- that example's deliberately small test values.
 defaultDijkstraGenesis :: SL.DijkstraGenesis
 defaultDijkstraGenesis =
   let upgradePParamsDef =
@@ -223,7 +225,7 @@ defaultDijkstraGenesis =
           , udppLeiosCommitteeSize = 900 :: Word16
           , udppLeiosQuorumStakeThreshold = fromMaybe (error "impossible") $ boundRational 0.75
           , udppMaxEndorserBlockReferencesSize = 512 * 1024
-          , udppMaxEndorserBlockTxsSize = 12 * 1024 * 1024
+          , udppMaxEndorserBlockTxsSize = 12 * 1000 * 1000
           , udppMaxEndorserBlockExUnits = OrdExUnits $ ExUnits 7_000_000_000 2_000_000_000_000
           , udppMaxRefScriptSizePerEndorserBlock = 12 * 1024 * 1024
           , udppPerasMinCandidateBlockAge = SlotInterval 90
