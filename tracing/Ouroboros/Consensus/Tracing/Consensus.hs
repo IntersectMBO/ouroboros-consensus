@@ -2804,10 +2804,6 @@ forMachineObjectDiffusionInbound = \case
       [ "kind" .= String "TraceObjectDiffusionInboundCannotRequestMoreObjects"
       , "payload" .= String (Text.pack . show $ payload)
       ]
-  TraceObjectDiffusionInboundAwaitReply ->
-    mconcat
-      [ "kind" .= String "TraceObjectDiffusionInboundAwaitReply"
-      ]
   TraceObjectDiffusionInboundServerIdle ->
     mconcat
       [ "kind" .= String "TraceObjectDiffusionInboundServerIdle"
@@ -2821,6 +2817,14 @@ forMachineObjectDiffusionInbound = \case
     mconcat
       [ "kind" .= String "TraceObjectDiffusionInboundUnblocked"
       , "payload" .= String (Text.pack . show $ objectId)
+      ]
+  TraceObjectDiffusionInboundStartedIdling ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionInboundStartedIdling"
+      ]
+  TraceObjectDiffusionInboundStoppedIdling ->
+    mconcat
+      [ "kind" .= String "TraceObjectDiffusionInboundStoppedIdling"
       ]
 
 asMetricsObjectDiffusionInbound ::
@@ -2867,14 +2871,16 @@ namespaceForObjectDiffusionInbound = \case
     Namespace [] ["TraceObjectDiffusionInboundCanRequestMoreObjects"]
   TraceObjectDiffusionInboundCannotRequestMoreObjects _ ->
     Namespace [] ["TraceObjectDiffusionInboundCannotRequestMoreObjects"]
-  TraceObjectDiffusionInboundAwaitReply ->
-    Namespace [] ["TraceObjectDiffusionInboundAwaitReply"]
   TraceObjectDiffusionInboundServerIdle ->
     Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
   TraceObjectDiffusionInboundBlocked _ ->
     Namespace [] ["TraceObjectDiffusionInboundBlocked"]
   TraceObjectDiffusionInboundUnblocked _ ->
     Namespace [] ["TraceObjectDiffusionInboundUnblocked"]
+  TraceObjectDiffusionInboundStartedIdling ->
+    Namespace [] ["TraceObjectDiffusionInboundStartedIdling"]
+  TraceObjectDiffusionInboundStoppedIdling ->
+    Namespace [] ["TraceObjectDiffusionInboundStoppedIdling"]
 
 documentForObjectDiffusionInbound :: Namespace a -> Maybe Text.Text
 documentForObjectDiffusionInbound = \case
@@ -2897,10 +2903,6 @@ documentForObjectDiffusionInbound = \case
     Just
       "No more objects can be requested from the peer for now; the payload is how\
       \ many are already in flight."
-  Namespace _ ["TraceObjectDiffusionInboundAwaitReply"] ->
-    Just
-      "The server has no object IDs immediately available after its current cursor and will wait.\
-      \ All previously advertised objects have been processed before this caught-up event can be emitted."
   Namespace _ ["TraceObjectDiffusionInboundServerIdle"] ->
     Just
       "The server's bounded wait expired without new object IDs, returning agency to the client."
@@ -2908,6 +2910,16 @@ documentForObjectDiffusionInbound = \case
     Just "The next object ID cannot be requested until the local validation context advances."
   Namespace _ ["TraceObjectDiffusionInboundUnblocked"] ->
     Just "The local validation context now permits requesting the previously blocked object ID."
+  Namespace _ ["TraceObjectDiffusionInboundStartedIdling"] ->
+    Just
+      "The server confirmed that the client reached its current object-ID front.\
+      \ The server has no object IDs immediately available after its current cursor and will wait.\
+      \ All previously advertised objects have been processed before this caught-up event can be emitted.\
+      \ The client signals this to the genesis state machine."
+  Namespace _ ["TraceObjectDiffusionInboundStoppedIdling"] ->
+    Just
+      "The server supplied new object IDs, ending the client's idling period.\
+      \ The client signals this to the genesis state machine."
   _ -> Nothing
 
 severityForObjectDiffusionInbound :: Namespace a -> Maybe SeverityS
@@ -2917,10 +2929,11 @@ severityForObjectDiffusionInbound = \case
   Namespace _ ["TraceObjectDiffusionInboundRecvControlMessage"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundCanRequestMoreObjects"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundCannotRequestMoreObjects"] -> Just Info
-  Namespace _ ["TraceObjectDiffusionInboundAwaitReply"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundServerIdle"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundBlocked"] -> Just Info
   Namespace _ ["TraceObjectDiffusionInboundUnblocked"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionInboundStartedIdling"] -> Just Info
+  Namespace _ ["TraceObjectDiffusionInboundStoppedIdling"] -> Just Info
   _ -> Nothing
 
 allNamespacesObjectDiffusionInbound :: [Namespace a]
@@ -2930,10 +2943,11 @@ allNamespacesObjectDiffusionInbound =
   , Namespace [] ["TraceObjectDiffusionInboundRecvControlMessage"]
   , Namespace [] ["TraceObjectDiffusionInboundCanRequestMoreObjects"]
   , Namespace [] ["TraceObjectDiffusionInboundCannotRequestMoreObjects"]
-  , Namespace [] ["TraceObjectDiffusionInboundAwaitReply"]
   , Namespace [] ["TraceObjectDiffusionInboundServerIdle"]
   , Namespace [] ["TraceObjectDiffusionInboundBlocked"]
   , Namespace [] ["TraceObjectDiffusionInboundUnblocked"]
+  , Namespace [] ["TraceObjectDiffusionInboundStartedIdling"]
+  , Namespace [] ["TraceObjectDiffusionInboundStoppedIdling"]
   ]
 
 -- | Peras certificate diffusion, inbound side.
@@ -3051,10 +3065,10 @@ documentForObjectDiffusionOutbound = \case
       "The object ids about to be sent to the peer in reply."
   Namespace _ ["TraceObjectDiffusionOutboundSendMsgAwaitReply"] ->
     Just
-      "No IDs are immediately available, so the server will wait."
+      "The server has no new object IDs and will wait for more to become available."
   Namespace _ ["TraceObjectDiffusionOutboundSendMsgServerIdle"] ->
     Just
-      "No IDs became available before the bounded blocking wait expired."
+      "The server's bounded wait expired without new object IDs, returning agency to the client."
   Namespace _ ["TraceObjectDiffusionOutboundRecvMsgRequestObjects"] ->
     Just
       "The peer asked for the objects with these ids."
