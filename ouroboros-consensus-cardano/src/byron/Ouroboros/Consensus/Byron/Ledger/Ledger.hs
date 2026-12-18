@@ -89,10 +89,11 @@ import Ouroboros.Consensus.Ledger.CommonProtocolParams
 import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsPeerSelection
-import Ouroboros.Consensus.Ledger.SupportsPeras (LedgerStateSupportsPeras)
 import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Ledger.Tables.Utils
-import Ouroboros.Consensus.Peras.Context (StateSupportsPerasEpochContext (..))
+import Ouroboros.Consensus.Peras.Context
+  ( StateSupportsPerasEpochContext (..)
+  )
 import Ouroboros.Consensus.Util (ShowProxy (..))
 import Ouroboros.Consensus.Util.CBOR (decodeWithOrigin, encodeWithOrigin)
 import Ouroboros.Consensus.Util.IndexedMemPack
@@ -588,12 +589,11 @@ instance CanUpgradeLedgerTables LedgerState ByronBlock where
   Peras
 -------------------------------------------------------------------------------}
 
-instance LedgerStateSupportsPeras (LedgerState ByronBlock)
-
-instance LedgerStateSupportsPeras (Ticked LedgerState ByronBlock)
-
 instance StateSupportsPerasEpochContext ByronBlock where
   type MaybeEraIndexedEpochToPerasRoundInfo ByronBlock = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: ByronBlock does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "ByronBlock does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ByronBlock does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "ByronBlock does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "ByronBlock does not support Peras"
