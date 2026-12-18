@@ -253,7 +253,12 @@ objectDiffusionInbound
     skipTooOldObject !st objectId =
       let pendingObjects' = Map.insert objectId Nothing (pendingObjects st)
           (objectIdsToAck, outstandingFifo') =
-            Seq.spanl (`Map.member` pendingObjects') (outstandingFifo st)
+            Seq.spanl
+              ( \i -> case Map.lookup i pendingObjects' of
+                  Just Nothing -> True
+                  _ -> False
+              )
+              (outstandingFifo st)
        in st
             { canRequestNext = Set.delete objectId (canRequestNext st)
             , pendingObjects = Foldable.foldl' (flip Map.delete) pendingObjects' objectIdsToAck
@@ -307,8 +312,15 @@ objectDiffusionInbound
 
         -- Now check if the update of 'pendingObjects' let us acknowledge a prefix
         -- of the 'outstandingFifo', as we do in 'goCollect' -> 'CollectObjects'.
+        -- however, here we are careful not to delete downloaded objects
+        -- that might not have been `opwAdd`ed yet.
         (objectIdsToAck, outstandingFifo'') =
-          Seq.spanl (`Map.member` pendingObjects') outstandingFifo'
+          Seq.spanl
+            ( \i -> case Map.lookup i pendingObjects' of
+                Just Nothing -> True
+                _ -> False
+            )
+            outstandingFifo'
 
         -- If so we can remove them from the 'pendingObjects' structure.
         --
