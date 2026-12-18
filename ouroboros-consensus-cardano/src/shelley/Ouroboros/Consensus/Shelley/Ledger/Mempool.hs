@@ -918,7 +918,10 @@ leiosEndorserBlockCapacity st =
     { ebClosureMeasure =
         TxMeasure
           AlonzoMeasure
-            { byteSize = IgnoringOverflow $ ByteSize32 $ pparams ^. ppMaxEndorserBlockTxsSizeL
+            { -- Capped at 'Leios.maxEndorserBlockTxsBytesSize'.
+              byteSize =
+                IgnoringOverflow . ByteSize32 . min Leios.maxEndorserBlockTxsBytesSize $
+                  pparams ^. ppMaxEndorserBlockTxsSizeL
             , exUnits = fromExUnits $ unOrdExUnits $ pparams ^. ppMaxEndorserBlockExUnitsL
             }
           ( RefScriptSize $
