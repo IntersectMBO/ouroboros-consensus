@@ -6,6 +6,1285 @@ sections.
 
 # Changelog entries
 
+<a id='changelog-6.0.0.0'></a>
+## 6.0.0.0 -- 2026-12-18
+
+### Breaking
+
+- Add an idle timeout argument to `objectDiffusionOutbound` and replace its
+  `MonadSTM` constraint with `MonadTimer`.
+
+- `LeiosDbWriter.writeTxs` now takes the `LeiosPoint` of the EB.
+  The tx bytes are keyed by `TxOffset`, their offset in the EB body, not by `TxHash`.
+  The tx is stored if all these conditions are true: the EB body is written, the offset is in the body, the tx is not stored yet, and its size is the declared size.
+  Otherwise, the tx is dropped.
+
+- LeiosDB stores tx bytes per EB, in a new `ebTxBytes` table.
+  Its key is `(ebHashBytes, txOffset)`.
+  The shared `txs` table, keyed by tx hash, is gone.
+  When the EB body arrives, LeiosDB allocates the rows. When the txs arrive, it fills them in place.
+  Thus writes are sequential, and GC evicts an EB with range deletes.
+  The `ebsMissingTxs` and `gcTxCandidates` tables, the `idx_ebTxs_txHashBytes` index and the GC sweep of orphaned txs are gone.
+  There is no migration: delete existing LeiosDB files.
+
+- Removed `deleteDanglingTxs`: `truncateLeiosDbAfterSlot` already deletes the tx bytes of the EBs it drops, and nothing else leaves tx bytes without an EB.
+
+- `TxLimits` has the new superclass constraint `TxEbMeasureByteSize (TxEbMeasure blk)`, and `CanHardFork` has `TxEbMeasureByteSize (HardForkTxEbMeasure xs)`. The new class `TxEbMeasureByteSize` has one method, `txEbMeasureByteSize`: the size of the transaction references that an endorser-block measure counts, without the CBOR framing. `TxMeasure blk` and `IgnoringOverflow ByteSize32` return zero, and `DijkstraEbMeasure` returns its `txReferencesSize`. A block with a new endorser-block measure type must give an instance. The EB-forged machine trace reports this size as `txReferencesSize`.
+- `forgeBlock` returns the new record `ForgeBlockResult`. Its field `rankingBlock` is the forged block, and its field `endorserBlock` is the `Maybe ForgedEndorserBlock` that the block announces. Only Dijkstra (`Praos2`) builds an endorser block, and only from a non-empty `fbEbTxs`. Every other era returns `Nothing`.
+- `forgeShelleyBlock` returns a `ForgeBlockResult`, and requires `Foldable (WhenLeios proto)`. If the protocol has Leios and `fbEbTxs` is not empty, the header announces the endorser block that `forgeShelleyBlock` returns.
+- `praos2SharedBlockForging` requires `LedgerSupportsProtocol (ShelleyBlock (Praos2 c) era)`. Its `forgeBlock` asserts that the endorser block it returns is not larger than the `llvMaxEbBodySize` of the `plvLeios` ledger view.
+- `ForgeBlockArgs` has a new field, `fbEbTxs`: the transactions for the endorser block. `snapshotPartitionWithInitialPayload` selects them after the ranking-block transactions in `fbTxs`.
+- `Ouroboros.Consensus.NodeKernel.Forge.forge` takes a new argument. It calls this argument with each forged endorser block after `forgeBlock` and before it adds the ranking block to the ChainDB. The node kernel passes `storeForgedEb`, and db-synthesizer passes a function that does nothing.
+- `TraceForgeEvent` has a new constructor, `TraceForgedEndorserBlock`. `forge` traces it after `TraceForgedBlock` when `forgeBlock` returns an endorser block. The `tracing` library renders it under the namespace `ForgedEndorserBlock`, with the hash of the ranking block that announces the endorser block, the endorser block hash, the number of references, the size in bytes, and the selected transactions' measure (transaction bytes, execution units, and reference-script bytes).
+
+- Ledger state snapshots are now written with snapshot encoding version 2, and
+  that is the only version the snapshot decoder accepts. Snapshots written by
+  earlier versions, including the pre-versioned format, cannot be read and
+  have to be regenerated.
+- The inner version numbers of the snapshot contents are gone: `PBftState`,
+  `TPraosState`, `PolyPraosState` (for both `Praos` and `Praos2`) and the
+  Shelley ledger state are no longer wrapped in `encodeVersion`, as the
+  snapshot version covers all of them.
+- The `WithOrigin` tip of the Byron ledger state and the last slot of
+  `PolyPraosState` are now encoded with `encodeWithOrigin` (`[]` / `[x]`) like the
+  rest of the snapshot, instead of the generic `Serialise` encoding.
+- The result of the `DebugChainDepState` query uses the same encoding as the
+  chain-dependent state in a snapshot, so it changes too: it loses the inner
+  version and encodes the last slot with `encodeWithOrigin`.
+- `decodeLBackwardsCompatible` was renamed to `decodeL` and only takes the
+  ledger decoder. `readExtLedgerState` no longer takes a header hash decoder.
+
+- Peras certificate forging can now return `PerasCertTooLargeError` instead of producing a certificate estimated to exceed the configured size limit.
+
+- `snapshotPartition` was replaced by `snapshotPartitionWithInitialPayload`, which takes an additional argument.
+
+- `BlockSupportsPeras` now requires `TxLimits blk` and `HasSizeForBlockBodyInclusion (TxMeasurePhase1 blk) (PerasCert blk)` constraints.
+
+- Transaction selection (`getTransactionsToForge`) can now reserve room for an optional Peras certificate to be included in the same block body.
+
+- The Dijkstra era now runs a new protocol, `Praos2` (in the new module
+  `Ouroboros.Consensus.Protocol.Praos2`): Praos with the Leios overlay. Every
+  Dijkstra type in `ouroboros-consensus-cardano` (`StandardDijkstraBlock`, the
+  `CardanoShelleyEras` list, and the `Dijkstra` patterns of `CardanoBlock`,
+  `CardanoHeader`, `CardanoGenTx`, the configurations, and so on) changes from
+  `ShelleyBlock (Praos c) DijkstraEra` to `ShelleyBlock (Praos2 c)
+  DijkstraEra`. `CardanoHardForkConstraints` additionally requires the new
+  `LeiosCrypto c`.
+- Dijkstra headers are now the Leios block header from `cardano-protocol`,
+  which adds whether the block body carries a Leios certificate and an optional
+  endorser block announcement. This changes the wire format of Dijkstra headers
+  and blocks, and the on-disk encoding of the Dijkstra `ChainDepState`, which
+  records the latest announcement. The `ChainDepState` encoding of the other
+  eras is unchanged. The `LeiosEraBlockHeader` instance that adapted the Praos header to
+  Dijkstra is removed, as is `ShelleyCompatible (Praos c) DijkstraEra`.
+- `Praos2` validates the Leios fields of a header, failing with the new
+  `LeiosEbTooBig`, `LeiosCertWithoutAnnouncement` and `LeiosCertTooYoung`
+  validation errors. These constructors cannot be built for `Praos`.
+- The Praos implementation moved to the new module
+  `Ouroboros.Consensus.Protocol.PolyPraos`, where its types are indexed by the
+  protocol so that `Praos` and `Praos2` share them:
+  - `PraosState` is replaced by `PolyPraosState proto`, which gains the
+    `praosStateLeiosAnnouncement` field. `PraosState c` is now a synonym for
+    `PolyPraosState (Praos c)`.
+  - `PraosValidationErr c` is replaced by `PolyPraosValidationErr proto c`, and
+    is now a synonym for `PolyPraosValidationErr (Praos c) c`.
+  - In `Ouroboros.Consensus.Protocol.Praos.Views`, `HeaderView crypto` becomes
+    `PolyPraosValidateView proto crypto`, which gains the `hvLeios` field and
+    signs `Signed (ShelleyProtocolHeader proto)` instead of the Praos
+    `HeaderBody`. `PraosLedgerView` becomes `PolyPraosLedgerView proto`, which
+    gains the Leios fields `plvCommittee`, `plvQuorumStakeThreshold`,
+    `plvAnnouncementPeriodLength`, `plvVotePeriodLength`,
+    `plvDiffusionPeriodLength`, `plvMaxEbBodySize` and `plvMaxEbTxsSize`.
+    `forecastToPraosLedgerView` is replaced by the method
+    `forecastToPolyPraosLedgerView` of the new class
+    `ForecastToPolyPraosLedgerView`.
+  - `Ouroboros.Consensus.Protocol.Praos` re-exports what it used to define, and
+    adds the synonyms `PraosLedgerView c` and `PraosValidateView c`.
+  - `PraosCrypto c` is now defined through the new `PolyPraosCrypto proto c`.
+  - `praosCheckCanForge` takes the `PraosParams` instead of the whole
+    `ConsensusConfig (Praos c)`.
+- New data family `LeiosOnly proto a b` in
+  `Ouroboros.Consensus.Protocol.Praos.Common`, which is `a` for the protocols
+  without Leios and `b` for those with it. It gates the Leios fields and error
+  constructors of the shared types. Its instances for `TPraos`, `Praos` and
+  `Praos2` have the constructors `TPraosLacksLeios`, `PraosLacksLeios` and
+  `Praos2HasLeios`.
+  The synonyms `WhenLeios proto` (for `LeiosOnly proto ()`, a field only the
+  protocols with Leios fill) and `VoidUnlessLeios proto` (for
+  `LeiosOnly proto Void`, a constructor only they can build) name its two
+  uses, and `pureLeiosOnly` is `pure` at `WhenLeios proto`.
+- `ShelleyProtocolHeader` is now defined in
+  `Ouroboros.Consensus.Protocol.Praos.Common`.
+  `Ouroboros.Consensus.Shelley.Protocol.Abstract` still re-exports it.
+- `blockMatchesHeader` for Shelley-based blocks additionally requires that the
+  header's claim that the body carries a Leios certificate is true, and that a
+  body does not carry both a certificate and transactions. This adds the method
+  `pHeaderContainsLeiosCert` to `ProtocolHeaderSupportsEnvelope` (with
+  `defaultHeaderContainsLeiosCert` for protocols without Leios) and the method
+  `blockBodyContainsLeiosCert` to `ShelleyBasedEra` (with
+  `defaultBlockBodyContainsLeiosCert` for eras without Leios).
+- `ProtocolHeaderSupportsKES.mkHeader` takes a proxy for the era of the block
+  being forged, and the Leios fields of the header as a
+  `WhenLeios proto (Bool, StrictMaybe EbReferencesAnnouncement)`.
+  `forgeShelleyBlock` additionally requires `Applicative (WhenLeios proto)`.
+- The `EncodeDisk` and `DecodeDisk` instances for the Praos chain-dependent
+  state are now for `PolyPraosState proto`, and require the new
+  `SerialisePraosState proto`.
+- Integrated a new `cardano-ledger`:
+  - The on-disk encoding of the ledger state changes in every Shelley-based
+    era.
+  - `protocolInfoCardano` no longer seeds the initial stake snapshots itself
+    when hard-forking at epoch 0 or 1. The ledger's `injectIntoTestState` now
+    seeds them in every Shelley-based era, and seats the initial Leios committee
+    in Dijkstra.
+  - Dijkstra header bodies are built with the ledger's `mkHeaderBody`, which
+    memoizes their serialisation. The KES signature therefore covers the bytes
+    of the body as forged (encoded at the era's protocol version) or as
+    received, instead of a re-encoding at the version in the header's version
+    info.
+  - The node-to-node CDDL for Dijkstra headers refers to the ledger's
+    `dijkstra.header`, instead of aliasing the Conway header.
+  - `getPoolDistr` for Shelley ledger states reads the stake pool distribution
+    through the ledger's `nesStakePoolDistrG`, since `nesPd` was removed.
+
+- `Codecs`, `Apps`, `ByteLimits` and `Handlers` in
+  `Ouroboros.Consensus.Network.NodeToNode` gain fields for the LeiosNotify
+  mini-protocol, which runs as a hot mini-protocol on `NodeToNodeV_16` and
+  later.
+- `RunNode` has the new superclass `LeiosProtocol (BlockProtocol blk)`, from
+  the new module `Ouroboros.Consensus.Leios.Protocol`.
+- `NodeKernel` gains `getLeiosNotifyClientStates`. `NodeKernelArgs` gains
+  `maxClockSkew`, which `mkNodeKernelArgs` takes in place of a
+  `SomeHeaderInFutureCheck`.
+- `PolyPraosLedgerView`'s Leios fields become the one field `plvLeios`, a
+  `LeiosLedgerView`, and `AnnouncedBy` gives way to `LeiosAnnouncement`.
+
+- `TranslateProto` gains a third parameter, the ledger era being translated
+  into, and `translateLedgerView` takes that era's `TranslationContext`.
+- The `TranslateProto` instances from `Praos` and from `TPraos` to `Praos2`
+  require the era's `TranslationContext` to be `DijkstraGenesis`. A ledger view
+  forecast across the Conway-to-Dijkstra boundary now has the Leios parameters
+  of the Dijkstra genesis, instead of placeholder values.
+
+- `Codecs`, `Apps`, `ByteLimits` and `Handlers` in
+  `Ouroboros.Consensus.Network.NodeToNode` gain fields for the LeiosFetch
+  mini-protocol, which runs as a hot mini-protocol on `NodeToNodeV_16` and
+  later.
+- `Ouroboros.Consensus.Network.NodeToNode.LeiosNotify`'s `leiosNotifyProtocols`
+  becomes `leiosNotifyMiniProtocol`, which does not check the version.
+- `NodeKernelArgs` gains `leiosDB` and `NodeKernel` gains `getLeiosDB`.
+  `mkNodeKernelArgs` takes the LeiosDB after the ChainDB, and
+  `LowLevelRunNodeArgs` gains `llrnWithLeiosDB`.
+- The ChainDB's `ChainDbSpecificArgs` gains `cdbsLeiosDb`, which has no
+  default. `completeChainDbArgs` and `Ouroboros.Consensus.Node.openChainDB`
+  take the LeiosDB after the LedgerDB's backend arguments.
+- `Ouroboros.Consensus.Leios.Protocol.LeiosProtocol` gains
+  `getContainsLeiosCert`, whether a header's block contains a Leios
+  certificate. `defaultGetContainsLeiosCert` gives it for a protocol without
+  Leios.
+- The ChainDB's `openDB` and `withDB` require
+  `LeiosProtocol (BlockProtocol blk)`. Before copying blocks to the
+  ImmutableDB, the ChainDB pins in the LeiosDB the endorser blocks they
+  certify. Its garbage collection drives the LeiosDB's.
+- `Handlers`' `hLeiosFetchServer` takes the connection's LeiosDB reader.
+- `Ouroboros.Consensus.Node.Tracers.Tracers` gains `leiosFetchServerTracer`,
+  whose events (`TraceLeiosFetchServerEvent`, in
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace`) the `tracing` library
+  renders.
+- `Ouroboros.Consensus.Network.NodeToNode.Tracers` gains `tLeiosFetchTracer`,
+  for the messages LeiosFetch sends and receives.
+- `Ouroboros.Consensus.Network.NodeToNode.Tracers` gains `tLeiosNotifyTracer`,
+  for the messages LeiosNotify sends and receives.
+- `Ouroboros.Consensus.Node.Tracers.Tracers` gains `leiosDbTracer`, which the
+  node's LeiosDB traces to. The `tracing` library renders its events
+  (`TraceLeiosDb`).
+
+- An endorser block may not be certified across an era boundary.
+  `PolyPraosState`'s `praosStateLeiosAnnouncement` holds a
+  `Strict.Either WhyNotCertifiable LeiosAnnouncement`: the announcement the next
+  header may certify, or why it may certify none. `PolyPraosValidationErr`
+  gains `LeiosCertAcrossEraBoundary`.
+- `Ouroboros.Consensus.Protocol.Abstract` drops the degenerate
+  `TranslateProto p p era` instance. `TPraos` and `Praos` each have an identity
+  instance instead, and `Praos2` one that marks the pending announcement as
+  made in the previous era.
+
+- `Ouroboros.Consensus.Shelley.Ledger.Query.NonMyopicMemberRewards` was replaced
+  with `QueryResultNonMyopicMemberRewards` from
+  `cardano-ledger-api:Cardano.Ledger.Api.State.Query`.
+
+- An endorser block may not be certified across an epoch boundary either.
+  `WhyNotCertifiable` gains `AnnouncedInPreviousEpoch`, which
+  `tickChainDepStatePolyPraos` sets when it ticks into a new epoch.
+  `tickChainDepStatePolyPraos` now requires `Functor (WhenLeios proto)`.
+- `PolyPraosValidationErr`'s `LeiosCertWithoutAnnouncement` carries the
+  `WhyNotCertifiable` reason, the predecessor's slot and the header's slot. It
+  replaces `LeiosCertAcrossEraBoundary`.
+- `WhyNotCertifiable` is a `Semigroup` that keeps the more specific reason, and
+  the new `markUncertifiable` uses it. Both the epoch tick and the `Praos2`
+  era translation mark the pending announcement through it, so neither
+  overwrites the other's more specific reason, whichever runs first.
+
+- `NodeKernel` gains `getLeiosAnnounceState` and `getLeiosNotifyLog`.
+- `announcementValidity` returns a `ValidAnnouncement`: the onset of the
+  election's slot, the announcement's age and its OCIN staleness.
+- `onLeiosNotifyAnnouncement` and `leiosNotifyClient` take the node's
+  `AnnounceState`, `leiosNotifyServer` takes its `NotifyLog`, and
+  `leiosNotifyPruner` also prunes the `AnnounceState`.
+
+- `NodeKernel` gains `getLeiosVoteState`.
+- `checkLeiosVotes` also returns the `AcceptedVote`s: each vote with its
+  election slot, its committee and its `VoteWindow` (`leiosVoteWindow`).
+- `leiosNotifyClient` takes the node's `VoteState`.
+- The node-kernel `Tracers` gain `leiosVoteStateTracer`, of
+  `TraceLeiosVoteState`s, which `newVoteState` takes.
+- `appendNotifyLog` takes a `Notification` and until when it is worth
+  relaying, and the log prunes each once that has passed. It does not take one
+  it was pruned past already. `Notification` has `NotifyAnnouncement` and
+  `NotifyVote`.
+- `ExnLeiosNotifyInvalidVotes` gains `ExnLeiosInvalidVote`, with an
+  `InvalidVoteReason`.
+- `VoteState`'s `addVote` says what it did with a vote as an `AddVoteResult`,
+  which carries no vote. `Votes` holds the `SlotVotes` of each election slot,
+  and when they were last pruned. `pruneVotes` prunes them, which
+  `recordVote` no longer does. `recordVote` does not keep a vote the node has
+  seen, nor one whose deadline it was pruned past already.
+
+- `lookupEbBody` returns the EB body in the bytes it arrived in, as `Maybe (Serialised EndorserBlock)`, instead of its decoded tx hashes and sizes.
+  Missing bodies are `Nothing` instead of an empty list.
+
+- `batchRetrieveTxs` takes a `Set TxOffset` and returns a `Map TxOffset ByteString` of the requested txs the point holds, without the tx hash.
+  A tx counts as written once its byte in the new `ebs.txWritten` column is set, whatever its bytes.
+
+- `lookupEbClosure` returns the EB's txs in body order, as `LeiosTx`, without their hashes.
+
+- LeiosDB no longer tracks whether an EB is complete, and no longer tells what is written to it; the fetch logic knows that.
+  `CompletedEbs`, `subscribeEbNotifications`, `LeiosEbNotification` and the `ebs.missingTxCount` column are gone.
+  `scanCompleteEbClosuresNotOlderThanSlot` takes a closure as complete once each of its txs is marked written instead; the LeiosDB decodes no endorser block and checks no tx hash for it.
+  Until LeiosFetch announces its acquisitions, the ChainDB learns of acquired closures only at startup.
+
+- `Ouroboros.Consensus.Leios.Types` exports `hashLeiosTx`, the hash an endorser block names a transaction by.
+
+- The LeiosFetch server sends the endorser block in the bytes it stores, rather than building it from its references.
+  Its `BlockServed` trace gives the endorser block's size in bytes instead of its number of transactions.
+
+- LeiosDB stores each announced point of an EB as one `ebs` row holding the whole EB: its body in the bytes it arrived in, where each tx is in the closure, and the closure, which tx writes fill in place.
+  An EB announced at several points is stored at each.
+  The `ebTxs` and `ebTxBytes` tables and the `ebs.status` column are gone.
+  There is no migration: delete existing LeiosDB files.
+
+- `leiosDbPromoteToImmutable` takes the slot of the ImmutableDB tip the blocks reach, and advances the promoted slot to it after copying the EBs, even if it copies none.
+  At startup, the promoted slot is the one after the newest point in the immutable partition.
+
+- `leiosDbTruncateImmutable` deletes the immutable EBs announced at or after a slot and sets the promoted slot to it, tracing `TraceLeiosDbTruncatedImmutable` when it deletes any.
+  The ChainDB calls it with the ImmutableDB tip's slot when it opens, so the immutable partition does not run ahead of the ImmutableDB.
+  The db-truncater deletes from both partition files with the same `deleteEbsFrom` of `Impl.SQLite.Maintenance`, opening them with `withExistingLeiosDbFile` of `Impl.SQLite.Tooling`, which replace `truncateLeiosDbAfterSlot`.
+  `Impl.SQLite` no longer re-exports `vacuumLeiosDb`, which `Impl.SQLite.Tooling` exports.
+
+- `garbageCollect` takes no slot: it deletes the rows of the volatile partition before the promoted slot before it returns, in writer jobs of a bounded number of rows each.
+  The writes of a point older than the promoted slot are dropped.
+  The background sweep, its `TraceLeiosDbGCError` trace and `newLeiosDBSQLiteWithGcBatchSize` are gone.
+
+- The LeiosDB API is keyed by point: `lookupEbBody`, `lookupEbClosure` and `batchRetrieveTxs` take a `LeiosPoint`.
+  They read a point older than the promoted slot from the immutable partition, any other from the volatile one, and never fall back to the other, unless a promotion overtook the read.
+  `writeEbPoint` is gone: `writeEbBody` records its point, fills what it can from the bytes the LeiosDB holds, `LocalFills` naming, for each offset, the `TxLocation` of the same tx at another point, and returns the offsets of the txs the point holds, filled or written since an earlier delivery of the body, which `txWritten` tells without reading the closure.
+  A fill lands only if the source's bytes hash to the tx the body lists.
+  `Ouroboros.Consensus.Leios.Types` exports `TxLocation`, and `Ouroboros.Consensus.Storage.LeiosDB.API` exports `LocalFills`.
+  A `TxLocation` names the source by its point, so a fill reads one row, and the `idx_ebs_ebHashBytes` index is gone.
+  `writeTxs` writes only at its point: an EB announced at several points is fetched and stored at each.
+  `writeTxs` takes a `Map TxOffset ByteString`, and returns the `Set TxOffset` of the txs it dropped because the EB referenced them with another size.
+  `writeEbBody` returns the offsets the point holds as a `Set TxOffset`.
+  `scanCompleteEbClosuresNotOlderThanSlot` returns every point whose closure is complete, not one per EB.
+  `testScanEbPoints` is gone: the tests observe points through the reads the node uses.
+
+- `leiosDbPromoteToImmutable` copies the EBs into the immutable partition before it returns, so the ImmutableDB never holds a block whose certified EB is missing there.
+  It throws if an EB's closure is incomplete, which stops the node.
+  It does not sync to disk: after an unclean shutdown, the ImmutableDB truncates before the first block certifying an EB the immutable partition lacks.
+
+- `ImmutableDbArgs` gains `immCheckExternalCompleteness`, which the ImmutableDB runs on each block it validates when it opens, given the header of its `Parent`.
+  A block it rejects is truncated like a corrupt one, with the new `ChunkErrIncomplete`.
+  The ChainDB uses it to check that each certified EB is promoted, with the new `isImmutable` of `LeiosDbReader`.
+
+- `TraceLeiosDbWriteJobDone` carries how long the writer spent on the job, as a `DiffTime`, rendered as `duration` in seconds like the other traces.
+
+- Add `PerasOnly`, `WhenPeras`, and `VoidUnlessPeras` helpers for Peras-specific protocol fields and constructors.
+- Add the `plvPeras` field to `PolyPraosLedgerView`. `Praos2` populates it; `Praos` has no Peras view.
+- Add `PerasLedgerView` and the `PerasProtocol` class with `getPerasLedgerView`.
+- Implement `PerasProtocol` for `Praos2` and the hard-fork protocol; protocols without Peras return `Nothing`.
+- Require `PerasProtocol` for the block protocol in `RunNode`.
+
+- The VolatileDB's `BlockInfo` gains `biLeios`, what the block says about Leios
+  endorser blocks (`LeiosBlockInfo`), and the `VolatileDB` gains
+  `getLeiosAnnouncers`. `VolatileDbArgs` gains `volLeiosBlockInfo`, which
+  `completeChainDbArgs` sets.
+- `extractBlockInfo` takes a function giving a block's `LeiosBlockInfo`.
+- `completeChainDbArgs` requires `BlockSupportsProtocol blk` and
+  `LeiosProtocol (BlockProtocol blk)`.
+- `TraceAddBlockEvent` gains `ReconsideredParkedBlocks`.
+- `LeiosDbHandle`'s `leiosDbGarbageCollect` is now `garbageCollect`.
+
+- `SingleEraBlock` requires the new `BlockSupportsLeios`, whose
+  `blockLeiosCert` gives the Leios certificate a block contains.
+- `ShelleyBasedEra`'s `blockBodyContainsLeiosCert` is replaced by
+  `blockBodyLeiosCert`, which gives the certificate itself.
+- `ExtValidationError` gains `ExtValidationErrorLeiosCert`, for a block whose
+  Leios certificate does not establish its claim.
+
+- `LedgerSupportsProtocol` gains `ledgerViewAtTip`, the ledger view at the slot
+  of an unticked ledger state's tip.
+
+- `BlockSupportsProtocol` requires `LeiosProtocol` of the block's protocol, and
+  `ShelleyProtocol` requires `LeiosProtocol`. `RunNode` and the ChainDB no
+  longer list it separately.
+- The hard fork combinator's `SingleEraBlockAndLeiosProtocol` is removed, since
+  `SingleEraBlock` now implies it.
+
+- `HeaderStateWithTime` carries the Leios part of the ledger view at its
+  slot. If a `HeaderWithTime` claims that its block contains a Leios
+  certificate, it carries what checking that certificate takes
+  (`hwtCertRbInfo`; see the new `certRbInfo`): the new `CertRbInfo` holds
+  the slot of the header's predecessor, the announcement the certificate
+  certifies, and the Leios part of the ledger view at the header's slot.
+- `mkHeaderWithTime` is removed. The headers of the ChainDB's selection come
+  from validating their blocks: `SuccessForkerAction` receives them,
+  `ValidateSuccessful` carries them, and `validateFork` requires
+  `ExtLedgerState`.
+- `mkHeaderStateWithTimeFromSummary` takes the ledger config and the extended
+  ledger state.
+
+- The ChainDB's `addBlockAsync`, `addBlock`, `addBlock_` and
+  `addBlockWaitWrittenToDisk` take, if the block contains a Leios
+  certificate, what checking it takes (a `CertRbInfo`).
+- BlockFetch's matched block is now a `MatchedBlock`, which carries that
+  from the header the block matched.
+- `InitChainDB`'s `addBlock` is renamed `addTheFirstEbb`.
+
+- ChainSel checks the Leios certificate of each arriving block against the
+  Leios part of the ledger view at the block's slot. It records the claim that
+  a valid certificate establishes, and an invalid certificate makes the block
+  invalid.
+- The ChainDB and `RunNode` require `BlockSupportsLeios`.
+
+- Only the chain selection that a block's arrival triggers may set the
+  tentative header, so `chainSelectionForBlock` takes a
+  `TentativeHeaderPermission`.
+
+- The VolatileDB gains `forgetLeiosCertsAtStartUpExcept`, and its trace gains
+  `ForgotLeiosCertBlocks` and `ReadmittedForgottenBlock`. After initial chain
+  selection, the ChainDB forgets each block containing a Leios certificate that
+  is not on the selection, until the block is added again, so that ChainSel
+  checks its certificate when it arrives. Forgetting stands in for deleting,
+  which the VolatileDB's append-only files cannot do; see
+  `docs/website/contents/explanations/valid_claims_startup.md`.
+
+- The Leios hashes are the ledger's 32-byte hashes: `EndorserBlockHash` and
+  `RankingBlockHash` replace `EbHash` and `RbHash`, and `TxHash` is now the
+  ledger's transaction hash (full hash, not just body). The decoders refuse a
+  hash of any other length.
+- `RankingBlockHash` is a newtype whose `SignableRepresentation` is the hash's
+  bytes, which votes sign. Use `toRankingBlockHash` to convert a `HeaderHash`.
+- `EndorserBlock` is a newtype over the ledger's `EbReferences` and replaces
+  `LeiosEb`. Build one with `mkEndorserBlock`; `endorserBlockHash` is the hash
+  ranking blocks announce for it.
+- Endorser blocks use the ledger's encoding and hash, a non-empty map from
+  transaction hash to size. A map that names a transaction twice is refused.
+- A received endorser block keeps the bytes it arrived in, so its hash is of
+  those bytes.
+- `deserialiseEndorserBlock` rejects an endorser block whose bytes exceed
+  `maxEndorserBlockBytesSize`, which also bounds its references by
+  `maxTxsPerEndorserBlock`, so it no longer counts them.
+  `byteLimitsLeiosFetch` bounds a `MsgLeiosBlock` by
+  `maxEndorserBlockBytesSize` plus the framing honest peers write around it.
+- The endorser block functions drop their `Leios` prefix, eg
+  `encodeEndorserBlock`, `endorserBlockReferences` and `referencesCapacity`.
+  `leiosEbBodyItems` and `encodeLeiosEbMaxFramingSize` are gone.
+- `encodeLeiosEbItemSize` is now `sizeEndorserBlockReference`.
+- `leiosEbFromTxBytes` is now `endorserBlockFromTxBytes`, and `hashLeiosEb` is
+  `endorserBlockHash`, which returns an `EndorserBlockHash` rather than a
+  `SafeHash`.
+
+- `ShelleyBasedEra` has a new method, `getLeiosEraDict`. It returns what the Leios protocol needs to know about the era. Only Dijkstra supports Leios, so only Dijkstra returns `Just`.
+- `ShelleyBasedEra` loses the method `blockBodyLeiosCert` and `defaultBlockBodyLeiosCert`. `blockMatchesHeader` and `blockLeiosCert` read the certificate with `leiosCertBlockBodyL` from `getLeiosEraDict`.
+- `serializeTxForLeios` from `Ouroboros.Consensus.Shelley.Ledger.Forge` needs `SafeToHash (Tx TopTx era)`. It uses `toCBORForBlockInclusion`, which keeps the `is_valid` flag.
+
+- `AcceptedVote` gains `acceptedQuorum`, the weight of the votes that certify an
+  announcement in its election slot.
+- `recordVote` takes a `ValidatedVote`, from the new `validateVote`, and
+  returns the votes' signatures when they reach quorum. `pruneVotes` traces
+  the announcements whose votes missed quorum, so it runs in its own
+  transaction.
+- `votePruner` and `notifyLogPruner` are gone: the node prunes the notify log
+  and the votes in one thread, with `pruneNotifyLog` and `pruneVotes`, every
+  `leiosDeadlinePrunerInterval`, which replaces `notifyLogPruneCadence`.
+- `leiosNotifyPruner` takes the node's `VoteState`.
+- `ExnLeiosInvalidVote` carries the vote and its election slot rather than the
+  `AcceptedVote`.
+- `TraceLeiosVoteState` gains `TraceLeiosCertified`,
+  `TraceLeiosAggregationFailed` and `TraceLeiosQuorumMissed`.
+
+- `BlockSupportsLeios` gains `validateEndorserBlock`, with which a voter
+  validates an endorser block on the ledger state of the announcing block,
+  reading the values it needs, and looking up transactions in the tx cache
+  through the given function. It calls `OnTxValidated` with the hash of each
+  transaction once it validated, and goes on only if told so. It yields a
+  `ValidationResult`: a `ValidationSummary` of what it reapplied and applied in
+  full, however it ended, and a `ValidateEndorserBlockError` packing the block
+  type's reason, unless the block is one to vote for. Block types without
+  endorser blocks use `defaultValidateEndorserBlock`.
+- The `BlockSupportsLeios` instance of `ShelleyBlock` moves to
+  `Ouroboros.Consensus.Shelley.Leios`.
+- `LeiosProtocol` gains `getLeiosKeys`, the BLS keys of a protocol's
+  credentials to lead.
+- `CanBeLeader` of `Praos c` and `Praos2 c` is `PolyPraosCanBeLeader`:
+  Praos's credentials and, with Leios, the BLS keys.
+- `ShelleyLeaderCredentials` gains `shelleyLeaderCredentialsBLSKeys`, several
+  for a key rotation.
+- The node-kernel `Tracers` gain `leiosVotingTracer`, of `TraceLeiosVoting`s.
+  The `tracing` library logs them, each transaction the voter applies at
+  `Debug`.
+
+- Remove the `SignableRepresentation LeiosPoint` instance. Nothing signs a
+  `LeiosPoint`: votes sign the announcing ranking block's `RankingBlockHash`.
+- `encodeEndorserBlockSize` is the length of the bytes the endorser block was
+  decoded from, rather than one computed from its references. They differ for
+  an endorser block that arrived in another encoding than this node's preferred
+  one.
+
+- `TraceLeiosVoteState` gains `TraceLeiosVoteResult`, what `addVote` did with
+  each vote, once per vote rather than per copy that arrives.
+
+- `LowLevelRunNodeArgs` gains `llrnLeiosTxCacheSalt`, `NodeKernelArgs` gains
+  `leiosTxCacheSalt`, and `mkNodeKernelArgs` takes an explicit cache salt.
+  Custom node setups must supply an independent, securely random pair of
+  `Word64`s. `stdLowLevelRunNodeArgsIO` obtains it from OS entropy;
+  simulations may supply a deterministic pair.
+
+- The LeiosDB's `writeEbBody` also takes the transactions the writer already
+  holds, by offset with their bytes, and writes them in the same transaction
+  as the body, as `writeTxs` would. Its promise's offsets include them.
+
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type.bitmapOffsets` is renamed
+  `bitmapToOffsets`.
+
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs.jobCommitmentOfTxHashes`
+  becomes `jobCommitmentOfTxs`: a job's commitment covers each transaction's
+  size as well as its hash.
+
+- LeiosFetch emits each endorser block and closure the node acquires on
+  `LeiosAcquisitions`, a broadcast channel of the new
+  `Ouroboros.Consensus.Leios.Acquisitions`. The ChainDB subscribes to it, and
+  keys its acquired closures by point.
+- The ChainDB's `ChainDbSpecificArgs` gains `cdbsSubscribeLeiosAcquisitions`,
+  and `Ouroboros.Consensus.Node.openChainDB` takes the `LeiosAcquisitions`
+  after the LeiosDB. `noLeiosAcquisitions` subscribes to a broadcast on which
+  nothing is ever emitted.
+- `NodeKernelArgs` gains `leiosAcquisitions`, and `mkNodeKernelArgs` takes the
+  `LeiosAcquisitions` after the LeiosDB.
+
+- The node fetches endorser blocks. Its `NodeKernel` runs LeiosFetch's
+  decision loop and announcement worker, from
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel`, and gains
+  `getLeiosFetchKernel`. `NodeKernelArgs` gains `leiosFetchRng`.
+- `leiosNotifyPruner` gives way to `pruneLeiosNotifyToImmTip`: one
+  `NodeKernel` thread prunes the LeiosNotify and LeiosFetch state
+  (`pruneLeiosFetchToImmTip`) each time the immutable tip's slot advances.
+- `Handlers`' `hLeiosFetchClient` and `hLeiosNotifyClient` take the peer's
+  `LeiosFetchPeer`, in which the LeiosNotify client records the peer's offers.
+- `Ouroboros.Consensus.Node.Tracers.Tracers` gains `leiosFetchClientTracer`.
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client` drops
+  `leiosFetchClientPeerIdle` and `LeiosFetchClientPeer`: the node runs
+  `leiosFetchClientPeerPipelined` instead.
+- The node's rethrow policy treats an `ExnLeiosFetchInvalidReply` as the peer
+  being buggy or evil.
+- `onValidAnnouncement` says whether the announcement was new, and if so
+  whether it proves its election equivocated (`WhetherNewAnnouncement`,
+  `WhetherEquivocationProof`).
+- `onLeiosNotifyAnnouncement` and `leiosNotifyClient` take an STM action,
+  which runs in the transaction that accepts a new announcement that proves no
+  equivocation.
+
+- `ChainDbArgs` gains `cdbsOnNewLeiosValidClaim`, which ChainSel calls with
+  the claim of each new Leios certification it validates, and the
+  announcement it certifies. `completeChainDbArgs` takes it, and
+  `ignoreNewLeiosValidClaim` is for what fetches nothing. LeiosFetch fetches
+  the endorser block that announcement names, rather than the one its
+  election's first announcement names.
+- The new `Ouroboros.Consensus.Leios.NewValidClaims.NewLeiosValidClaims` holds
+  those claims until the node kernel consumes them. `openChainDB` takes its
+  `recordNewLeiosValidClaim`, and `mkNodeKernelArgs` its
+  `consumeNewLeiosValidClaims`, which `NodeKernelArgs` gains as
+  `nextNewLeiosValidClaims`.
+- `Ouroboros.Consensus.Storage.ChainDB.Impl.Leios.isLeiosValidClaim` takes
+  the whole `LeiosClaim`, rather than only its ranking block hash, and
+  `insertLeiosValidClaim` gives `Nothing` when it records nothing.
+
+- `LeiosProtocol` gains `getCertifiableLeiosAnnouncement`: the announcement
+  that a header containing a Leios certificate certifies, given its
+  predecessor's chain-dependent state. `defaultGetCertifiableLeiosAnnouncement`
+  gives it for a protocol without Leios.
+
+- The ChainSync client's `ConfigEnv` gains `leiosMsgRollForwardCallback`, for
+  each valid roll-forward, and `leiosJumpAcceptedCallback`, for each ChainSync
+  jump the peer accepts. `Handlers`' `hChainSyncClient` takes the peer's
+  `LeiosFetchPeer`, if the version has the Leios mini-protocols.
+- A peer that rolls forward a header containing a Leios certificate, or
+  accepts a jump over one, offers the endorser block it certifies. A peer whose
+  headers claim two endorser blocks certified for one election is disconnected
+  (`ExnLeiosTwoCertificationClaims`).
+
+- `maxAnnouncementAgeSend` and `maxAnnouncementAgeRecv` become the accessors
+  of `LeiosAnnouncementAgeLimits`, and `defaultLeiosAnnouncementAgeLimits` has
+  their former values. `mkLeiosAnnouncementAgeLimits` builds other limits, and
+  rejects (`InvalidLeiosAnnouncementAgeLimits`) a negative send limit or a
+  receive limit that does not exceed it. `StdRunNodeArgs`'
+  `srnLeiosAnnouncementAgeLimits` overrides the default in `NodeKernelArgs`'
+  `leiosAnnouncementAgeLimits`. A network whose immutable tip is only minutes
+  old, such as a test network, needs smaller limits.
+- `newAnnounceState` and `announcementValidity` take the limits, and
+  `AnnounceState` exports them as `ageLimits`.
+- `leiosVoteWindow` no longer ends a vote's window at `maxAnnouncementAgeSend`,
+  which it never did on mainnet.
+
+- `withLeiosFetchPeer` passes its action the new `LeiosPeerLifetimeId` of the
+  peer's registration, which keys the LeiosFetch decision loop's state. So a
+  thread that outlives one registration of a peer never acts on a later one.
+- `Handlers`' `hLeiosFetchClient` takes a `LeiosPeerLifetimeId`.
+
+- `Ouroboros.Consensus.Leios.Types.LeiosEbByteSizeBounds` becomes
+  `LeiosEbByteSizes SizeLimit`. `LeiosEbByteSizes` holds an endorser block's
+  body size (`lebBodySize`) and the total size of the transactions it
+  references (`lebTxsSize`, now a `Word64`), and its `SizeRole` index says
+  whether these are the ledger's limits or a block's actual sizes.
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision` no longer re-exports
+  it.
+- `ValidAnnouncement` gains `announcementEbBounds`, the ledger's bounds on
+  the endorser block as of the announcement's slot. `validateAnnouncementHeader`
+  also returns them.
+
+- `storeForgedEb` is removed. The node kernel relays the announcement of each
+  endorser block it forges, and queues the endorser block, with the header
+  announcing it, for a worker thread that hands them to LeiosFetch
+  (`onForgedLeiosEb`), so the forge waits on neither LeiosFetch nor the
+  LeiosDB. LeiosFetch takes the endorser block in as it would from a peer: it
+  takes it into the LeiosTxCache and writes it with its transactions, in one
+  write, and once the write lands, records its transactions in the
+  LeiosTxCache as validated, holds it with no job left and emits `AcquiredEb`
+  and `AcquiredEbTxs`, so the node offers it.
+- `ForgedEndorserBlock` carries the major protocol version its transactions
+  were validated under (`forgedEbTxsProtVer`), which `forgeLeiosEb` takes.
+- The function `forge` calls with a forged endorser block also takes the
+  Leios part of the ledger view at the block's slot.
+
+- LeiosFetch sends an endorser block in `MsgLeiosBlock` as its bytes CBOR-in-CBOR (`#6.24(bytes .cbor eb_references)`), so a server sends the bytes the LeiosDB holds without decoding them.
+  The bytes carry no version: whoever decodes them knows the era from the announcement.
+
+- The node's LeiosFetch protocol is `LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx`, and `codecLeiosFetch` is a plain `Codec`.
+  `Codecs`' `cLeiosFetchCodec`, `Tracers`' `tLeiosFetchTracer`, `Handlers`, `leiosFetchClient` and `leiosFetchServer` change type with it.
+
+- `deserialiseEndorserBlock` takes a proxy of the era and a `Serialised EndorserBlock`, and decodes the bytes at the era's ledger version.
+  `serialiseEndorserBlock` returns a `Serialised EndorserBlock`.
+
+- Bumped `cardano-ledger` to master, with the endorser block and Leios certificate rules.
+
+- A Shelley-based `GenTx` holds the ledger's `MempoolTx`, and its codec uses the mempool transaction format.
+  In Dijkstra that format omits the `is_valid` flag, so tx-submission no longer sends it.
+  `mkShelleyTx` and `applyShelleyBasedTx` take a `MempoolTx`.
+
+- The LedgerDB applies a block containing a Leios certificate after the endorser block it certifies, when validating, replaying and in `reapplyThenPushNOW`.
+  The endorser block applies on the state its predecessor left, without validating its transactions, and its differences come first.
+  `LedgerDB.openDB`, `V2.mkInitDb`, `ValidateArgs` and `V2.reapplyThenPush` take a `ResolveEndorserBlock`, which the ChainDB reads from the LeiosDB.
+
+- `BlockSupportsLeios` gains `ledgerAnnouncedLeiosPoint`, the endorser block the ledger records its tip announced, and `applyEndorserBlock`, which decodes and applies that endorser block, reading the values it needs through the given function.
+  Block types without endorser blocks use `defaultLedgerAnnouncedLeiosPoint` and `defaultApplyEndorserBlock`.
+  It fails with an `ApplyEndorserBlockError`: the endorser block does not decode, or the block type has none. The LedgerDB throws it as `ExnCannotApplyEndorserBlock`.
+  Dijkstra applies with the ledger's `applyEndorserBlockNoValidation`, and the hard fork combinator dispatches on the era of the state.
+  The `HardForkBlock` instance moved to `Ouroboros.Consensus.HardFork.Combinator.Ledger` and needs `HasCanonicalTxIn` and `HasHardForkTxOut`.
+
+- `LeiosEraDict` requires `DijkstraApplyBlock` and a decoder of the era's transactions.
+
+- `ChainDbFailure` gains `ChainDbMissingEndorserBlock`.
+  Like a missing block, it shuts the node down and triggers full validation on the next start.
+
+- `LedgerSupportsMempool` has two new methods. `txLeiosMemoizedHashAndBytes`
+  gives a transaction's memoized hash and its bytes as Leios sends and stores
+  them. An endorser block references the transaction by that hash
+  (`hashLeiosTx`) and the bytes' length. A block
+  type without endorser blocks uses `nothingTxLeiosMemoizedHashAndBytes`.
+  `tickedLedgerMajorProtocolVersionWord16` is
+  the major protocol version, as a `VersionWord16`, under which a ticked
+  ledger state validates transactions. A block type whose ledger never
+  changes its protocol version gives that version to
+  `fixedTickedLedgerMajorProtocolVersionWord16`.
+- The `Mempool` has `getLeiosTxIndex`: the `ByteArray`s of its
+  transactions that an endorser block can reference, by the hash it
+  references them by, and the major protocol version they were all validated
+  under, as a `LeiosMempoolTxs` from `Ouroboros.Consensus.Leios.Types`.
+  Callers restrict it to the requested hashes before converting the arrays to
+  `ByteString`s outside STM.
+
+- `ForgeBlockArgs` gains `fbLeiosCert`, the certificate of the endorser block
+  the block's predecessor announced, if the block certifies it.
+- `forge` takes a function `RealPoint blk -> LeiosAnnouncement -> m (Maybe LeiosCert)`,
+  before the endorser block callback. It gives the certificate for the
+  announcement of the block at that point. `forge` calls it only when
+  `leiosAnnouncementToCertify` gives its predecessor's announcement, and the
+  block certifies when it gives a certificate.
+  Such a block carries no transactions and announces no endorser block.
+- `TraceForgeEvent` gains `TraceForgedCertifyingBlock`,
+  `TraceNotCertifiable` and `TraceNoLeiosCert`.
+- `ShelleyCompatible` gains `protocolLeiosEraDict`, the era's `LeiosEraDict`
+  when the protocol has Leios. Only an era with a `LeiosEraDict` can have an
+  instance with a protocol that has Leios.
+
+- `LeiosProtocol` gains `leiosAnnouncementToCertify`: the announcement that a
+  header at a given slot may certify, or why it may certify none, given its
+  predecessor's chain-dependent state ticked to that slot. Header validation
+  rejects a header that contains a Leios certificate exactly when it gives
+  `Left`. `defaultLeiosAnnouncementToCertify` gives it for a protocol without
+  Leios.
+
+- `LeiosDbWriter.writeTxs` returns `Promise m ()`: it no longer reports the
+  txs it dropped because the EB declares another size for them. It still drops
+  them.
+
+- The Dijkstra header hash covers only the original header body bytes and the
+  raw KES signature, so the encoding of the enclosing array does not affect it.
+
+- `CurrentSlot` also carries the wall-clock onset of the current slot, which
+  `knownSlotWatcher` also passes to its action.
+
+- The LeiosFetch `MsgLeiosBlockTxsRequest` wire format changes: each bitmap
+  chunk is now an 8-byte CBOR byte string (the CIP-164 MSB-first bitfield
+  representation) instead of a 64-bit unsigned integer, and the bitmap's
+  total width is `maxTxsPerEndorserBlock` (the node's design ceiling on an
+  endorser block's tx count) rounded up to a multiple of 64 (currently 17142
+  rounded up to 17152, 268 chunks), so every chunk, including the last, stays
+  a fixed 8 bytes. The decoder now rejects an empty request, a chunk index at
+  or beyond that bound, a chunk of the wrong byte length, and an empty
+  `MsgLeiosBlockTxs` reply. Old and new peers cannot interoperate on
+  `MsgLeiosBlockTxsRequest`.
+- In `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type`, `TxBitmaps` is
+  renamed to `TxsBitmap` and is now the new
+  `Ouroboros.Consensus.Util.SparseBitmap.SparseBitmap`; `bitmapToOffsets` and
+  `offsetsToBitmap` give way to `txsBitmapToTxIndices` and
+  `txsBitmapFromTxIndices maxTxs`, the latter now taking the bitmap's total
+  width as an explicit `Int` argument; the module also exposes
+  `txsBitmapChunkWidth`, `encodeTxsBitmap` and `decodeTxsBitmap maxTxs`.
+
+- Monomorphize types to `ExtLedgerState`:
+  - `Forker`, `ForkerEnv`, `SuccessForkerAction`
+  - `ValidateArgs`
+  - `LedgerDB`, `LedgerDBEnv`, `LedgerDBHandle`, `LedgerDBState`. `LedgerDbCfgF`
+  - `LedgerSeq`
+  - `TestInternals`
+  - `StateRef`, `LedgerTablesHandle`
+  - `LSMConstraints`
+  - `StreamingBackend`, `YieldArgs`, `SinkArgs`, `Yield` and `Sink`
+- Deleted `LedgerDB'`, `TestInternals'`, `Forker'` and `LedgerSeq'`.
+- Remove `All Top (HardForkIndices blk)` from
+  `Ouroboros.Consensus.Peras.Context.embedBoundedEpochContext` which cascades as
+  a now redundant constraint all over the codebase.
+
+- A block forged without preparation (see prepared forging below) certifies
+  and announces nothing.
+- `forge` takes the proof that the node leads the slot, from
+  `firstLeadingSlot`, and the block prepared for the slot, if any. It no longer
+  checks leadership, and no longer traces `TraceStartLeadershipCheck` or
+  `TraceNodeIsLeader`. The certificate callback moved to `prepareBlock`.
+- `TraceForgeEvent` drops `TraceBlockContext`, `TraceLedgerView` and
+  `TraceNoLedgerView`, which the forge no longer traces, and with them their
+  namespaces `BlockContext`, `LedgerView` and `NoLedgerView`. A slot beyond
+  the ledger view forecast is skipped without a trace.
+- `NodeKernelArgs` has a new field, `preparedForgingLeadSlots`, and
+  `RunNodeArgs` one, `rnPreparedForgingLeadSlots`, of the new
+  `PreparationLeadSlots`: none or one, which suffices up to medium endorser
+  block sizes. With none, the node forges every block without preparation, so
+  its blocks certify and announce no endorser blocks.
+- `prepareBlock` takes the `SystemTime`, to get the mempool's snapshot within
+  the time until the block's slot.
+- `TraceForgeEvent` has new constructors: `TraceStartPreparing`,
+  `TracePreparedTxs`, `TraceStartForgePrepared`, `TraceStartForgeUnprepared`,
+  `TraceCertifying` and `TraceEndorserBlockCutShort`.
+
+- The node-to-client ChainSync server sends each CertRB with its endorser block's transactions in the body. Other blocks are sent as stored.
+  - `chainSyncBlockServerFollower` gives each block with its header: `WithPoint blk (Header blk, Serialised blk)`.
+  - `chainSyncBlocksServer` also takes the block config, the codec config and a `LookupEndorserBlock m`. It needs `BlockSupportsProtocol`, `BlockSupportsLeios`, `DecodeDisk` and `EncodeDisk` instead of `HasHeader (Header blk)`.
+  - `hChainSyncServer` also takes a `LookupEndorserBlock m`, and uses the follower above. `mkApps` builds the lookup from a LeiosDB reader per connection.
+  - `mkHandlers` needs `BlockSupportsLeios` and `SerialiseDiskConstraints`.
+  - `chainSyncServerForFollower` takes a function that prepares each block before it is sent, given the point before it. Pass `\_ -> pure` to send blocks as they are.
+
+- `mkNodeKernelArgs` takes the node's `TxSubmissionLogicVersion`, for which it
+  builds the default `MiniProtocolParameters` with `ouroboros-network`'s
+  `mkDefaultMiniProtocolParameters`.
+- `NodeKernel` has a new field, `getTxSubmissionConfig`, which gives a
+  connection's `TxSubmissionConfig` for its negotiated `NodeToNodeVersion`.
+- `NodeKernel` now builds `getTxDecisionPolicy` from the node's
+  `MiniProtocolParameters` with `mkNodeTxDecisionPolicy`. The node halts if the
+  tx-submission configuration is invalid.
+- `Ouroboros.Consensus.Network.NodeToNode.mkHandlers` and
+  `Ouroboros.Consensus.Node.mkNodeToNodeApps` no longer take a
+  `TxSubmissionLogicVersion`: the inbound tx-submission logic is the
+  `txSubmissionLogicVersion` of the `NodeKernelArgs`' `MiniProtocolParameters`.
+
+- `getSnapshotFor` is now time-capped: building the snapshot reapplies the
+  mempool's transactions against the given ledger state in steps under a time
+  limit (a tenth of `mempoolTimeoutCapacity`, floored at 0.1s — also the
+  default when no `MempoolTimeoutConfig` is given), and when the time limit
+  runs out the snapshot contains only a prefix of the mempool's transactions.
+  Each step resolves only the inputs declared by its own transactions, so a
+  snapshot that is cut short never pays for LedgerDB reads of transactions it
+  did not reach.
+- `TraceEventMempool` has a new constructor `TraceGetSnapshotFor`, emitted
+  after every snapshot computation. It carries the time limit, the slot the
+  snapshot is for, the hash of the ledger state it is taken at, how long it
+  took, the number of reapplication steps performed and whether reapplication
+  processed every transaction or hit the time limit. Without the latter, a
+  block forged from a time-capped snapshot is indistinguishable from a block
+  forged from a small mempool.
+- `Ouroboros.Consensus.Mempool.Impl.Common`: `revalidateTxsFor` and
+  `revalidateTxsFor'` now take a function to read ledger tables
+  (`LedgerTables blk KeysMK -> m (LedgerTables blk ValuesMK)`) instead of a
+  `ReadOnlyForker`, so the same revalidation primitive serves both the
+  background sync (reading through a forker) and the snapshot path (reading
+  through the LedgerDB or the mempool's cached values).
+- `Ouroboros.Consensus.Mempool.Impl.Common`: removed `computeSnapshot` and
+  `snapshotFromValidTxs`; snapshots are built with `snapshotFromIS`, or with
+  the new `snapshotFromTxSeq`, which takes the set of transaction ids as an
+  argument (see `isTxIds`) so `snapshotHasTx` stays `O(log n)` without
+  rebuilding the set on every snapshot.
+
+- The major protocol version that `forgeLeiosEb` takes and
+  `forgedEbTxsProtVer` holds is a `VersionWord16` instead of a `Version`.
+
+- `HasTxs` and its `extractTxs` move out of the library, as only tests and
+  tools use them. `unstable-consensus-testlib`'s `Test.Util.BlockTxs` has them
+  as `HasBlockTxs`, with `extractTxs` returning the block's `GenBlockTx`s and
+  `blockTxToMempoolTx` converting one to a fresh submission. The Byron and
+  Shelley instances live in their testlibs, and so does `countByronGenTxs`.
+- The Dijkstra conversion resets the phase-2 validity claim, as decoding a
+  fresh submission does; extraction keeps the transaction and its flag.
+
+- `LeiosTxCache`'s `insertBody` returns the insert summary and the locations
+  of the body's txs by offset, replacing `insertBodyAndFoldl'`;
+  `evictOlderThan` returns the evicted points, replacing
+  `evictOlderThanFoldl'`.
+- `insertBody` takes the `EndorserBlock`, and `LeiosTxCache` loses its body
+  type parameter. `ReferencesTxsByHash`, `PackedEndorserBlock` and
+  `packEndorserBlock` are removed.
+
+- db-analyser's ledger analyses apply the endorser block a block certifies
+  before the block, instead of failing on it. `FromLedgerState` carries the
+  `ResolveEndorserBlock` to do so.
+- `benchmarkLedgerOps` reports `endorserBlockTime` and `mut_endorserBlock`,
+  the cost of resolving and applying that endorser block. Its tables read
+  counts towards `tableReadTime`.
+
+- `IOLike` gains `checkIfIO :: proxy m -> Maybe (IO :~: m)`, an equality
+  witness for selecting IO implementations. The IO instance returns
+  `Just Refl`; instances for other monads must return `Nothing`.
+
+- `applyEndorserBlock` also returns the `TxsTotals` of the endorser block's transactions: their count, bytes and execution units.
+  `applyEndorserBlockIfCertified` returns them beside the endorser block's differences.
+
+- `BlockSupportsLeios` gains `blockTxsTotals`, the `TxsTotals` of a block's own transactions, `mempty` by default.
+  Shelley-based blocks total theirs from Conway on.
+
+- `TraceValidateEvent` gains `AppliedBlockTotals`, traced with the totals of the transactions applied through each block.
+  It renders as `ChainDB.AddBlockEvent.AddBlockValidation.AppliedBlockTotals` at `Info`, with the counters `cumulativeTxs`, `cumulativeTxBytes`, `cumulativeTxExUnitsMem` and `cumulativeTxExUnitsSteps`.
+  The initial chain selection emits no metrics for it.
+
+- `TraceDownloadedHeader` and `AddedBlockToVolatileDB` carry the block's
+  `LeiosBlockInfo`, and `AddedToCurrentChain` and `SwitchedToAFork` carry the
+  `LeiosBlockInfo` of each adopted block that announces an endorser block or
+  contains a certificate. Their traces show the endorser block a block
+  announces and whether it contains a certificate.
+
+- `TraceForgedBlock` has the hash of the endorser block that the forged block
+  certifies, if any, and replaces `TraceForgedCertifyingBlock`.
+- `TraceForgedBlock` no longer has the mempool size, which nothing read, and
+  neither has `TransactionsToForge` `forgingMempoolSize` any more. It renders
+  the measure of the block's transactions, as `TraceForgedEndorserBlock` does.
+
+- `getSnapshotFor` takes the capacities of a ranking block and an endorser
+  block to fill, and a time limit, instead of deriving the time limit from the
+  mempool's `MempoolTimeoutConfig`. It stops re-applying the mempool's
+  transactions once they fill both or the time runs out.
+- `getSnapshotFor` returns `TransactionsToForge`: the transactions of the
+  ranking block and of the endorser block, with each part's measure, and
+  whether the time limit cut re-applying them short. It partitions them before
+  returning.
+- `TraceForgedBlock` carries the block's `TxMeasure` and
+  `TraceForgedEndorserBlock` the endorser block's `TxEbMeasure`, instead of a
+  `MempoolMeasure` each.
+
+- LeiosFetch rejects an endorser block body when a referenced transaction
+  definitely fails its slot's `maxTxSize` check, allowing one percent above the
+  ledger size limit.
+- Carry the forecast limit through
+  `LeiosLedgerView` and `LeiosEbByteSizes`, and pass it through `TranslateProto`
+  from the source ledger forecast when crossing into the first Leios era.
+
+- A prepared block certifies an endorser block only if the node holds its
+  closure and the closure applies. Otherwise the node forges an ordinary block,
+  not a certifying block it could not select, and traces the new
+  `TraceNoEndorserBlock` or `TraceEndorserBlockNotApplicable`, with
+  the endorser block's point.
+
+- Build against `ouroboros-network` 3.0.0.0, `network-mux` 2.0.0.0 and
+  `cardano-diffusion` 2.0.0.0.
+- `NodeKernelArgs` gains `txTierRng`, which seeds the inbound tx-submission
+  registry. The registry polls local roots for txids at full speed.
+- `Ouroboros.Consensus.Network.NodeToNode.mkApps` requires `Hashable addrNTN`.
+
+- `LocalTxMonitor` serves the mempool's transactions as the new data family `LocalTxMonitorTx`, instead of `GenTx`.
+  For Byron it wraps `GenTx`; for Shelley through Conway it wraps ledger's `MempoolTx`, with the same bytes as before.
+  From Dijkstra on it wraps ledger's `Tx TopTx`, which keeps the `is_valid` flag, so a client can tell the phase-2 invalid transactions the mempool admits from the valid ones.
+  `LocalTxSubmission` and the other mini protocols do not change.
+  `localTxMonitorServer`, `Handlers`, `Codecs'`, `identityCodecs` and `Tracers'` are typed with `LocalTxMonitorTx`.
+
+- `LedgerSupportsMempool` gains `validatedTxToLocalTxMonitorTx` beside `txForgetValidated`, and requires `Show (LocalTxMonitorTx blk)`.
+  Each instance defines the new conversion explicitly, with no default.
+  `RunNode` also requires `ShowProxy (LocalTxMonitorTx blk)`, and `SerialiseNodeToClientConstraints` requires `SerialiseNodeToClient blk (LocalTxMonitorTx blk)`.
+
+- `ShelleyBasedEra` gains the associated type `EraLocalTxMonitorTx` (`MempoolTx` through Conway, `Tx TopTx` for Dijkstra) and `validatedTxToEraLocalTxMonitorTx`.
+  Every era defines both explicitly, with no defaults. The payload must support `Eq`, `Show`, `Typeable`, and CBOR encoding and decoding.
+
+- `TraceStartLeadershipCheck` carries the current slot beside the slot for
+  which we check leadership, and its trace shows it as `currentSlot`.
+  `firstLeadingSlot` takes the current slot for it.
+
+- Leios votes are signed and verified without a signing context, as cardano-base master's BLS interface was simplified to be less parameterized, to avoid relying on callers to supply correct parameters: it fixes each _domain separation tag_ internally, so there is no way to pass the wrong one.
+- Peras's committee `createProofOfPossession` and `verifyProofOfPossession` use cardano-base's proof of possession and no longer take the stake pool's `KeyHash`.
+- The Leios committee and Peras take the ledger's proven Leios verification keys (`LeiosVerificationKey ProvenPossession`) from the stake distribution.
+
+- `LeiosNotifyPeerState` groups `lnpsVotes` by slot in `LeiosNotifySlotVotes`
+  buckets and gains `lnpsVotesPrunedAt`. `leiosDeadlinePruner` takes the
+  registered LeiosNotify client states. `pruneLeiosNotifyToImmTip` now returns
+  `m ()` instead of `STM m ()`.
+- `LeiosNotifySlotVotes.lnsvSeats` uses `LeiosSeatSet`, an abstract newtype over
+  `IntSet` representing `Set LeiosSeatId`. Construct it with `emptyLeiosSeatSet`
+  and `insertLeiosSeat`; the constructor is private so indices remain in the
+  `Word16` range.
+
+- `RunNodeArgs`' `rnTxSubmissionLogicVersion` is replaced by
+  `rnTxSubmissionLogic`, of `cardano-config`'s type `TxSubmissionLogic`
+  (re-exported from `Ouroboros.Consensus.Node`): `TxSubmissionLogicV1`, or
+  `TxSubmissionLogicV2` with the node's `NodeTxSubmissionConfig`, its
+  tx-submission window and request size. Only the V2 logic reads those, so
+  only V2 carries them. `mkNodeKernelArgs` takes the `TxSubmissionLogic` in
+  place of the `TxSubmissionLogicVersion`, and builds the default
+  `MiniProtocolParameters` from it, in place of
+  `defaultNodeTxSubmissionConfig`.
+- The `diffusion` library depends on `cardano-config`, now `^>=4.0`, which
+  reads format version 4 of the node configuration.
+
+### Non-Breaking
+
+- Support the Object Diffusion `MsgServerIdle` message. Return agency after a
+  bounded wait so the client can terminate gracefully.
+- Add `byteLimitsPerasCertDiffusion` and `byteLimitsPerasVoteDiffusion`,
+  using the shared network size budgets and the same batch bounds as the Object
+  Diffusion clients.
+
+- Added `Ouroboros.Consensus.Leios.Types.TxOffset`.
+
+- `Ouroboros.Consensus.NodeKernel.Forge.forge` gives `ebCapacityTxMeasure` to `snapshotPartitionWithInitialPayload`. If the mempool has more transactions than the Dijkstra ranking block takes, the node forges an endorser block with the next transactions.
+- New in `Ouroboros.Consensus.Leios.Types`: the record `ForgedEndorserBlock` holds an endorser block and the bytes of its transactions. `forgeLeiosEb` builds a `ForgedEndorserBlock` from the bytes of the transactions.
+
+- Added `HasSizeForBlockBodyInclusion` type class to measure arbitrary objects to be included as part of a block body.
+
+- Added `PerasCertSize` type alias, with a Dijkstra default of 40,000 bytes.
+
+- Added `perasCertSizeUpperBound` to compute a tight size upper bound for `V1.PerasCert` without serialising them.
+
+- Added `splitAfterTxSizeWithInitSize` and `splitAfterTxSizeWithInitSizeOn`, which supersede `splitAfterTxSize` and `splitAfterTxSizeOn`, respectively.
+
+- New `praos2SharedBlockForging` in `Ouroboros.Consensus.Shelley.Node.Praos`,
+  used to forge Dijkstra blocks. Forging does not yet certify or announce
+  endorser blocks.
+- New `TranslateProto` instances from `Praos` and from `TPraos` to `Praos2`.
+- New `minCertificationSlot` in `Ouroboros.Consensus.Leios.Types`: the earliest
+  slot at which a block may certify an endorser block announced in a given slot,
+  once the announcement, vote and diffusion periods have elapsed.
+- New `TypeSwitch` class in `Ouroboros.Consensus.Protocol.Praos.Common`, used to
+  build the `LeiosOnly` values that only one kind of protocol can have.
+
+- New LeiosNotify mini-protocol, in
+  `Ouroboros.Consensus.MiniProtocol.LeiosNotify.*`, numbered as the
+  cardano-blueprint numbers it.
+- The node's LeiosNotify client validates each announcement, offer and vote,
+  and disconnects a peer that sends one an honest peer would not.
+- `Ouroboros.Consensus.Util.CBOR` gains `decodeListUpTo` and `decodeMapUpTo`.
+- Requires `typed-protocols` 1.2.2.
+
+- LeiosDB SQLite backend: include endorser block components with status 3 (marked for GC) into the predicate that detects if there's GC work to be done.
+
+- `ModChainSel p t` is a `LeiosProtocol` when `p` is.
+- The in-memory LeiosDB pins and garbage-collects endorser blocks, rather than
+  ignoring both. It does so at once, where the SQLite one copies and sweeps in
+  the background. Promoting an endorser block whose closure is incomplete fails.
+- New LeiosFetch mini-protocol, in
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.*`, numbered as the
+  cardano-blueprint numbers it. The node's client requests nothing yet. Its
+  server serves endorser blocks and their transactions from the LeiosDB, and
+  disconnects a client that requests one it does not hold.
+- `Ouroboros.Consensus.Leios.Types` gains `LeiosTx`, `decodeLeiosEb`,
+  `maxLeiosEbBytesSize` and `maxTxsPerEb`.
+- The node opens a LeiosDB: `leios.vol.db` beside the VolatileDB, and
+  `leios.imm.db` beside the ImmutableDB.
+- The in-memory LeiosDB's `writeEbBody` throws for a point not yet written,
+  as the SQLite one's does.
+
+- Define a new `CardanoNodeToClientVersion20` and `ShelleyNodeToClientVersion16`.
+- New `GetStakePoolState` query, with tag 40, for more information see
+  [`cardano-ledger`'s issue](https://github.com/IntersectMBO/cardano-ledger/issues/6147).
+
+- The node relays the announcements its LeiosNotify clients accept: at most two
+  per election, and only until the election's slot is
+  `maxAnnouncementAgeSend` old.
+- New `Ouroboros.Consensus.Leios.AnnounceState`, the announcements the node has
+  accepted from any peer.
+- New `Ouroboros.Consensus.Leios.NotifyLog`, the one log of notifications that
+  every LeiosNotify server reads from.
+
+- The node relays the votes its LeiosNotify clients accept: the first valid
+  vote of each seat in an election, only for an announcement the node relayed,
+  and only from when the vote's window opens until its diffusion period ends
+  or that announcement expires.
+- The node disconnects a peer that sends an invalid vote, unless the node drops
+  the vote unverified: it is late, for an announcement the node does not relay,
+  or of a seat the node already has a vote of.
+- The node's client accepts a vote until `voteLateGrace` after its diffusion
+  period ends, rather than after its voting period ends.
+- New `Ouroboros.Consensus.Leios.VoteState`, the votes the node has accepted
+  from any peer, for every election whose votes are still worth relaying.
+- The node's client waits for the window of a vote that arrives early, within
+  the clock skew, before it adds it.
+- A vote's deadline is the end of its diffusion period, when the earliest block
+  that can carry its certificate is due. The node keeps and relays a vote
+  only if it has it by then, and traces any other as arrived too late. It
+  relays none later than `leiosDeadlinePrunerInterval` after its deadline.
+- `AnnounceState` tells whether the node accepted an announcement
+  (`hasAnnouncement`).
+- `...Client.Announcements.Validation` exports `announcingRbHash`.
+- Pruning the `NotifyLog` costs time in proportion to what expires, not to the
+  size of the log.
+
+- New `GetLeiosCommittee` query, with tag 41, answered by the ledger's
+  `queryLeiosCommittee` (see [cardano-ledger#6146](https://github.com/IntersectMBO/cardano-ledger/issues/6146)).
+
+- Add `LogFormatting` instances for `VoidPerasError blk`, `V1.PerasError blk`, and `PerasConversionError`.
+- Add `LogFormatting` instances for `WFAError` and `VotingCommitteeError crypto` with both `WFALS` and `EveryoneVotes`.
+
+- Add `LogFormatting` instance for `PolyPraosValidationErr Praos` and `PolyPraosValidationErr Praos2`.
+
+- ChainSel parks a block containing a Leios certificate until the LeiosDB holds
+  the closure of the endorser block it certifies, and reconsiders it once the
+  LeiosDB reports that closure complete.
+
+- The new `Ouroboros.Consensus.Leios.Cert` gives the claim a block's Leios
+  certificate makes (`leiosClaim`) and verifies the certificate against the
+  committee in the ledger view at the block's slot (`verifyLeiosClaim`).
+- `Ouroboros.Consensus.Storage.ChainDB.Impl.Leios` gains `LeiosValidClaims`,
+  the claims some valid certificate has established.
+
+- `Ouroboros.Consensus.Ledger.SupportsProtocol` gains `leiosLedgerViewAtTip`.
+
+- The node kernel writes each forged endorser block to the LeiosDB. The forge does not await the writes. On SQLite, it blocks while the write queue is full, and if a write fails, the node stops.
+- The depth of the LeiosDB SQLite write queue counts three jobs for the forge: the point, the body and the transactions of a forged endorser block.
+- `Ouroboros.Consensus.Storage.LeiosDB.API` exports `storeForgedEb`, which writes a forged endorser block to the LeiosDB. The node kernel gives it to `forge`.
+
+- The node aggregates the votes for an announcement into its certificate once
+  they reach quorum, before `pruneVotes` passes their deadline, and keeps the
+  certificate until the announcing block is immutable (`recordCertificate`,
+  `getCertificate`, `pruneCertificates`). It traces an announcement whose votes
+  missed quorum when `pruneVotes` passes their deadline.
+
+- The node votes for the endorser block the tip of its selection announces,
+  once it acquired all of it, with each BLS key of its block forging that
+  holds a seat in the election: if it accepted the announcement within L_hdr
+  and no other of the election, and its transactions apply to the announcing
+  block's ledger state. It votes once the window to vote opens.
+- The node validates one endorser block at a time, as soon as it is complete, and
+  stops once the tip announces another block or the window closes. The
+  transactions it validated go into the LeiosTxCache once it stops, so
+  validating again only reapplies them.
+- The node never votes for competing blocks: the slot of its current vote
+  round never decreases, and it votes at most once per election.
+- The node votes only for an endorser block whose transactions fit
+  `ebCapacityTxMeasure`, as when forging.
+- `AnnounceState` tells whether the node accepted another announcement of the
+  election of an announcing block (`isEquivocated`), and how long after its
+  election slot began it accepted the block's (`acceptedAnnouncementAge`).
+
+- `Ouroboros.Consensus.Tracing.LeiosNotify` formats the LeiosNotify messages a
+  node sends and receives, with the fields of the Leios prototype's logs.
+  `HasLeiosAnnouncement` reads the endorser block a header announces without a
+  block config.
+
+- `TraceLeiosVoteState` is formatted too.
+
+- New `Ouroboros.Consensus.Leios.TxCache`, the LeiosTxCache: an in-memory
+  index of the transactions the node holds that the endorser block bodies it
+  most recently took in reference. It records whether each is validated, and
+  where a LeiosDB write of it landed.
+  `Ouroboros.Consensus.Leios.TxCache.API` is its interface, and
+  `Ouroboros.Consensus.Leios.TxCache.Reference` is its pure reference
+  implementation, which `newPureLeiosTxCache` wraps.
+
+- `Ouroboros.Consensus.Leios.TxCache` gains `newHashTableLeiosTxCache`, a
+  LeiosTxCache backed by a mutable, salted, open-addressing hash table, in
+  `Ouroboros.Consensus.Leios.TxCache.Optimized`.
+  Hash-table failures raise `ExnMutableHashTable` and shut down the node
+  rather than disconnecting only the peer.
+  Production obtains the cache's 128-bit salt directly from OS entropy,
+  independently of the protocol PRNGs; simulations supply a deterministic salt.
+  The constructor selects its IO specialization even through polymorphic
+  callers, using the new `IOLike.checkIfIO` equality witness. The optimized
+  module also exports
+  `newHashTableLeiosTxCacheSlowForBenchmark` for measuring the generic IO path.
+  The hash table's `alter` updates a key in one probe, returning its old value.
+  Startup rejects point limits that do not fit their packed IDs and a
+  production table too small for the design's worst-case population, using
+  `ExnLeiosTxCacheConfig` as a node-fatal configuration failure.
+
+- New `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision`, which decides
+  for all peers at once what to request of the endorser blocks the node is
+  acquiring, from the peers' offers and within a byte budget per peer.
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs` divides a closure into
+  the jobs it requests.
+- `Ouroboros.Consensus.Leios.Types` gains `LeiosEbByteSizeBounds`, the ledger's
+  bounds on the byte sizes of an endorser block.
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type` gains `offsetsToBitmap`,
+  the inverse of `bitmapToOffsets`.
+
+- New pipelined LeiosFetch client (`leiosFetchClientPeerPipelined`), with
+  `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies`: it sends the
+  requests assigned to its peer, checks and writes the replies, and emits
+  each acquisition once its write is durable. A peer that replies as an honest
+  one would not is disconnected by an `ExnLeiosFetchInvalidReply`, including
+  one that serves a transaction of another size than its endorser block
+  declares.
+- The client writes a body together with the transactions it references that
+  the node's mempool holds (`lfcMempoolTxs`), so it fetches none of them, and
+  traces where each body's transactions come from, along with the
+  LeiosTxCache's summary of taking the body in
+  (`TraceLeiosFetchClientBlockTxSources`).
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace` gains
+  `TraceLeiosFetchClientEvent`, `FetchArrivalBytes` and
+  `LeiosTxCacheInsertBodySummary`, which
+  `Ouroboros.Consensus.Leios.TxCache.API` re-exports.
+
+- The node's LeiosNotify servers offer each endorser block and closure that
+  LeiosFetch acquires at a point, at that point, while the NotifyLog still
+  holds an announcement there (`leiosOfferRelay`).
+
+- The node accepts the announcement that a header carries once its ChainSync
+  client has validated the header, as it would one from a LeiosNotify peer: it
+  relays a new and fresh one, and focuses the election of a new one.
+
+- `Ouroboros.Consensus.Leios.Types` gains `leiosEbByteSizes`, an endorser
+  block's actual sizes, and `idLeiosEbByteSizesLimit`, which fixes the index
+  of a `LeiosEbByteSizes` of limits where nothing else does.
+- `Ouroboros.Consensus.Leios.Protocol` gains `leiosEbByteSizeBounds`.
+
+- The Dijkstra endorser-block capacity is zero while the epoch's committee
+  cannot reach a quorum, that is while its seats with a voting key hold less
+  stake than the quorum threshold. The mempool then makes no room for endorser
+  blocks, and producers announce none.
+
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision` gains
+  `holdForgedEb`: once the write of an endorser block the node's own forge
+  produced lands, it holds that block with no job left, whatever its point was
+  in, and returns the acquisitions not yet emitted at that point.
+- `Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation`
+  gains `validHeaderAnnouncement`: the announcement a header carries, once the
+  header is known to be valid, as one the node's own forge built is.
+
+- Added `hashSerialisedEndorserBlock`, which hashes an endorser block's bytes without decoding them.
+
+- Added `encodeSerialisedEndorserBlock` and `decodeSerialisedEndorserBlock`, which write and read an endorser block's bytes CBOR-in-CBOR.
+  The decoder rejects bytes beyond `maxEndorserBlockBytesSize` without decoding them.
+
+- Added `endorserBlockBytes`, the bytes the LeiosDB stores for an endorser block.
+
+- `Ouroboros.Consensus.Leios.Types` re-exports `Serialised`.
+
+- Added `SerialisedEndorserBlock` to `Ouroboros.Consensus.Leios.Types`, `getKnownEndorserBlock` to `Ouroboros.Consensus.Storage.ChainDB.Impl.Query`, and `ResolveEndorserBlock`, `ExnUndecodableEndorserBlock` and `applyEndorserBlockIfCertified` to `Ouroboros.Consensus.Storage.LedgerDB.Forker`.
+
+- `WhyNotCertifiable` moves to `Ouroboros.Consensus.Leios.Protocol`.
+  `Ouroboros.Consensus.Protocol.PolyPraos` still exports it.
+- `Ouroboros.Consensus.Leios.Protocol` exports `NotCertifiable`, the reason
+  that `leiosAnnouncementToCertify` gives.
+- `Ouroboros.Consensus.Protocol.PolyPraos` exports `certifiablePolyPraos`,
+  the rule that `leiosHeaderChecks` applies, and `leiosHeaderChecks` for tests.
+
+- db-analyser opens the node's LeiosDB and resolves the endorser blocks that blocks certify from it, so it replays blocks containing Leios certificates.
+
+- New module `Ouroboros.Consensus.Util.SparseBitmap`: a non-empty, chunked
+  sparse bitmap over the new `Ouroboros.Consensus.Util.NonEmptyBitmap`, with
+  validated CBOR encode/decode, typed errors (`SparseBitmapError`,
+  `SizedNEIntMapError`, both `Exception` instances, in place of ad hoc
+  `String` messages), and property tests.
+- New module `Ouroboros.Consensus.Util.NonEmptyBitmap`: a compact, non-empty
+  bitmap over a `ByteArray` (the CIP-164 MSB-first bitfield representation),
+  with its own property tests (`Test.Consensus.Util.NonEmptyBitmap`).
+  Vendored from `Data.Bitmap.Strict.NonEmpty` in the unmerged cardano-base PR
+  #700, since the `source-repository-package` pin on that branch only ever
+  bought us this one module; `cardano-strict-containers` now points back at
+  the regular CHaP release. Drop this copy and depend on the real module
+  once #700 lands and releases.
+- `Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies` adds
+  `ExnLeiosFetchRequestInvariantViolated`, thrown via `throwSTM` in place of
+  `error` if a `LeiosBlockTxsRequest`'s own invariants (non-empty offsets,
+  offsets the bitmap can name) are ever violated -- not currently reachable
+  by any input, since a job's offsets are always non-empty and within the
+  bitmap's width by construction.
+
+- `Ouroboros.Consensus.Tracing.LeiosFetch` formats the LeiosFetch messages a
+  node sends and receives, with the fields of the Leios prototype's logs.
+
+- The bytes of the endorser blocks and transactions the LeiosFetch client
+  receives count as metrics, by whether they were invalid, evicted, good or
+  extra: `leiosFetchBodyGoodBytes`, `leiosFetchTxsGoodBytes` and so on.
+
+- Prepared forging: in each slot, and after each block it forges, the forging
+  thread looks for the next slot it leads, up to a configured number of slots
+  ahead. It prepares the block until that slot begins, and forges it then: it
+  decides whether the block certifies, and takes the mempool's snapshot for
+  the tip, or for the certified closure applied on it, as much as fits the
+  block and the endorser block it announces.
+- The leadership traces of a slot, `TraceStartLeadershipCheck` and
+  `TraceNodeIsLeader` or `TraceNodeNotLeader`, come the lead slots
+  (`rnPreparedForgingLeadSlots`) before the slot: the forging thread checks
+  each slot once it is within the lead time, and updates the forge state then,
+  which evolves the KES key. For a slot it does not lead, it traces nothing
+  else.
+- Preparing ahead traces `TraceForgeTickedLedgerState` and
+  `TraceForgingMempoolSnapshot`, as forging without preparation does. The
+  outcome of deciding whether the block certifies comes before the snapshot,
+  and `TracePreparedTxs` after it, with how many transactions the block and
+  its endorser block take.
+- Added `firstLeadingSlot`, `prepareBlock`, `PreparedBlock` and `waitForSlot`.
+- Forging without preparation takes the mempool's snapshot for as much as fits
+  the block, within 0.1 seconds.
+
+- New `BlockSupportsLeios` method `inlineEndorserBlockTxs`: puts an endorser block's transactions into the body of its CertRB. The header is unchanged, so its body hash no longer matches. Only Dijkstra supports it; the default returns `Left`.
+
+- New `inlineCertifiedEbTxs` in `Ouroboros.Consensus.MiniProtocol.ChainSync.Server`: what the server sends for one block. If it can't add the transactions, it throws `CertRbWithoutEbTxs` with a `CertRbWithoutEbTxsReason`, which drops the client, not the node.
+
+- New `LookupEndorserBlock m` and `lookupEndorserBlock` in `Ouroboros.Consensus.Storage.LeiosDB.API`: look up the endorser block at a point, giving `Nothing` if it or any of its transactions is missing.
+
+- Support `NodeToNodeVersion` `NodeToNodeV_17` for Cardano and Shelley blocks.
+
+- New module `Ouroboros.Consensus.Util.TimeBoundedLoop`: single-threaded
+  time-capped iteration (`iterateUntilOrTimeout`, `foldOrTimeout`, and the
+  `DoneType` and `StepCount` types that `TraceGetSnapshotFor` reports). The
+  timeout is checked between steps and an in-flight step is not cancelled, so
+  it is not suitable for defensive timeouts.
+- Added `restrictValues'` to `Ouroboros.Consensus.Ledger.Tables.Utils`.
+- The `tracing` sublibrary renders the new mempool event under the
+  `Mempool.GetSnapshotFor` namespace (Debug), with metrics
+  `mempoolGetSnapshotForLastDuration` (gauge, ms),
+  `mempoolGetSnapshotForLastStepCount` (gauge),
+  `mempoolGetSnapshotForEndReachedCount` (counter) and
+  `mempoolGetSnapshotForTimeoutReachedCount` (counter).
+
+- New in `Ouroboros.Consensus.Ledger.SupportsMempool`: `VersionWord16`, a
+  major protocol version in 16 bits, and `toVersionWord16`, its conversion from
+  a ledger `Version`.
+
+- Taking a `PackedEndorserBlock` into the `LeiosTxCache`, and evicting one,
+  takes time linear in its txs again instead of quadratic.
+
+- Map `NodeToClientV_24` to `CardanoNodeToClientVersion20`, so nodes answer
+  `GetStakePoolState` and `GetLeiosCommittee`, which were gated on a version
+  above the latest one.
+
+- `getSnapshotFor` re-applies the mempool's transactions also for the
+  mempool's own state, instead of returning its own snapshot.
+
+- Reading the mempool (`getSnapshot`, `getCapacity`, `getLeiosTxIndex`,
+  `getSnapshotFor`) no longer blocks while `addTx`, `removeTxsEvenIfValid` or
+  the background ledger sync holds the mempool's internal lock: readers now
+  see the last committed state immediately through a new `StrictSVar`
+  (`Ouroboros.Consensus.Util.MonadSTM.StrictSVar`), which pairs the mempool's
+  lock (a `TMVar`) with an always-readable `TVar` kept in sync with every
+  write. `Ouroboros.Consensus.Mempool.Impl.Common`'s `MempoolEnv` carries this
+  `StrictSVar` as `mpEnvStateVar` instead of a `StrictTMVar`.
+- `Ouroboros.Consensus.Util.MonadSTM.StrictSVar` gains `readSVarSTM`,
+  `withSVar` and `withSVarAnd`; `Ouroboros.Consensus.Util.STM` re-exports the
+  latter two alongside `withTMVar`/`withTMVarAnd`.
+
+- Prune each LeiosNotify peer's vote dedup records once that slot's vote
+  receive deadline, including `voteLateGrace`, has passed, without waiting for
+  the immutable tip to advance. Keep immutable-tip pruning of those records as
+  well. Preserve duplicate rejection through the deadline and prevent concurrent
+  announcement validation or an older receive timestamp from restoring forgotten
+  records.
+- Run per-peer deadline pruning and immutable-tip pruning in separate STM
+  transactions to avoid contention across peers. Keep global announcement and
+  certificate pruning together in one STM transaction so their cutoffs advance
+  atomically.
+- Pack dense seat indices into `IntSet` bitmap leaves to reduce the heap size
+  and object count while preserving exact duplicate detection.
+
+Within the receive-deadline retention window, estimated total live seat-set
+storage across all upstream peers (including the ~25x peer factor) is:
+
+| Scenario | Before (`Set`) | After (`IntSet`) |
+| --- | --- | --- |
+| Average | ~5.6 MB / 200,000 objects | ~0.10 MB / 3,100 objects |
+| Very conservative stochastic bound | ~280 MB / 10 million objects | ~4.9 MB / 155,000 objects |
+
+These layout estimates assume full committee turnout on 64-bit GHC and unshared
+boxed seat IDs before this change. They exclude outer slot maps and deadlines.
+
+- The LeiosNotify server sends the votes that follow one another in the
+  notification log in one `MsgLeiosVotes`, up to `maxLeiosVotesPerMessage`, so
+  a peer that lags behind catches up in fewer messages.
+- Add `flushVotesNotifyLog`, which takes the votes at a cursor without waiting.
+
+### Patch
+
+- Apply Peras-specific message byte limits to certificate and vote diffusion,
+  including object ID requests and replies, batched objects, and CBOR framing.
+
+- `Ouroboros.Consensus.Storage.ChainDB.Impl.Background` now builds the chain
+  selection starvation tracer with `(>$<)` instead of `mkTracer`, so that it
+  inherits whether the underlying ChainDB tracer emits at all.
+
+- Traces for `PerasVoteDB.AddVote` and `PerasCertDB.AddCert` now also print the vote and certificate being added, respectively.
+
+- An acquisition emitted after the ChainDB pruned past its endorser block's
+  point no longer adds the endorser block back to the ChainDB's acquired ones.
+
+- Force evaluation of busy counter in LeiosNotify server.
+
+- Prevent duplicate LeiosFetch acquisition notifications when a thread is
+  cancelled while acquiring an endorser block or its transactions.
+
+- A node that uses kes-agent now shuts down on SIGINT and SIGTERM, and reconnects to kes-agent after 10 seconds instead of about 116 days.
+
+- The Dijkstra transaction measure counts the reference scripts of its
+  sub-transactions too, as the ledger does. Before, a forged block or endorser
+  block could exceed the ledger's reference script limits.
+
+- Reuse the ledger's memoized transaction `ByteArray` for the Leios Mempool
+  index instead of copying through a `ByteString`.
+
+- The forge validates the header of the block it forged before announcing the
+  endorser block or adding the block to the ChainDB. A block with an invalid
+  header is traced as `TraceForgedInvalidBlock` and dropped, so that peers do
+  not disconnect from the node.
+
+- Prioritize endorser blocks named by verified certificates above all other
+  LeiosFetch work, oldest first, including while syncing.
+
+- Keep the LeiosFetch initiator's ingress limit unchanged at 66 MB. Reduce
+  only the responder's limit, from 66 MB to 1 MB, allowing for an honest
+  downstream peer's pipelined requests.
+
 <a id='changelog-5.5.0.0'></a>
 ## 5.5.0.0 -- 2026-11-25
 
