@@ -27,12 +27,14 @@ import NoThunks.Class (NoThunks)
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.Inbound
   ( TraceObjectDiffusionInbound
       ( TraceObjectDiffusionInboundAwaitReply
+      , TraceObjectDiffusionInboundBlocked
       , TraceObjectDiffusionInboundServerIdle
       )
   , objectDiffusionInbound
   )
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.ObjectPool.API
-  ( ObjectPoolReader (..)
+  ( ObjectIdRequestability (..)
+  , ObjectPoolReader (..)
   , ObjectPoolWriter (..)
   )
 import Ouroboros.Consensus.MiniProtocol.ObjectDiffusion.Outbound (objectDiffusionOutbound)
@@ -85,6 +87,9 @@ tests =
     , testProperty
         "ObjectDiffusion times out after await despite stale pool reads"
         prop_server_idle_after_stale_reads
+    , testProperty
+        "ObjectDiffusion can terminate while locally blocked"
+        prop_terminate_while_blocked
     ]
 
 {-------------------------------------------------------------------------------
@@ -136,6 +141,7 @@ makeObjectPoolWriter (SmokeObjectPool poolContentTvar) =
     , opwHasObject = do
         poolContent <- readTVar poolContentTvar
         pure $ \objectId -> any (\obj -> getSmokeObjectId obj == objectId) poolContent
+    , opwObjectIdRequestability = pure $ const ObjectIdRequestable
     }
 
 mkMockPoolInterfaces ::
@@ -348,6 +354,7 @@ prop_await_after_commit =
                 inboundObjects <- readTVar inboundObjectsVar
                 pure $ \objectId ->
                   any ((== objectId) . getSmokeObjectId) inboundObjects
+            , opwObjectIdRequestability = pure $ const ObjectIdRequestable
             }
         inbound =
           objectDiffusionInbound
@@ -494,6 +501,85 @@ prop_server_idle_after_stale_reads =
         check (n == 2)
 
       pure (mAwait, mIdle, idleFollowedAwait, mTerminated)
+
+-- | Waiting for local validation state must not delay graceful termination.
+prop_terminate_while_blocked :: Property
+prop_terminate_while_blocked =
+  case runSimStrictShutdown simulation of
+    Right (mBlocked, mTerminated, inboundObjects) ->
+      counterexample "the inbound peer did not enter the locally blocked state" (isJust mBlocked)
+        .&&. counterexample "peers did not terminate from the locally blocked state" (isJust mTerminated)
+        .&&. inboundObjects === []
+    Left err -> counterexample (show err) $ property False
+ where
+  object = SmokeObject (SmokeObjectId 3)
+
+  simulation :: forall s. IOSim s (Maybe (), Maybe (), [SmokeObject])
+  simulation = do
+    let maxFifoSize = NumObjectsUnacknowledged 5
+        maxIdsToReq = NumObjectIdsReq 3
+        maxObjectsToReq = NumObjectsReq 3
+
+    outboundPool <- newObjectPool [object]
+    inboundPool@(SmokeObjectPool inboundObjectsVar) <- newObjectPool []
+    controlMessage <- uncheckedNewTVarM Continue
+    blockedSeen <- uncheckedNewTVarM False
+
+    let inboundTracer = mkTracer $ \event -> case event of
+          TraceObjectDiffusionInboundBlocked (SmokeObjectId 3) ->
+            atomically $ writeTVar blockedSeen True
+          _ -> pure ()
+        inboundWriter =
+          (makeObjectPoolWriter inboundPool)
+            { opwObjectIdRequestability = pure $ const ObjectIdTooNew
+            }
+        inbound =
+          objectDiffusionInbound
+            inboundTracer
+            (maxFifoSize, maxIdsToReq, maxObjectsToReq)
+            inboundWriter
+            nodeToNodeVersion
+            (readTVar controlMessage)
+        outbound =
+          objectDiffusionOutbound
+            nullTracer
+            maxFifoSize
+            1
+            (makeObjectPoolReader outboundPool)
+            nodeToNodeVersion
+
+    withRegistry $ \reg -> do
+      (outboundChannel, inboundChannel) <- createConnectedChannels
+      peersDone <- uncheckedNewTVarM (0 :: Int)
+      let trackDone action = do
+            _ <- action
+            atomically $ modifyTVar peersDone (+ 1)
+
+      _outboundThread <-
+        forkLinkedThread reg "ObjectDiffusion blocked-termination outbound peer" $
+          trackDone $
+            runPeer
+              nullTracer
+              codecObjectDiffusionId
+              outboundChannel
+              (objectDiffusionOutboundPeer outbound)
+      _inboundThread <-
+        forkLinkedThread reg "ObjectDiffusion blocked-termination inbound peer" $
+          trackDone $
+            runPipelinedPeer
+              nullTracer
+              codecObjectDiffusionId
+              inboundChannel
+              (objectDiffusionInboundPeerPipelined inbound)
+
+      mBlocked <- timeout 1 $ atomically $ readTVar blockedSeen >>= check
+      atomically $ writeTVar controlMessage Terminate
+      mTerminated <- timeout 0.25 $ atomically $ do
+        n <- readTVar peersDone
+        check (n == 2)
+
+      inboundObjects <- atomically $ readTVar inboundObjectsVar
+      pure (mBlocked, mTerminated, inboundObjects)
 
 --- The core logic of the smoke test is shared between the generic smoke tests for ObjectDiffusion, and the ones specialised to PerasCert/PerasVote diffusion
 prop_smoke_object_diffusion ::

@@ -71,6 +71,12 @@ data TraceObjectDiffusionInbound objectId object
   | -- | The server's bounded wait expired without new object IDs, returning
     -- agency to the client.
     TraceObjectDiffusionInboundServerIdle
+  | -- | The next object in the peer's FIFO cannot be requested until local
+    -- validation state advances.
+    TraceObjectDiffusionInboundBlocked objectId
+  | -- | Local validation state advanced far enough to resume at the blocked
+    -- object.
+    TraceObjectDiffusionInboundUnblocked objectId
   deriving (Eq, Show)
 
 data ObjectDiffusionInboundError objectId object
@@ -117,15 +123,16 @@ data InboundSt objectId object = InboundSt
   , canRequestNext :: !(Set objectId)
   -- ^ The objectIds that we can request. These are a subset of the
   -- 'outstandingFifo' that we have not yet requested or not have in the pool
-  -- already. This is not ordered to illustrate the fact that we can
-  -- request objects out of order.
+  -- already. The set itself is unordered, so the scheduler projects it back
+  -- onto the FIFO before selecting a requestable prefix.
   , pendingObjects :: !(Map objectId (Maybe object))
   -- ^ Objects we have successfully downloaded (or decided intentionally to
   -- skip download) but have not yet added to the objectPool or acknowledged.
   --
-  -- Object IDs in this 'Map' are mapped to 'Nothing' if we notice that
-  -- they are already in the objectPool. That way we can skip requesting them
-  -- from the outbound peer, but still acknowledge them when the time comes.
+  -- Object IDs in this 'Map' are mapped to 'Nothing' if we notice that they are
+  -- already in the objectPool or too old to validate. That way we can skip
+  -- requesting them from the outbound peer, but still acknowledge them when the
+  -- time comes.
   , numToAckOnNextReq :: !NumObjectIdsAck
   -- ^ The number of objects we can acknowledge on our next request
   -- for more object IDs. Their corresponding IDs have already been removed
@@ -136,6 +143,33 @@ data InboundSt objectId object = InboundSt
 
 initialInboundSt :: InboundSt objectId object
 initialInboundSt = InboundSt 0 Seq.empty Set.empty Map.empty 0
+
+-- | The result of scanning the unrequested entries of the 'outstandingFifo' in
+-- FIFO order: the longest prefix of object IDs that can currently be
+-- requested, together with the object ID (if any) that stopped the scan.
+data RequestablePrefix objectId = RequestablePrefix
+  { selectedObjectIds :: ![objectId]
+  -- ^ The object IDs to request next, in FIFO order, truncated to at most
+  -- @maxNumObjectsToReq@ entries. May be empty.
+  , blockedAtObjectId :: !(Maybe objectId)
+  -- ^ The first unrequested object ID in the FIFO that is not yet requestable
+  -- because local validation state has not advanced far enough
+  -- ('ObjectIdTooNew'). 'Nothing' if the scan reached the end of the FIFO
+  -- without being blocked. When this is 'Just', we must not request more IDs
+  -- from the peer, since a later FIFO entry is already known to be blocked.
+  }
+
+-- | The outcome of 'selectObjectsToRequest', which inspects the unrequested
+-- entries of the 'outstandingFifo' in FIFO order.
+data RequestSelection objectId
+  = -- | No unrequested object ID was too old; this is the 'RequestablePrefix'
+    -- found, which may be empty and may end at a blocked object ID.
+    RequestSelection !(RequestablePrefix objectId)
+  | -- | The given object ID is too old to be requested (it was either too old
+    -- when advertised, or became so while we waited). This is not a protocol
+    -- violation: the caller must skip its download (see 'skipTooOldObject')
+    -- and select again.
+    RequestSelectionTooOld !objectId
 
 objectDiffusionInbound ::
   forall objectId object m.
@@ -165,9 +199,72 @@ objectDiffusionInbound
     ObjectDiffusionInboundPipelined $!
       checkState initialInboundSt & go Zero
    where
-    canRequestMoreObjects :: InboundSt k object -> Bool
-    canRequestMoreObjects !st =
-      not (Set.null (canRequestNext st))
+    -- Scans the unrequested IDs of the 'outstandingFifo' in FIFO order and
+    -- classifies each one using the pool's 'opwObjectIdRequestability':
+    --
+    -- - 'ObjectIdRequestable': add it to the requestable prefix and continue.
+    --
+    -- - 'ObjectIdTooNew': stop scanning and return the prefix gathered so far,
+    --   recording this ID as the one we are blocked at.
+    --
+    -- - 'ObjectIdTooOld': short-circuit the whole selection with
+    --   'RequestSelectionTooOld', discarding any prefix gathered so far. The
+    --   callers ('go' and 'waitForRequestableObject') react by calling
+    --   'skipTooOldObject', which marks the object as skipped (so it is
+    --   pre-acknowledged without being downloaded), acknowledges any
+    --   now-complete FIFO prefix, and updates 'InboundSt' accordingly. They then
+    --   resume the normal logic ('go') with that updated state, which re-runs
+    --   this selection. Handling a too old ID before anything else is what
+    --   guarantees we never request it, and that earlier requestable IDs are
+    --   re-selected from the updated state rather than from a stale one.
+    selectObjectsToRequest ::
+      InboundSt objectId object ->
+      STM m (RequestSelection objectId)
+    selectObjectsToRequest !st = do
+      objectIdRequestability <- opwObjectIdRequestability
+      let unrequestedInFifo =
+            filter
+              (`Set.member` canRequestNext st)
+              (toList (outstandingFifo st))
+          finish requestablePrefix blockedId =
+            RequestSelection $
+              RequestablePrefix
+                { selectedObjectIds =
+                    take
+                      (fromIntegral maxNumObjectsToReq)
+                      (reverse requestablePrefix)
+                , blockedAtObjectId = blockedId
+                }
+          select requestablePrefix = \case
+            [] -> finish requestablePrefix Nothing
+            objectId : objectIds -> case objectIdRequestability objectId of
+              -- Abort the scan: the caller must skip this object and update its
+              -- state before any further selection is attempted.
+              ObjectIdTooOld -> RequestSelectionTooOld objectId
+              ObjectIdRequestable -> select (objectId : requestablePrefix) objectIds
+              -- Everything before this ID is still requestable; stop here.
+              ObjectIdTooNew -> finish requestablePrefix (Just objectId)
+      pure $ select [] unrequestedInFifo
+
+    -- An ID may already be too old when advertised, or become so while we
+    -- wait for a validation context. Neither is a protocol violation. Skip its
+    -- download, but acknowledge it only when all earlier FIFO entries are done.
+    skipTooOldObject :: InboundSt objectId object -> objectId -> InboundSt objectId object
+    skipTooOldObject !st objectId =
+      let pendingObjects' = Map.insert objectId Nothing (pendingObjects st)
+          (objectIdsToAck, outstandingFifo') =
+            Seq.spanl
+              ( \i -> case Map.lookup i pendingObjects' of
+                  Just Nothing -> True
+                  _ -> False
+              )
+              (outstandingFifo st)
+       in st
+            { canRequestNext = Set.delete objectId (canRequestNext st)
+            , pendingObjects = Foldable.foldl' (flip Map.delete) pendingObjects' objectIdsToAck
+            , numToAckOnNextReq = numToAckOnNextReq st + fromIntegral (Seq.length objectIdsToAck)
+            , outstandingFifo = outstandingFifo'
+            }
 
     -- Computes how many new IDs we can request so that receiving all of them
     -- won't make 'outstandingFifo' exceed 'maxFifoLength'.
@@ -215,8 +312,15 @@ objectDiffusionInbound
 
         -- Now check if the update of 'pendingObjects' let us acknowledge a prefix
         -- of the 'outstandingFifo', as we do in 'goCollect' -> 'CollectObjects'.
+        -- however, here we are careful not to delete downloaded objects
+        -- that might not have been `opwAdd`ed yet.
         (objectIdsToAck, outstandingFifo'') =
-          Seq.spanl (`Map.member` pendingObjects') outstandingFifo'
+          Seq.spanl
+            ( \i -> case Map.lookup i pendingObjects' of
+                Just Nothing -> True
+                _ -> False
+            )
+            outstandingFifo'
 
         -- If so we can remove them from the 'pendingObjects' structure.
         --
@@ -256,60 +360,90 @@ objectDiffusionInbound
         Terminate ->
           pure $! terminateAfterDrain n
         -- Otherwise, we can continue the protocol normally.
-        _continue -> case n of
-          -- We didn't pipeline any requests, so there are no replies in flight
-          -- (nothing to collect)
-          Zero -> do
-            if canRequestMoreObjects st
-              then do
-                -- There are no replies in flight, but we do know some more objects
-                -- we can ask for, so lets ask for them and more objectIds in a
-                -- pipelined way.
-                traceWith tracer $
-                  TraceObjectDiffusionInboundCanRequestMoreObjects (natToInt n)
-                pure $! checkState st & goReqObjectsAndObjectIdsPipelined Zero
-              else do
-                -- There's no replies in flight, and we have no more objects we can
-                -- ask for so the only remaining thing to do is to ask for more
-                -- objectIds.
-                -- Since this is the only thing to do now, and as per the protocol
-                -- requirements, we make this a blocking call.
-                traceWith tracer $
-                  TraceObjectDiffusionInboundCannotRequestMoreObjects (natToInt n)
-                pure $! checkState st & goReqObjectIdsBlocking
+        _continue -> do
+          requestSelection <- atomically $ selectObjectsToRequest st
+          case (requestSelection, n) of
+            (RequestSelectionTooOld objectId, _) -> do
+              let !st' = skipTooOldObject st objectId
+              pure $! checkState st' & go n
+            -- We didn't pipeline any requests, so there are no replies in flight
+            -- (nothing to collect).
+            (RequestSelection requestablePrefix, Zero)
+              | not $ null $ selectedObjectIds $ requestablePrefix -> do
+                  -- Do not request more IDs when we already know that a later
+                  -- entry in the FIFO is blocked.
+                  traceWith tracer $
+                    TraceObjectDiffusionInboundCanRequestMoreObjects (natToInt n)
+                  pure $!
+                    checkState st
+                      & if blockedAtObjectId requestablePrefix == Nothing
+                        then goReqObjectsAndObjectIdsPipelined Zero requestablePrefix
+                        else goReqObjectsPipelined Zero requestablePrefix
+              | otherwise -> do
+                  traceWith tracer $
+                    TraceObjectDiffusionInboundCannotRequestMoreObjects (natToInt n)
+                  case blockedAtObjectId requestablePrefix of
+                    Just blockedId ->
+                      waitForRequestableObject blockedId st
+                    Nothing ->
+                      -- There are no replies in flight and no more objects to
+                      -- request, so request more IDs in a blocking call.
+                      pure $! checkState st & goReqObjectIdsBlocking
+            -- We have pipelined some requests, so there are replies in flight.
+            (RequestSelection requestablePrefix, Succ n')
+              | not $ null $ selectedObjectIds $ requestablePrefix -> do
+                  -- Eagerly collect available replies, but keep requesting the
+                  -- available object prefix rather than blocking on those replies.
+                  traceWith tracer $
+                    TraceObjectDiffusionInboundCanRequestMoreObjects (natToInt n)
+                  let next =
+                        if blockedAtObjectId requestablePrefix == Nothing
+                          then goReqObjectsAndObjectIdsPipelined (Succ n') requestablePrefix
+                          else goReqObjectsPipelined (Succ n') requestablePrefix
+                  pure $!
+                    CollectPipelined
+                      (Just (checkState st & next))
+                      (\collected -> checkState st & goCollect n' collected)
+              | otherwise -> do
+                  traceWith tracer $
+                    TraceObjectDiffusionInboundCannotRequestMoreObjects (natToInt n)
+                  -- Do not pipeline more ID requests here: doing so could fill
+                  -- the pipeline without bound. Collecting also drains replies
+                  -- before waiting at a locally blocked object ID.
+                  pure $!
+                    CollectPipelined
+                      Nothing
+                      (\collected -> checkState st & goCollect n' collected)
 
-          -- We have pipelined some requests, so there are some replies in flight.
-          Succ n' ->
-            if canRequestMoreObjects st
-              then do
-                -- We have replies in flight and we should eagerly collect them if
-                -- available, but there are objects to request too so we
-                -- should *not* block waiting for replies.
-                -- So we ask for new objects and objectIds in a pipelined way.
-                traceWith tracer $
-                  TraceObjectDiffusionInboundCanRequestMoreObjects (natToInt n)
-                pure $!
-                  CollectPipelined
-                    (Just (checkState st & goReqObjectsAndObjectIdsPipelined (Succ n')))
-                    (\collected -> checkState st & goCollect n' collected)
-              else do
-                traceWith tracer $
-                  TraceObjectDiffusionInboundCannotRequestMoreObjects (natToInt n)
-                -- In this case we can theoretically only collect replies or request
-                -- new object IDs.
-                --
-                -- But it's important not to pipeline more requests for objectIds now
-                -- because if we did, then immediately after sending the request (but
-                -- having not yet received a response to either this or the other
-                -- pipelined requests), we would directly re-enter this code path,
-                -- resulting us in filling the pipeline with an unbounded number of
-                -- requests.
-                --
-                -- So we instead block until we collect a reply.
-                pure $!
-                  CollectPipelined
-                    Nothing
-                    (\collected -> checkState st & goCollect n' collected)
+    waitForRequestableObject ::
+      objectId ->
+      InboundSt objectId object ->
+      m (InboundStIdle 'Z objectId object m ())
+    waitForRequestableObject blockedId !st = do
+      traceWith tracer $ TraceObjectDiffusionInboundBlocked blockedId
+      mRequestSelection <-
+        timeoutWithControlMessage controlMessageSTM $ do
+          requestSelection <- selectObjectsToRequest st
+          case requestSelection of
+            RequestSelectionTooOld{} -> pure requestSelection
+            RequestSelection (RequestablePrefix selectedObjectIds _) -> do
+              check $ not (null selectedObjectIds)
+              pure requestSelection
+      case mRequestSelection of
+        Nothing -> do
+          traceWith tracer $
+            TraceObjectDiffusionInboundRecvControlMessage Terminate
+          pure $! terminateAfterDrain Zero
+        Just (RequestSelectionTooOld objectId) -> do
+          let !st' = skipTooOldObject st objectId
+          pure $! checkState st' & go Zero
+        Just (RequestSelection requestablePrefix) -> do
+          traceWith tracer $ TraceObjectDiffusionInboundUnblocked blockedId
+          pure $!
+            checkState st
+              & if blockedAtObjectId requestablePrefix == Nothing
+                then goReqObjectsAndObjectIdsPipelined Zero requestablePrefix
+                else goReqObjectsPipelined Zero requestablePrefix
 
     goCollect ::
       forall (n :: N).
@@ -465,19 +599,38 @@ objectDiffusionInbound
                       & go Zero
               )
 
+    goReqObjectsPipelined ::
+      forall (n :: N).
+      Nat n ->
+      RequestablePrefix objectId ->
+      InboundSt objectId object ->
+      InboundStIdle n objectId object m ()
+    goReqObjectsPipelined n requestSelection !st =
+      let toRequest = selectedObjectIds requestSelection
+          !st' =
+            st
+              { canRequestNext =
+                  foldl' (flip Set.delete) (canRequestNext st) toRequest
+              }
+       in SendMsgRequestObjectsPipelined
+            toRequest
+            (checkState st' & go (Succ n))
+
     goReqObjectsAndObjectIdsPipelined ::
       forall (n :: N).
       Nat n ->
+      RequestablePrefix objectId ->
       InboundSt objectId object ->
       InboundStIdle n objectId object m ()
-    goReqObjectsAndObjectIdsPipelined n !st =
-      -- TODO: This implementation is deliberately naive, we pick in an
-      -- arbitrary order. We may want to revisit this later.
-      let (toRequest, canRequestNext') =
-            Set.splitAt (fromIntegral maxNumObjectsToReq) (canRequestNext st)
-          !st' = st{canRequestNext = canRequestNext'}
+    goReqObjectsAndObjectIdsPipelined n requestSelection !st =
+      let toRequest = selectedObjectIds requestSelection
+          !st' =
+            st
+              { canRequestNext =
+                  foldl' (flip Set.delete) (canRequestNext st) toRequest
+              }
        in SendMsgRequestObjectsPipelined
-            (toList toRequest)
+            toRequest
             (checkState st' & goReqObjectIdsPipelined (Succ n))
 
     goReqObjectIdsPipelined ::
