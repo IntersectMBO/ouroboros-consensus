@@ -494,17 +494,21 @@ maxFramingSize = cborIntBytesSize (maxBound :: BytesSize)
 -- yields: the parameter minus the framing 'encodeEndorserBlock' writes ahead of the
 -- references. A parameter smaller than the framing exhausts the capacity, so
 -- no reference fits, rather than wrapping around to \"no limit\".
-referencesCapacity :: BytesSize -> BytesSize
-referencesCapacity paramLimit = paramLimit - min paramLimit maxFramingSize
-
--- | The design ceiling on an endorser block's encoding: what the node will
--- forge, serve and size its buffers for.
 --
--- TODO Nothing yet keeps the @maxEndorserBlockReferencesSize@ protocol
--- parameter within it, so a larger value would let an honest peer send an
--- endorser block that 'deserialiseEndorserBlock' rejects. Make it the
--- constitution's guardrail on that parameter, and refuse to run with a
--- parameter above it.
+-- Capped at 'maxEndorserBlockBytesSize' first so a larger parameter has no effect.
+referencesCapacity :: BytesSize -> BytesSize
+referencesCapacity paramLimit = capped - min capped maxFramingSize
+ where
+  capped = min paramLimit maxEndorserBlockBytesSize
+
+-- | The design ceiling on an endorser block's encoding. Enforced by
+-- 'deserialiseEndorserBlock'/'decodeSerialisedEndorserBlock' at decode time,
+-- by 'byteLimitsLeiosFetch' on the wire, and by 'protocolInfoCardano' on the
+-- genesis parameter; 'referencesCapacity' clamps the ledger parameter to it,
+-- and 'maxTxsPerEndorserBlock' derives the worst-case reference count from it.
+--
+-- TODO: Nothing yet keeps the @maxEndorserBlockReferencesSize@ protocol
+-- parameter within it. Make it the constitution's guardrail on that parameter.
 maxEndorserBlockBytesSize :: BytesSize
 maxEndorserBlockBytesSize = 600 * 1000
 
