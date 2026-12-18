@@ -149,6 +149,14 @@ class
   , -- Peras constraints
     StateSupportsPerasEpochContext (ShelleyBlock proto era)
   , BlockSupportsPeras (ShelleyBlock proto era)
+  , -- Peras certificates need to be serialisable for the PerasCertDB. The
+    -- 'SerialiseDiskConstraints (ShelleyBlock proto era)' instance cannot
+    -- discharge this itself: 'PerasCert' is defined per concrete era, so
+    -- 'PerasCert (ShelleyBlock proto era)' is stuck for a polymorphic @era@
+    -- and matches neither the 'VoidPerasCert' nor the 'V1.PerasCert' instance.
+    -- Each concrete era's 'ShelleyCompatible' instance discharges it instead.
+    EncodeDisk (ShelleyBlock proto era) (PerasCert (ShelleyBlock proto era))
+  , DecodeDisk (ShelleyBlock proto era) (PerasCert (ShelleyBlock proto era))
   , MaybeEraIndexedEpochToPerasRoundInfo (ShelleyBlock proto era) ~ EpochToPerasRoundInfo
   ) =>
   ShelleyCompatible proto era
