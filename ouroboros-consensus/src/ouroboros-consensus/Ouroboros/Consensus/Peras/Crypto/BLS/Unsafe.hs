@@ -32,8 +32,9 @@ import Ouroboros.Consensus.Peras.Crypto.BLS (PerasPrivateKey (..), PerasPublicKe
 import System.Environment (lookupEnv)
 import System.IO.Unsafe (unsafePerformIO)
 
+-- | Key scope for keys registered in the ledger
 keyScope :: BLS.KeyScope
-keyScope = "TESTNET"
+keyScope = "LEDGER"
 
 -- | Read a private key from the environment variable 'PERAS_PRIVATE_KEY'
 unsafePerasBLSPrivateKeyFromEnv :: Either String PerasPrivateKey

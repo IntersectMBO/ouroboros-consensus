@@ -444,7 +444,7 @@ instance LeiosProtocol LeiosTestProtocol where
   getContainsLeiosCert _proxy hdr = case lthLeiosCert hdr of
     NoLeiosTestCert -> False
     HasLeiosTestCert{} -> True
-  getLeiosKeys _proxy = id
+  getLeiosKeys _proxy = map (\key -> (Nothing, key))
   validateLeiosAnnouncement _cfg hdr _slot _st = do
     checkValidity hdr
     pure $ case lthCounter hdr of
@@ -692,6 +692,7 @@ instance BlockSupportsPeras LeiosTestBlock where
   type PerasVote LeiosTestBlock = MockPerasVote LeiosTestBlock
   type PerasCert LeiosTestBlock = MockPerasCert LeiosTestBlock
   type PerasError LeiosTestBlock = MockPerasError LeiosTestBlock
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert

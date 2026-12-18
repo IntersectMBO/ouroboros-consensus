@@ -248,6 +248,7 @@ does not support Peras, we use the void Peras types and default implementations.
 >   type PerasError BlockD = VoidPerasError BlockD
 >   type PerasCrypto BlockD = VoidPerasCrypto BlockD
 >   type PerasVotingCommitteeScheme BlockD = VoidPerasVotingCommitteeScheme
+>   perasPrivateKeyFromLeiosSigningKey _ _ = ()
 >   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
 >   verifyPerasVote = defaultVerifyPerasVote
 >   forgePerasCert = defaultForgePerasCert

@@ -89,6 +89,7 @@ import Ouroboros.Consensus.Block.SupportsPeras
   , PerasEpochContext (..)
   , PerasRoundNo
   , PerasVote
+  , PerasVoteForgeResult
   , PerasVotingCommittee
   , ValidatedPerasCert
   , ValidatedPerasVote
@@ -518,7 +519,8 @@ verifyPerasCertWithHandle handle cert =
 
 -- | Like 'forgePerasVoteIfEligible', but using a
 -- 'PerasEpochContextResolverHandle' to resolve the epoch context for the given
--- round number.
+-- round number. Resolver errors are thrown; vote-forging errors and outcomes
+-- are returned within STM.
 forgePerasVoteIfEligibleWithHandle ::
   ( MonadSTM m
   , MonadThrow (STM m)
@@ -529,10 +531,12 @@ forgePerasVoteIfEligibleWithHandle ::
   PrivateKey (PerasCrypto blk) ->
   PerasRoundNo ->
   Point blk ->
-  STM m (Maybe (ValidatedPerasVote blk))
+  STM m (Either (PerasError blk) (PerasVoteForgeResult (ValidatedPerasVote blk)))
 forgePerasVoteIfEligibleWithHandle handle poolId privateKey roundNo point =
-  withResolvedRoundNo handle roundNo $ \context ->
-    forgePerasVoteIfEligible context poolId privateKey roundNo point
+  resolveRoundNo handle roundNo >>= \case
+    Left err -> throwSTM err
+    Right context ->
+      pure $ forgePerasVoteIfEligible context poolId privateKey roundNo point
 
 -- * Extracting and resolving Peras epoch contexts from the node state
 
