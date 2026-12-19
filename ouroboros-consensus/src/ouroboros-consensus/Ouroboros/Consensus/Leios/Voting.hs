@@ -15,6 +15,7 @@
 --   began, and saw no other announcement of the election;
 -- * one of its keys holds a seat in the election;
 -- * its transactions apply to the ledger state of the announcing block;
+-- * every certified endorser block being fetched has been acquired;
 -- * the window has not closed.
 --
 -- An endorser block is validated as soon as it is complete and the tip announces it,
@@ -150,6 +151,10 @@ data VotingEnv m blk = MkVotingEnv
   , votingTracer :: Tracer m TraceLeiosVoting
   , votingSubscribeAcquiredEbTxs :: m (STM m LeiosPoint)
   -- ^ Subscribe to the points whose transactions the node acquires from now on.
+  , votingHasAllCertifiedClosures :: STM m Bool
+  -- ^ Whether all certified endorser block closures being fetched are acquired.
+  -- A vote waits for this without concluding its round, so acquiring the last
+  -- missing closure before the window closes can still release the vote.
   }
 
 -- | What the voter traces.
@@ -369,6 +374,7 @@ voteInCurrentRounds env currentVar =
     , votingVoteState
     , votingSystemTime
     , votingTracer
+    , votingHasAllCertifiedClosures
     } = env
 
   -- The current round, unless the voter concluded it before the keeper made
@@ -468,17 +474,21 @@ voteInCurrentRounds env currentVar =
         (Left NoLongerCurrent <$ currentNoLonger current)
           <|> (Right <$> windowOpens)
 
-      -- Any equivocation, if there is one, must have arrived by now
-      whenM (lift . atomically $ isEquivocated votingAnnounceState currentAnnouncing) $
-        throwError (Decline Equivocated)
-
       -- Decide on the votes while the round is still current, so the keeper
-      -- raises the floor before it makes another round current.
+      -- raises the floor before it makes another round current. Keep waiting
+      -- while a certified closure is missing, rechecking equivocation too,
+      -- since it may arrive during that wait.
       let rbHash = toRankingBlockHash (Proxy @blk) (realPointHash currentAnnouncing)
           votes = [signVote key seat rbHash | (key, seat) <- currentRound.voteRoundSeats]
       ExceptT . atomically $
         (Left NoLongerCurrent <$ currentNoLonger current)
-          <|> (Right votes <$ LazySTM.putTMVar (voteRoundVotes currentRound) votes)
+          <|> do
+            equivocated <- isEquivocated votingAnnounceState currentAnnouncing
+            if equivocated
+              then pure $ Left (Decline Equivocated)
+              else do
+                votingHasAllCertifiedClosures >>= check
+                Right votes <$ LazySTM.putTMVar (voteRoundVotes currentRound) votes
 
   -- Go on validating the round's endorser block while the round is current.
   onTxValidated current@MkCurrentRound{currentPoint} info = do

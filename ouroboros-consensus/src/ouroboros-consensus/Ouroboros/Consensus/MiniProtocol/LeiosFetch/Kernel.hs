@@ -35,6 +35,7 @@ import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
 import qualified Data.Sequence.NonEmpty as NESeq
+import qualified Data.Set as Set
 import Data.Void (Void)
 import Data.Word (Word64)
 import Ouroboros.Consensus.Block
@@ -68,6 +69,7 @@ import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract (getTipSlot)
 import Ouroboros.Consensus.Ledger.Extended (ledgerState)
 import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol (..))
+import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.Cert (LeiosClaim (..))
 import Ouroboros.Consensus.Leios.Protocol
   ( LeiosAnnouncement (..)
@@ -90,7 +92,9 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
   , acquireForgedEb
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
-  ( LeiosFetchRequest
+  ( EbFetchState (..)
+  , EbState (..)
+  , LeiosFetchRequest
   , LeiosOutstanding (..)
   , OfferedHalves (..)
   , PeerOffer (..)
@@ -103,6 +107,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , recordReferencedPoint
   , removePeerFromOutstanding
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( AnnouncingHeader (..)
   , ValidAnnouncement (..)
@@ -127,6 +132,7 @@ import Ouroboros.Consensus.Util.IOLike
   , diffTime
   , getMonotonicTime
   , modifyMVar
+  , modifyMVarMasked_
   , modifyMVar_
   , modifyTVar
   , newTQueueIO
@@ -164,6 +170,12 @@ data LeiosFetchKernel m peer blk = MkLeiosFetchKernel
   , lfkAnnouncements :: !(TQueue m (ValidAnnouncement blk))
   -- ^ The announcements 'leiosFetchAnnouncementFocuser' has yet to act on; see
   -- 'enqueueLeiosAnnouncement'.
+  , lfkUnacquiredCertifiedEbs :: !(StrictTVar m (Set.Set LeiosPoint))
+  -- ^ The certified tier's missing closures, for the voter's STM guard.
+  -- Certificate focusing and pruning update it while holding
+  -- 'lfcOutstanding'; the wrapped 'lfcNotify' removes completed closures under
+  -- that same lock. This lets the voter wait without polling or taking the
+  -- fetch state's lock in STM.
   }
 
 -- | Identifies one registration of an upstream peer with the decision loop,
@@ -229,13 +241,21 @@ newLeiosFetchKernel chainDB leiosDb prng mkContext = do
   lfkNextLifetimeId <- uncheckedNewTVarM 0
   lfkPrunedSlot <- uncheckedNewTVarM immTipSlot
   lfkAnnouncements <- newTQueueIO
+  lfkUnacquiredCertifiedEbs <- uncheckedNewTVarM Set.empty
+  let context = mkContext outstanding ready
+      notify acquisition = do
+        case acquisition of
+          AcquiredEbTxs point -> modifyTVar lfkUnacquiredCertifiedEbs (Set.delete point)
+          AcquiredEb{} -> pure ()
+        lfcNotify context acquisition
   pure
     MkLeiosFetchKernel
-      { lfkContext = mkContext outstanding ready
+      { lfkContext = context{lfcNotify = notify}
       , lfkPeers
       , lfkNextLifetimeId
       , lfkPrunedSlot
       , lfkAnnouncements
+      , lfkUnacquiredCertifiedEbs
       }
 
 -- | Run the action with this peer's LeiosFetch state and the
@@ -613,7 +633,8 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
   loopInterval = 0.02
 
 -- | Move each election's focus onto the endorser block a verified certificate
--- certifies, as ChainSel verifies such certificates.
+-- certifies, promoting it to the highest fetch priority and suspending voting
+-- until its closure is acquired, as ChainSel verifies such certificates.
 --
 -- This is how a node that only saw some other announcement for the election,
 -- or none, because the announcing block has been on its selection since before
@@ -630,8 +651,12 @@ leiosFetchCertificateFocuser ::
   m Void
 leiosFetchCertificateFocuser consumeValidClaims kernel = forever $ do
   validClaims <- consumeValidClaims
-  modifyMVar_ lfcOutstanding $ \outstanding ->
-    pure $ F.foldl' focus outstanding validClaims
+  modifyMVarMasked_ lfcOutstanding $ \outstanding -> do
+    let outstanding' = F.foldl' focus outstanding validClaims
+    atomically $
+      modifyTVar (lfkUnacquiredCertifiedEbs kernel) $ \missing ->
+        F.foldl' (trackMissing outstanding') missing validClaims
+    pure outstanding'
   void $ tryPutMVar lfcReady ()
  where
   MkLeiosFetchClientContext{lfcOutstanding, lfcReady} = lfkContext kernel
@@ -641,6 +666,17 @@ leiosFetchCertificateFocuser consumeValidClaims kernel = forever $ do
       (ElectionId (leiosClaimSlot claim) (announcementElectee ann))
       (announcementEbHash ann)
       outstanding
+
+  -- Only these new certifications can add missing closures. Acquisitions
+  -- remove them through lfcNotify; pruning drops their old prefix. There is
+  -- no need to enumerate all certified focuses again on either event.
+  trackMissing outstanding missing (claim, ann)
+    | pointSlotNo point < outstandingPrunedSlot outstanding = missing
+    | otherwise = case Map.lookup point (ebState outstanding) of
+        Just (MkEbState _ (BodyAcquired jobs)) | Jobs.nullJobPool jobs -> Set.delete point missing
+        _ -> Set.insert point missing
+   where
+    point = MkLeiosPoint (leiosClaimSlot claim) (announcementEbHash ann)
 
 -- | Prune the node's LeiosFetch state, the peers' offers and claims, and the
 -- LeiosTxCache to the immutable tip's slot.
@@ -656,7 +692,12 @@ pruneLeiosFetchToImmTip ::
   m ()
 pruneLeiosFetchToImmTip kernel immTipSlot = do
   _ <- evictOlderThan lfcTxCache immTipSlot
-  modifyMVar_ lfcOutstanding $ pure . pruneOutstandingToImmTip immTipSlot
+  modifyMVarMasked_ lfcOutstanding $ \outstanding -> do
+    let outstanding' = pruneOutstandingToImmTip immTipSlot outstanding
+    atomically $
+      modifyTVar (lfkUnacquiredCertifiedEbs kernel) $
+        Set.dropWhileAntitone ((< outstandingPrunedSlot outstanding') . pointSlotNo)
+    pure outstanding'
   -- Offers are keyed by point and claims by election, which both order by
   -- slot first.
   atomically $ do
