@@ -48,8 +48,8 @@ import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HeaderValidation
   ( BasicEnvelopeValidation (..)
   , HeaderState (..)
-  , certRbInfo
   , headerStateChainDep
+  , leiosClaim
   , tickHeaderState
   , validateHeader
   )
@@ -61,9 +61,9 @@ import Ouroboros.Consensus.Ledger.Tables.Utils
   ( forgetLedgerTables
   , prependDiffs
   )
+import Ouroboros.Consensus.Leios.Cert (LeiosClaim (..))
 import Ouroboros.Consensus.Leios.Protocol
-  ( CertRbInfo (..)
-  , LeiosAnnouncement (..)
+  ( LeiosAnnouncement (..)
   , LeiosLedgerView (..)
   , LeiosProtocol (getLeiosLedgerView, leiosAnnouncementToCertify)
   , NotCertifiable (..)
@@ -408,15 +408,9 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
         exitEarly
       Right _ -> pure ()
 
-  -- What checking the block's Leios certificate takes, if it contains one, as
-  -- for a block from a peer.
-  let certRb =
-        certRbInfo
-          (configBlock cfg)
-          (getHeader newBlock)
-          (pointSlot bcPrevPoint)
-          leiosView
-          (headerStateChainDep preparedHeaderState)
+  -- The claim a Leios certificate in the block makes, as for a block from a
+  -- peer.
+  let claim = leiosClaim leiosView preparedHeaderState
 
   whenJust (Block.endorserBlock forgeRes) $ \eb -> do
     trace $
@@ -433,7 +427,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
       bcPrevPoint
       newBlock
       (rankingBlockMeasure preparedTxs)
-      (announcementEbHash . crbCertifiedAnnouncement <$> strictMaybeToMaybe certRb)
+      (announcementEbHash . leiosClaimAnnouncement <$> (strictMaybeToMaybe claim <* preparedCert))
 
   -- Add the block to the chain DB
   let txs = fbTxs fbArgs
@@ -449,7 +443,7 @@ forge forgeEventTracer forgeStateInfoTracer cfg chainDB mempool blockForging onF
   uninterruptibleMask_ $ do
     result <-
       lift $
-        ChainDB.addBlockAsync chainDB noPunish certRb newBlock
+        ChainDB.addBlockAsync chainDB noPunish claim newBlock
     -- Block until we have processed the block
     mbCurTip <- lift $ atomically $ ChainDB.blockProcessed result
 
@@ -563,7 +557,7 @@ data PreparedBlock blk = PreparedBlock
   -- ^ The tip ticked to the slot.
   , preparedHeaderState :: !(HeaderState blk)
   -- ^ The tip's header state, which the block's header extends. Unticked, as
-  -- 'certRbInfo' needs the tip's own chain-dependent state; the forge ticks it
+  -- 'leiosClaim' needs the tip's own chain-dependent state; the forge ticks it
   -- for the rest, which is cheap.
   , preparedCert :: !(Maybe LeiosCert)
   -- ^ The certificate that the block contains, of the endorser block that the
