@@ -16,7 +16,7 @@ index-state:
   -- Bump this if you need newer packages from Hackage
   , hackage.haskell.org 2026-12-16T02:57:40Z
   -- Bump this if you need newer packages from CHaP
-  , cardano-haskell-packages 2026-12-15T15:09:21Z
+  , cardano-haskell-packages 2026-12-18T22:22:06Z
 
 packages: .
 
@@ -41,15 +41,22 @@ if os (windows)
     bitvec -simd
 
 constraints:
-  tasty <1.5.4,
+  , tasty <1.5.4
 
--- cardano-ledger/master after merging cardano-ledger#6226, type-level BLS proof
--- of possession, and the cardano-base it pins.
+ -- Points to cardano-keys/release-node-11.3
+source-repository-package
+   type: git
+   location: https://github.com/IntersectMBO/cardano-keys
+   tag: 547cbfa345fddd610fe4626d45395c86506be786
+   --sha256: sha256-KTtQrZpXvJ58YKr2HPQROV8SGPVVNrgOts7P4PKx0Rc=
+   subdir: cardano-keys
+
+-- Points to cardano-ledger/nm/leios-committee-seats
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/cardano-ledger
-  --sha256: sha256-Mz1zJUvKqo7tN5RazK+FKE5g2IEYjWbDehfFeD0dXJg=
-  tag: 8261c3ff482d0c081d332144a2f8d90ddda480d1
+  tag: f01d75239caf3fc298ee9e3539e7d46f6019a02f
+  --sha256: sha256-g8JT16XzN90nsI/bYlTZJEr9rMA72mn1pQwtXb0VnZY=
   subdir:
     libs/cardano-data
     libs/cardano-ledger-api
@@ -70,35 +77,3 @@ source-repository-package
     eras/babbage/impl
     eras/conway/impl
     eras/dijkstra/impl
-
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/cardano-base
-  tag: 8fc9b8199ce6f7c480a33bad973f8bde1d34ab28
-  --sha256: sha256-Xmsk+N+HmDaKVXPvlLwwXpj5NUa5gkSCs/3Qb9D+YjI=
-  subdir:
-    cardano-base
-    cardano-crypto-class
-    cardano-crypto-leios
-
--- cardano-keys/release-node-11.3, which builds against cardano-crypto-class 2.7.
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/cardano-keys
-  tag: 112953f2468104dbdaaf18b6e26725e96a703d35
-  --sha256: sha256-Hbss8IDa9PlE6gyH1R3WcHFtYAol39ZwkfGZHfC2nlo=
-  subdir: cardano-keys
-
--- cardano-config 4.0 on master
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/cardano-config
-  --sha256: sha256-iCPun6+tC98WHRO3DEnVvew49WaZ2OORvfXRhREepE8=
-  tag: 2ba6b29eeaa7824f27d2e95f4a40f2565d2ec166
-
--- Required kes-agent.cabal revision to build with cardano-crypto-class 2.7
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/kes-agent
-  --sha256: sha256-OdhZU+oIO7ZTxHtC4CxBB5TnMF3JF4XyTBtbNCd4RN0=
-  tag: ea3100fd4011fcc2797ed6fef587afad7a864ce4
