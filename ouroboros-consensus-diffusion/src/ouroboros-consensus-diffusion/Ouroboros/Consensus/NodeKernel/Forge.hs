@@ -140,12 +140,14 @@ runForge ::
   PreparationLeadSlots ->
   -- | The certificate that the node aggregated, as 'prepareBlock' takes it.
   (Point blk -> m (Maybe LeiosCert)) ->
+  -- | The share of the protocol's endorser-block capacity to forge with.
+  STM m Rational ->
   -- | What 'forge' does with each endorser block it produces, given the
   -- wall-clock onset of the slot it forged it in.
   (RelativeTime -> Header blk -> StrictMaybe LeiosLedgerView -> ForgedEndorserBlock -> m ()) ->
   BlockForging m blk ->
   m Void
-runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadTime getLeiosCert onForgedEb blockForging = do
+runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leiosDb mempool leadTime getLeiosCert readEbCapacityScale onForgedEb blockForging = do
   current <-
     atomically $
       getCurrentSlot btime >>= \case
@@ -186,6 +188,7 @@ runForge forgeEventTracer forgeStateInfoTracer cfg btime systemTime chainDB leio
       mempool
       blockForging
       getLeiosCert
+      readEbCapacityScale
 
   forgeIn slot slotOnset isLeader prepared =
     withEarlyExit_ $
@@ -605,11 +608,13 @@ prepareBlock ::
   -- | The certificate that the node aggregated of the endorser block that the
   -- block at this point announced, if any.
   (Point blk -> m (Maybe LeiosCert)) ->
+  -- | The share of the protocol's endorser-block capacity to forge with.
+  STM m Rational ->
   -- | The slot to prepare the block for, and its wall-clock onset.
   SlotNo ->
   RelativeTime ->
   m (Maybe (PreparedBlock blk))
-prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert slot onset =
+prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForging getLeiosCert readEbCapacityScale slot onset =
   withEarlyExit . ChainDB.withReadOnlyForkerAtPoint chainDB VolatileTip $ \case
     Left _ -> do
       -- TODO: add / reuse a trace for this case
@@ -724,6 +729,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
     (mempoolHash, mempoolSlot) <- atomically $ do
       snap <- getSnapshot mempool -- only used for its tip-like information
       pure (castHash $ snapshotStateHash snap, snapshotSlotNo snap)
+    ebCapacityScale <- atomically readEbCapacityScale
     now <- systemTimeCurrent systemTime
     txs <-
       getSnapshotFor
@@ -731,7 +737,7 @@ prepareBlock forgeEventTracer cfg systemTime chainDB leiosDb mempool blockForgin
         slot
         st
         (LedgerDB.roforkerReadTables forker)
-        (blockCapacity, ebCapacityTxMeasure lcfg st)
+        (blockCapacity, scaleEbCapacity (Proxy @blk) ebCapacityScale (ebCapacityTxMeasure lcfg st))
         (realToFrac (onset `diffRelTime` now))
     trace $
       TraceForgingMempoolSnapshot

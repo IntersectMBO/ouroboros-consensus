@@ -80,6 +80,7 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
   , TxMeasurePhase1
   , TxMeasurePhase2
   , mempoolEbReservation
+  , scaleEbCapacity
   , txEbMeasure
   )
 import Ouroboros.Consensus.Ledger.SupportsProtocol
@@ -280,6 +281,8 @@ instance CardanoHardForkConstraints c => CanHardFork (CardanoEras c) where
   hardForkMempoolEbReservation _ eb =
     let TxMeasure p1 p2 = mempoolEbReservation (Proxy @(ShelleyBlock (Praos2 c) DijkstraEra)) eb
      in (p1, p2)
+
+  hardForkScaleEbCapacity _ = scaleEbCapacity (Proxy @(ShelleyBlock (Praos2 c) DijkstraEra))
 
   -- Both ids are ordered by their txid hash, ignoring the era. Equality reuses
   -- 'compare' rather than a separate path: 'hardForkEqGenTxId' is
