@@ -1552,9 +1552,9 @@ instance
         [ "kind" .= String "WithdrawalAccountsMissingFromOriginal"
         , "withdrawals" .= unWithdrawals withdrawals
         ]
-    Dijkstra.WithdrawalAmountsInexactInLegacyMode mismatches ->
+    Dijkstra.WithdrawalPositiveNonDrainingAmountsInLegacyMode mismatches ->
       mconcat
-        [ "kind" .= String "WithdrawalAmountsInexactInLegacyMode"
+        [ "kind" .= String "WithdrawalPositiveNonDrainingAmountsInLegacyMode"
         , "withdrawals" .= renderIncompleteWithdrawals mismatches
         ]
     Dijkstra.WithdrawalAmountsExceedingOriginalBalance mismatches ->
