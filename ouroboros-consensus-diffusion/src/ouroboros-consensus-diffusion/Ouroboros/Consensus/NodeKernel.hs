@@ -131,7 +131,7 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   , SomeHeaderInFutureCheck
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (LeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
   , LeiosPeerLifetimeId (..)
@@ -321,6 +321,8 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- The node kernel is its only consumer.
   , leiosFetchRng :: StdGen
   -- ^ Seeds the LeiosFetch decision loop's PRNG.
+  , leiosFetchConfig :: LeiosFetchStaticEnv
+  -- ^ LeiosFetch credit and timing settings, checked when the kernel starts.
   , leiosTxCacheSalt :: (Word64, Word64)
   -- ^ Secret salt for the cache's SipHash, independent of the decision-loop
   -- PRNG. The standard IO node arguments obtain it from OS entropy; tests
@@ -377,6 +379,7 @@ initNodeKernel
     , leiosAcquisitions
     , nextNewLeiosValidClaims
     , leiosFetchRng
+    , leiosFetchConfig
     , leiosTxCacheSalt
     , leiosAnnouncementAgeLimits
     , initChainDB
@@ -559,7 +562,7 @@ initNodeKernel
             , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
             }
     leiosWriter <- allocateWriter registry leiosDB
-    leiosFetchRuntime <- LeiosFetch.newRuntime defaultLeiosFetchStaticEnv
+    leiosFetchRuntime <- LeiosFetch.newRuntime leiosFetchConfig
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ->
         MkLeiosFetchClientContext
