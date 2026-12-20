@@ -24,7 +24,7 @@ import Ouroboros.Consensus.Storage.LeiosDB.Exception (LeiosDbException)
 data TraceLeiosFetchClientEvent peer
   = -- | An endorser block arrived from this peer. Its bytes are invalid if it
     -- failed its checks, evicted if its point was pruned before its write
-    -- settled, extra if another reply's write for the point settled first,
+    -- settled, extra if the node is already preparing or holding this body,
     -- and good otherwise. One the node writes is traced once its write settles.
     TraceLeiosFetchClientBlockArrived peer LeiosPoint FetchArrivalBytes
   | -- | Where the node takes the transactions of the endorser block at this
@@ -92,7 +92,7 @@ data FetchArrivalBytes = MkFetchArrivalBytes
   , fabGood :: !BytesSize
   -- ^ Bytes the node needed.
   , fabExtra :: !BytesSize
-  -- ^ Bytes the node already had (redundant).
+  -- ^ Bytes the node already had or was preparing (redundant).
   }
   deriving (Eq, Show)
 

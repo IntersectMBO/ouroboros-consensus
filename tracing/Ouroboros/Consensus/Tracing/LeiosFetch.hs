@@ -153,7 +153,7 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
 
   documentFor (Namespace _ ["BlockArrived"]) =
     Just
-      "An endorser block arrived. Its bytes are invalid if it failed its checks, evicted if its point was pruned before its write settled, extra if another reply's write for the point settled first, and good otherwise. One the node writes is traced once its write settles."
+      "An endorser block arrived. Its bytes are invalid if it failed its checks, evicted if its point was pruned before its write settled, extra if the node is already preparing or holding this body, and good otherwise. One the node writes is traced once its write settles."
   documentFor (Namespace _ ["BlockTxSources"]) =
     Just
       "How many of an endorser block's transactions the node copies from other points, takes from its mempool, and has yet to get, as it writes the body. If the LeiosTxCache took the body in then, also how many of them it already held, how many of those it had validated, and its load."
@@ -175,7 +175,7 @@ instance MetaTrace (TraceLeiosFetchClientEvent peer) where
       , "Bytes of endorser blocks whose point was pruned before their write settled"
       )
     , ("leiosFetchBodyGoodBytes", "Bytes of endorser blocks the node needed")
-    , ("leiosFetchBodyExtraBytes", "Bytes of endorser blocks whose point another reply had written first")
+    , ("leiosFetchBodyExtraBytes", "Bytes of endorser blocks the node was already preparing or holding")
     ]
   metricsDocFor (Namespace _ ["TxsArrived"]) =
     [ ("leiosFetchTxsInvalidBytes", "Bytes of transaction replies that failed their checks")

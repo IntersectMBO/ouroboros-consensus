@@ -21,6 +21,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
   , awaitTerminate
   , nextLeiosFetchJob
   , processLeiosBlock
+  , newBodyQueue
   , processLeiosBlockTxs
   , acquireForgedEb
   , noMempoolTxsAndVersion0
@@ -28,7 +29,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
 
 import Cardano.Ledger.Binary (DecoderError)
 import Cardano.Ledger.Dijkstra (DijkstraEra)
-import Control.Monad (when)
+import Control.Monad (forever, unless, when)
 import Control.Monad.Except (runExcept)
 import Control.Tracer (Tracer, traceWith)
 import Data.ByteString (ByteString)
@@ -45,6 +46,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Time.Clock (NominalDiffTime)
 import qualified Data.Vector.Strict as V
+import Data.Void (Void)
 import Data.Word (Word64)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime
@@ -125,15 +127,20 @@ import Ouroboros.Consensus.Util.IOLike
   , STM
   , StrictMVar
   , atomically
+  , bracket
   , evaluate
   , finally
   , getMonotonicTime
-  , modifyMVar
   , modifyMVarMasked
+  , modifyMVar_
+  , newTBQueueIO
   , readMVar
+  , readTBQueue
   , retry
   , throwIO
   , throwSTM
+  , withMVar
+  , writeTBQueue
   )
 import Ouroboros.Consensus.Util.SparseBitmap (SparseBitmapError)
 import Ouroboros.Network.ControlMessage (ControlMessage (..), ControlMessageSTM)
@@ -142,6 +149,8 @@ import Ouroboros.Network.ControlMessage (ControlMessage (..), ControlMessageSTM)
 data LeiosFetchClientContext m peer = MkLeiosFetchClientContext
   { lfcRuntime :: !(R.Runtime m peer)
   , lfcOutstanding :: !(StrictMVar m (LeiosOutstanding peer))
+  , lfcSubmitBody :: !(LeiosPoint -> m () -> m Bool)
+  -- ^ Submit a validated body. False if another copy is already being processed.
   , lfcTxCache :: !(LeiosTxCache m () VersionWord16)
   -- ^ Records each validated tx with the major protocol version it was
   -- validated under. The Mempool and LeiosVoting validate a tx only under the
@@ -297,6 +306,32 @@ nextLeiosFetchJob ctx client = do
  where
   peer = R.clientPeer client
 
+-- | Two workers share a queue with room for two more validated bodies.
+-- Only the workers look up local transactions and wait for database writes.
+-- A full queue applies backpressure to the submitting client, outside the
+-- outstanding-state lock. Its FIFO remains protected during the wait.
+--
+-- Enqueue and claim in one transaction. Cancellation before enqueue leaves
+-- no claim. Once enqueued the work is independent of the peer. The node's
+-- registry cancels the workers on shutdown, without a separate drain phase.
+newBodyQueue ::
+  IOLike m =>
+  R.Runtime m peer ->
+  m (LeiosPoint -> m () -> m Bool, m Void)
+newBodyQueue rt = do
+  queue <- newTBQueueIO 2
+  let submit point prepare = atomically $ do
+        claimed <- R.claimBody rt point
+        when claimed $ writeTBQueue queue (point, prepare)
+        pure claimed
+      worker =
+        forever $
+          bracket
+            (atomically $ readTBQueue queue)
+            (\(point, _) -> atomically $ R.releaseBody rt point)
+            snd
+  pure (submit, worker)
+
 -- | Take in an endorser block that arrived in reply to this request.
 --
 -- The hash is the whole of it: these bytes either are the endorser block we
@@ -325,52 +360,25 @@ processLeiosBlock ctx peer req bytes = do
     traceWith lfcTracer $
       TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
     throwIO $ ExnLeiosBlockWrongHash point (hashSerialisedEndorserBlock bytes)
-  -- Decoded before taking the lock, which the replies of every peer share.
-  verdict <- evaluate checkedEb
-  -- Under the lock, decide what to do with this body. The point lacks the body
-  -- until a reply's write settles, so another reply meanwhile is written
-  -- too.
-  disposition <- modifyMVar lfcOutstanding $ \outstanding -> do
-    case verdict of
-      Left exn ->
-        -- Held with nothing to fetch, so that neither its closure nor a
-        -- re-send of the same bytes costs us anything more at this point.
-        -- It is not written, so it is never emitted as acquired.
-        pure (acquireEbBody point Jobs.emptyJobPool outstanding, BodyTooBig exn)
-      Right eb -> case Map.lookup point (ebState outstanding) of
-        -- Pruned meanwhile.
-        Nothing -> pure (outstanding, BodyDiscarded (fetchArrivalEvicted ebBytesSize))
-        -- Another reply's write settled first.
-        Just (MkEbState _onset BodyAcquired{}) ->
-          pure (outstanding, BodyDiscarded (fetchArrivalExtra ebBytesSize))
-        Just (MkEbState _onset NoBody) -> do
-          -- Register the body's transactions in the tx cache, and read where
-          -- some recent point holds any of them, so that the body
-          -- write copies those rather than us fetching them again.
-          (summary, fills) <-
-            insertBody lfcTxCache point eb
-          pure (outstanding, BodyToWrite eb fills summary)
-  case disposition of
-    BodyTooBig exn -> do
+  -- Check peer faults before handing valid bytes to a node worker. As on
+  -- the synchronous path, keep a valid body even if the peer lied about size.
+  evaluate checkedEb >>= \case
+    Left exn -> do
+      modifyMVar_ lfcOutstanding $ pure . acquireEbBody point Jobs.emptyJobPool
       traceWith lfcTracer $
         TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
       throwIO exn
-    BodyDiscarded arrival -> traceWith lfcTracer $ TraceLeiosFetchClientBlockArrived peer point arrival
-    BodyToWrite eb localFills summary -> do
-      -- Settled only once the write lands, since the settle needs the offsets
-      -- the point then holds. The client takes no other reply from this peer
-      -- meanwhile.
-      heldOffs <- writeBodyWithLocalTxs ctx point eb localFills summary
-      settleBody ctx peer point eb heldOffs
-  -- Checked last, so that the body is still taken: throwing it away would let
-  -- a peer deny us an endorser block just by lowballing its own offer.
+    Right eb -> do
+      accepted <- lfcSubmitBody ctx point (prepareBody ctx peer point eb ebBytesSize)
+      unless accepted $
+        traceWith lfcTracer $
+          TraceLeiosFetchClientBlockArrived peer point (fetchArrivalExtra ebBytesSize)
   when (ebBytesSize /= lbrOfferedSize req) $
     throwIO $
       ExnLeiosBlockWrongSize point (lbrOfferedSize req) ebBytesSize
  where
   MkLeiosFetchClientContext
     { lfcOutstanding
-    , lfcTxCache
     , lfcTracer
     } = ctx
 
@@ -393,15 +401,22 @@ processLeiosBlock ctx peer req bytes = do
          where
           sizes = leiosEbByteSizes eb
 
--- | What 'processLeiosBlock' does with a body, decided under the lock.
-data BodyDisposition
-  = -- | Beyond its point's bounds, or undecodable, so never written.
-    BodyTooBig !ExnLeiosFetchInvalidReply
-  | -- | No longer wanted, its bytes classified so.
-    BodyDiscarded !FetchArrivalBytes
-  | -- | Wanted, so written, with these fills, and traced once that settles.
-    -- Also the LeiosTxCache's summary of taking it in, if it did.
-    BodyToWrite !EndorserBlock !LocalFills !(Maybe LeiosTxCacheInsertBodySummary)
+-- | Recheck after queueing. Pruning or a local forge may have won the
+-- race. Keep the existing cache lookup and database fill path.
+prepareBody ::
+  IOLike m =>
+  LeiosFetchClientContext m peer -> peer -> LeiosPoint -> EndorserBlock -> BytesSize -> m ()
+prepareBody ctx peer point eb size = do
+  fills <- withMVar (lfcOutstanding ctx) $ \outstanding ->
+    case Map.lookup point (ebState outstanding) of
+      Nothing -> pure (Left (fetchArrivalEvicted size))
+      Just (MkEbState _ BodyAcquired{}) -> pure (Left (fetchArrivalExtra size))
+      Just (MkEbState _ NoBody) -> Right <$> insertBody (lfcTxCache ctx) point eb
+  case fills of
+    Left arrival -> traceWith (lfcTracer ctx) $ TraceLeiosFetchClientBlockArrived peer point arrival
+    Right (summary, localFills) -> do
+      held <- writeBodyWithLocalTxs ctx point eb localFills summary
+      settleBody ctx peer point eb held
 
 -- | Record the body as acquired at its point, now that its write has settled
 -- and holds the txs at these offsets,

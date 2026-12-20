@@ -178,6 +178,29 @@ tests =
         st <- readTVarIO (R.runtimeFacts rt)
         L.usage 0 (R.ledger st) @?= L.Usage 32000 0 2
         L.usage 1 (R.ledger st) @?= L.Usage 64000 0 4
+    , testCase "a closure offered while the peer's body is in preparation remains usable" $ do
+        rt <- new
+        a <- open rt 0
+        let p = point 1
+            body = PeerOffers (Map.singleton p (1000, SNothing)) Map.empty
+            closureOffer = MkPeerOffer SNothing OfferedClosure
+        out <- plan rt (Map.singleton 0 body) (missing [1])
+        cmd <- atomically $ R.takeRequest a
+        atomically (R.commitRequest a cmd True) >>= (@?= True)
+        atomically $ do
+          R.observeSend a (Time 0)
+          R.completeWire a False
+          _ <- R.claimBody rt p
+          R.finishHandler a (R.commandKey cmd) (Time 0)
+        withClosure <-
+          maybe (assertFailure "discarded a new offer") pure $
+            recordOfferAt (Time 0) p closureOffer body
+        let assign = plan rt (Map.singleton 0 withClosure)
+        void (assign out)
+        works a >>= (@?= [])
+        atomically $ R.releaseBody rt p
+        void (assign (closure 1 [1000] out))
+        works a >>= (@?= [L.Job p 0])
     , testCase "a withheld or completed closure consumes no credit" $ do
         rt <- new
         a <- open rt 0

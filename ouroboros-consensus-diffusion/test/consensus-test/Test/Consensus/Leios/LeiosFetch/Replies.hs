@@ -266,6 +266,8 @@ newContextGated point gate = do
   pure
     ( MkLeiosFetchClientContext
         { lfcRuntime = runtime
+        , -- Run inline for the settlement tests. Preparation tests use the real queue.
+          lfcSubmitBody = \_ action -> True <$ action
         , lfcOutstanding = outstanding
         , lfcTxCache = txCache
         , lfcWriter = writer

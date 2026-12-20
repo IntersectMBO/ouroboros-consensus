@@ -241,7 +241,8 @@ data EbState
 
 -- | Whether we hold an EB's body.
 data EbFetchState
-  = -- | No body has settled yet.
+  = -- | No body has settled yet. 'R.pendingBodies' covers validated
+    -- bodies that are queued or being processed by a worker.
     NoBody
   | -- | The job pool: the jobs whose txs are not yet durably written.
     --

@@ -26,6 +26,8 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime
   , decoding
   , completeWire
   , finishHandler
+  , claimBody
+  , releaseBody
   , nextDeadline
   , expireHeads
   ) where
@@ -36,6 +38,8 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Data.Sequence (Seq (..), (|>))
 import qualified Data.Sequence as Seq
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Word (Word32, Word64)
 import Numeric.Natural (Natural)
 import Ouroboros.Consensus.Leios.Types (LeiosPoint)
@@ -70,6 +74,9 @@ data Runtime m peer = Runtime
 data RuntimeState m peer = RuntimeState
   { sessions :: !(Map peer (Session m peer))
   , ledger :: !(L.Ledger peer LeiosPoint)
+  , pendingBodies :: !(Set LeiosPoint)
+  -- ^ Validated bodies in the shared queue or one of its two workers.
+  -- A worker releases the claim, even if the submitting peer has left.
   , nextInvocation :: !Natural
   }
 
@@ -114,7 +121,7 @@ data Client m peer = Client
 newRuntime :: IOLike m => LeiosFetchStaticEnv -> m (Runtime m peer)
 newRuntime cfg = do
   checked <- either (throwIO . InvalidConfig) pure (validateLeiosFetchStaticEnv maxIngressBytes cfg)
-  facts <- uncheckedNewTVarM (RuntimeState Map.empty L.emptyLedger 0)
+  facts <- uncheckedNewTVarM (RuntimeState Map.empty L.emptyLedger Set.empty 0)
   Runtime checked facts <$> atomically W.newReadiness
 
 clientFor :: Runtime m peer -> peer -> Session m peer -> Client m peer
@@ -180,7 +187,8 @@ bytesOf (LeiosBlockTxsRequest (MkLeiosBlockTxsRequest _ _ (Jobs.MkLeiosJob _ byt
 -- to withhold further copies. A blocked peer strands its entire FIFO.
 workEligible :: Ord peer => L.Work LeiosPoint -> RuntimeState m peer -> Bool
 workEligible work st =
-  all stalled (L.ownersOf work (ledger st))
+  not (preparing work st)
+    && all stalled (L.ownersOf work (ledger st))
  where
   stalled peer = maybe False blocked (Map.lookup peer (sessions st))
 
@@ -230,7 +238,7 @@ commitRequest client@Client{clientRuntime = rt, clientPeer = peer} (Command key 
   case liveSession client st of
     Just session
       | Map.member key (L.leases (ledger st)) ->
-          if wanted
+          if wanted && not (preparing work st)
             then do
               let next = session{wireQueue = wireQueue session |> Wire key work (Left budget)}
               writeTVar (runtimeFacts rt) st{sessions = Map.insert peer next (sessions st)}
@@ -297,6 +305,24 @@ finishHandler client@Client{clientRuntime = rt, clientPeer = peer} key !at = do
               }
           W.notifyReadiness (runtimeReady rt)
     _ -> pure ()
+
+preparing :: L.Work LeiosPoint -> RuntimeState m peer -> Bool
+preparing (L.Body point) st = Set.member point (pendingBodies st)
+preparing L.Job{} _ = False
+
+-- | Claim and enqueue a validated body in the same transaction.
+claimBody :: IOLike m => Runtime m peer -> LeiosPoint -> STM m Bool
+claimBody rt point = do
+  st <- readTVar (runtimeFacts rt)
+  if Set.member point (pendingBodies st)
+    then pure False
+    else True <$ writeTVar (runtimeFacts rt) st{pendingBodies = Set.insert point (pendingBodies st)}
+
+releaseBody :: IOLike m => Runtime m peer -> LeiosPoint -> STM m ()
+releaseBody rt point = do
+  st <- readTVar (runtimeFacts rt)
+  writeTVar (runtimeFacts rt) st{pendingBodies = Set.delete point (pendingBodies st)}
+  W.notifyReadiness (runtimeReady rt)
 
 headDeadline :: Session m peer -> Maybe Time
 headDeadline session

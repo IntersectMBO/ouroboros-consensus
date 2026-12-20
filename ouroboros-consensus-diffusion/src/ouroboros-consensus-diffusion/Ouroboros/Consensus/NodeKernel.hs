@@ -130,7 +130,10 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   ( ClockSkew
   , SomeHeaderInFutureCheck
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
+  ( LeiosFetchClientContext (..)
+  , newBodyQueue
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (LeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
@@ -563,10 +566,13 @@ initNodeKernel
             }
     leiosWriter <- allocateWriter registry leiosDB
     leiosFetchRuntime <- LeiosFetch.newRuntime leiosFetchConfig
+    (submitBody, bodyWorker) <- newBodyQueue leiosFetchRuntime
+    replicateM_ 2 $ forkLinkedThread registry "NodeKernel.leiosFetchBody" bodyWorker
     leiosFetchKernel <-
       newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ->
         MkLeiosFetchClientContext
           { lfcRuntime = leiosFetchRuntime
+          , lfcSubmitBody = submitBody
           , lfcOutstanding = outstanding
           , lfcTxCache = leiosTxCache
           , lfcWriter = leiosWriter

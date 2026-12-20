@@ -1630,6 +1630,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.LeiosFetch.Decision
     Test.Consensus.Leios.LeiosFetch.Node
     Test.Consensus.Leios.LeiosFetch.PeerPenalty
+    Test.Consensus.Leios.LeiosFetch.Preparation
     Test.Consensus.Leios.LeiosFetch.Replies
     Test.Consensus.Leios.LeiosFetch.RequestState
     Test.Consensus.Leios.LeiosFetch.Runtime

@@ -153,6 +153,24 @@ tests =
         atomically $ R.decoding a False
         expire rt (Time 3)
         blocked a >>= (@?= True)
+    , testCase "a validated local copy suppresses both planning and queued dispatch" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        c <- open rt 2
+        void (send a 0)
+        expire rt (Time 1)
+        void (queue b 0)
+        cmd <- atomically $ R.takeRequest b
+        atomically (R.claimBody rt (point 0)) >>= (@?= True)
+        atomically (R.claimBody rt (point 0)) >>= (@?= False)
+        atomically (R.commitRequest b cmd True) >>= (@?= False)
+        atomically (R.closeClient a) >>= (@?= True)
+        ineligible c 0
+        st <- readTVarIO (R.runtimeFacts rt)
+        R.ledger st @?= L.emptyLedger
+        atomically $ R.releaseBody rt (point 0)
+        void (queue c 0)
     , testCase "a late callback cannot touch a replacement invocation" $ do
         rt <- new
         a <- open rt 0
