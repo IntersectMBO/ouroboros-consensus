@@ -678,6 +678,47 @@ workStillNeeded work out =
  where
   point = L.workPoint work
 
+-- | The bulk counterpart of 'pointFocus'. Both maps are ordered by slot.
+-- Seek to the first candidate once, then walk them together. With several
+-- elections in a slot, index just that slot so we avoid a quadratic scan
+-- and a certificate wins even if another election only announced the EB.
+focusedCandidates ::
+  Map ElectionId ElectionFocus ->
+  Map LeiosPoint EbState ->
+  [(LeiosPoint, ElectionFocus, (LeiosPoint, EbFetchState))]
+focusedCandidates focuses candidates = case Map.lookupMin candidates of
+  Nothing -> []
+  Just (first, _) ->
+    let earlier e = electionSlot e < pointSlotNo first
+     in match (Map.toAscList candidates) (Map.toAscList (Map.dropWhileAntitone earlier focuses))
+ where
+  match [] _ = []
+  match _ [] = []
+  match ps@((p, MkEbState _ progress) : points) fs@((e, f) : elections) =
+    case compare (pointSlotNo p) slot of
+      LT -> match points fs
+      GT -> match ps elections
+      EQ
+        | (next, _) : _ <- elections
+        , electionSlot next == slot ->
+            let (same, more) = span ((== slot) . electionSlot . fst) fs
+                (atSlot, rest) = span ((== slot) . pointSlotNo . fst) ps
+                index = Map.fromListWith preferCertificate [(focusHash g, g) | (_, g) <- same]
+             in [ (q, g, (q, st))
+                | (q, MkEbState _ st) <- atSlot
+                , Just g <- [Map.lookup (pointEbHash q) index]
+                ]
+                  ++ match rest more
+        | otherwise ->
+            let rest = match points fs
+             in if pointEbHash p == focusHash f then (p, f, (p, progress)) : rest else rest
+   where
+    slot = electionSlot e
+  focusHash (CertifiedFocus h) = h
+  focusHash (AnnouncedFocus h) = h
+  preferCertificate new@CertifiedFocus{} _ = new
+  preferCertificate _ oldFocus = oldFocus
+
 -- | The available sources shrink during one pass. A peer can run out of
 -- credit for TXs and still fetch bodies, and vice versa. If the next job
 -- would only fit after a refund, give it priority over smaller, later jobs.
@@ -740,12 +781,7 @@ assignRequests rt now forecast horizon offers outstanding = do
   candidates = Map.union (offered bodyOffers wantBodies) (offered closureOffers wantTxs)
   points = certified ++ recent ++ old
   (certified, recent, old) =
-    fetchPriorityTiers
-      horizon
-      [ (point, focus, (point, progress))
-      | (point, MkEbState _ progress) <- Map.toAscList candidates
-      , SJust focus <- [pointFocus point outstanding]
-      ]
+    fetchPriorityTiers horizon (focusedCandidates (elFocus outstanding) candidates)
 
   visit _ state@(_, sources) (point, NoBody) =
     offerBody point state (Map.toAscList (bodies sources))

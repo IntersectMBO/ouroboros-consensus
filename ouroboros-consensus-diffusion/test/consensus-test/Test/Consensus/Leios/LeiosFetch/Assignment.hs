@@ -72,6 +72,33 @@ works client = map R.workOf <$> commands client
 new :: IO RT
 new = R.newRuntime C.defaultLeiosFetchStaticEnv
 
+-- Some slots have competing elections, some EBs have multiple elections
+-- pointing at them and an election can name a point with no offer.
+checkFocus :: [(SlotNo, Word64, Bool)] -> IO QC.Property
+checkFocus elections = do
+  let at slot n = (point n){pointSlotNo = slot}
+      entries =
+        [ (ElectionId slot (KeyHash (UnsafeHash (SBS.replicate 28 issuer))), kind (pointEbHash (at slot n)))
+        | (issuer, (slot, n, certified)) <- zip [0 ..] elections
+        , let kind = if certified then CertifiedFocus else AnnouncedFocus
+        ]
+      candidates = [at slot n | slot <- [1, 2, 89, 90, 97, 100], n <- [0 .. 3]]
+      out =
+        (missing [])
+          { ebState = Map.fromList [(p, MkEbState SNothing NoBody) | p <- candidates]
+          , elFocus = Map.fromList entries
+          }
+      book = PeerOffers (Map.fromList [(p, (1000, SNothing)) | p <- candidates]) Map.empty
+      (certs, recent, old) =
+        fetchPriorityTiers
+          (Just (100, 10))
+          [(p, f, L.Body p) | p <- Map.keys (ebState out), SJust f <- [pointFocus p out]]
+  rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxBodiesPerPeer = 24}
+  client <- open rt 0
+  _ <- plan rt (Map.singleton 0 book) out
+  actual <- works client
+  pure $ actual QC.=== (certs ++ recent ++ old)
+
 tests :: TestTree
 tests =
   testGroup
@@ -84,6 +111,11 @@ tests =
           )
           (QC.shrinkList (const []))
           (QC.ioProperty . checkSequence)
+    , QC.testProperty "bulk focus lookup agrees with pointFocus, including ties and certificates" $
+        QC.forAllShrink
+          (QC.listOf ((,,) <$> QC.elements [1, 2, 89, 90, 97, 100] <*> QC.choose (0, 4) <*> QC.arbitrary))
+          (QC.shrinkList (const []))
+          (QC.ioProperty . checkFocus)
     , testCase "first closure time survives a later body, repeats and a certificate" $ do
         let body = MkPeerOffer SNothing (OfferedBody 1000)
             txs = MkPeerOffer SNothing OfferedClosure
