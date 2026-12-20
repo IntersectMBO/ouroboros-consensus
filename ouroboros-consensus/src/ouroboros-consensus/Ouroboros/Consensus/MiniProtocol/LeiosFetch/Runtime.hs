@@ -41,6 +41,7 @@ import Numeric.Natural (Natural)
 import Ouroboros.Consensus.Leios.Types (LeiosPoint)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing as T
@@ -86,6 +87,7 @@ data Session m peer = Session
   , receiving :: !Receiving
   , blocked :: !Bool
   -- ^ The head has expired and its reply has not arrived.
+  , closurePenalty :: !P.Penalty
   }
 
 -- | 'Handling' records whether the decoder left input for the next
@@ -126,7 +128,7 @@ openClient rt peer big rtt = do
   when (Map.member peer (sessions st)) (throwSTM SessionExists)
   queue <- newTQueue
   let n = nextInvocation st
-      session = Session n big rtt 0 queue Seq.empty Nothing AwaitingInput False
+      session = Session n big rtt 0 queue Seq.empty Nothing AwaitingInput False P.emptyPenalty
   writeTVar
     (runtimeFacts rt)
     st{sessions = Map.insert peer session (sessions st), nextInvocation = n + 1}
@@ -311,9 +313,31 @@ nextDeadline st = case mapMaybe headDeadline (Map.elems (sessions st)) of
 
 -- | Re-read the head and its absolute deadline after any wakeup. An early
 -- timer or a reply that beat this pass must not cause a hedge.
-expireHeads :: Time -> RuntimeState m peer -> RuntimeState m peer
-expireHeads now st = st{sessions = Map.map expireOne (sessions st)}
+expireHeads ::
+  Ord peer => Time -> (L.Work LeiosPoint -> Bool) -> RuntimeState m peer -> RuntimeState m peer
+expireHeads now needed st = st{sessions = Map.map expireOne (sessions st)}
  where
   expireOne session
-    | Just limit <- headDeadline session, now >= limit = session{blocked = True}
+    | Just limit <- headDeadline session
+    , now >= limit =
+        session{blocked = True, closurePenalty = penalty session}
     | otherwise = session
+
+  -- Only a still-needed TX at the head can hurt this peer's rank.
+  -- Its blocked followers and body requests carry no penalty. Recovery
+  -- clears the blockage immediately, leaving the penalty to age.
+  penalty session
+    | Wire _ work@L.Job{} _ :<| _ <- wireQueue session
+    , needed work
+    , not (handling work) =
+        P.chargePenalty now (closurePenalty session)
+    | otherwise = closurePenalty session
+
+  -- A received copy can already be in a local write, with settlement
+  -- still waiting for the outstanding-state lock.
+  handling work =
+    any busy (L.ownersOf work (ledger st))
+   where
+    busy peer = case Map.lookup peer (sessions st) of
+      Just Session{receiving = Handling{}, wireQueue = Wire _ current _ :<| _} -> current == work
+      _ -> False

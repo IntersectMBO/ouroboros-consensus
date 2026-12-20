@@ -7,6 +7,7 @@ import qualified Test.Consensus.Leios.LeiosFetch.Client as Client
 import qualified Test.Consensus.Leios.LeiosFetch.Codec as Codec
 import qualified Test.Consensus.Leios.LeiosFetch.Decision as Decision
 import qualified Test.Consensus.Leios.LeiosFetch.Node as Node
+import qualified Test.Consensus.Leios.LeiosFetch.PeerPenalty as PeerPenalty
 import qualified Test.Consensus.Leios.LeiosFetch.Replies as Replies
 import qualified Test.Consensus.Leios.LeiosFetch.RequestState as RequestState
 import qualified Test.Consensus.Leios.LeiosFetch.Runtime as Runtime
@@ -29,5 +30,6 @@ tests =
     , Runtime.tests
     , Assignment.tests
     , Wire.tests
+    , PeerPenalty.tests
     , Node.tests
     ]

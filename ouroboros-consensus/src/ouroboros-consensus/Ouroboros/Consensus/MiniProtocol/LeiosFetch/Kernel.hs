@@ -100,6 +100,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , recordOfferAt
   , recordReferencedPoint
   , removePeerFromOutstanding
+  , workStillNeeded
   )
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
@@ -528,7 +529,7 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
     (offerings, currentSlot, immLedger) <- atomically $ do
       peers <- readTVar lfkPeers
       offerings <- traverse (readTVar . lfpOfferings) peers
-      modifyTVar (R.runtimeFacts lfcRuntime) (R.expireHeads now)
+      modifyTVar (R.runtimeFacts lfcRuntime) (R.expireHeads now (`workStillNeeded` outstanding))
       (,,) offerings <$> getCurrentSlot btime <*> ChainDB.getImmutableLedger chainDB
     let
       -- One forecast anchor for the whole pass: the immutable tip, which is

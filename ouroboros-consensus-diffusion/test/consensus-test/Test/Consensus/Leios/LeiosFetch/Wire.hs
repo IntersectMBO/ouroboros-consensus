@@ -183,7 +183,7 @@ decodePause completeInput = do
       stalled = do
         now <- getMonotonicTime
         st <- readTVarIO (R.runtimeFacts rt)
-        pure $ R.blocked (R.sessions (R.expireHeads now st) Map.! 0)
+        pure $ R.blocked (R.sessions (R.expireHeads now (const True) st) Map.! 0)
   withAsync (runClient slow ctx client channel) $ \worker -> do
     link worker
     SI.threadDelay 1.1
@@ -258,7 +258,7 @@ blockedWriter follower = do
     link worker
     atomically $ readTVar writing >>= check
     SI.threadDelay 10
-    during <- R.expireHeads (Time 10) <$> snapshot
+    during <- R.expireHeads (Time 10) (const True) <$> snapshot
     let protected = not (R.workEligible job during) && not (R.blocked (R.sessions during Map.! 0))
     if follower == Disconnect
       then do

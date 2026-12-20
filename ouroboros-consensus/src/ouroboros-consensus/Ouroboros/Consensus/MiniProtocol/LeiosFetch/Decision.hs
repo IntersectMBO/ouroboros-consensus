@@ -79,6 +79,7 @@ import Ouroboros.Consensus.Leios.Types
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
@@ -724,7 +725,7 @@ focusedCandidates focuses candidates = case Map.lookupMin candidates of
 -- would only fit after a refund, give it priority over smaller, later jobs.
 data Sources m peer = Sources
   { bodies :: !(Map peer (R.Client m peer))
-  , transactions :: !(Map peer (R.Client m peer))
+  , transactions :: !(Map peer (P.Score, R.Client m peer))
   , waiting :: !(Map peer (L.Work LeiosPoint))
   }
 
@@ -752,6 +753,11 @@ assignRequests rt now forecast horizon offers outstanding = do
   let responsive = Map.filter (not . R.blocked) (R.sessions facts)
       live = Map.intersection responsive offers
       clients = Map.mapWithKey (R.clientFor rt) live
+      ranked =
+        Map.intersectionWith
+          (\session client -> (P.effectiveScore now (R.closurePenalty session), client))
+          live
+          clients
       -- The loop alone marks peers blocked. A healthy source cannot become
       -- blocked during this pass. A blocked one can recover, so admission
       -- still checks the live owners before queuing a hedge.
@@ -759,7 +765,7 @@ assignRequests rt now forecast horizon offers outstanding = do
         Map.unionsWith NEIntSet.union $
           Map.elems $
             Map.intersection (requestedJobsPerPeer outstanding) responsive
-  (out, sources) <- foldM (visit covered) (outstanding, Sources clients clients Map.empty) points
+  (out, sources) <- foldM (visit covered) (outstanding, Sources clients ranked Map.empty) points
   -- A later source may have taken a job that stopped an earlier one.
   -- Give the earlier source a chance to use its remaining credit.
   unless (Map.null (waiting sources)) $ atomically $ do
@@ -864,18 +870,19 @@ assignRequests rt now forecast horizon offers outstanding = do
             -- peer's entire credit. A different job might be serviceable.
             Left _ -> more pool next
 
--- | Prefer the first source of a closure, with peer order breaking ties.
+-- | Rank closure sources by fewer recent stalls, earlier closure offer,
+-- then peer order. A poor rank never disqualifies a source.
 orderedClosureSources ::
   Ord peer =>
   LeiosPoint ->
-  Map peer (R.Client m peer) ->
+  Map peer (P.Score, R.Client m peer) ->
   Map peer PeerOffers ->
   [R.Client m peer]
 orderedClosureSources point clients offers =
   map snd $
     sortOn
       fst
-      [ ((at, peer), client)
-      | (peer, client) <- Map.toAscList clients
+      [ ((score, at, peer), client)
+      | (peer, (score, client)) <- Map.toAscList clients
       , Just at <- [Map.lookup peer offers >>= Map.lookup point . closureOffers]
       ]

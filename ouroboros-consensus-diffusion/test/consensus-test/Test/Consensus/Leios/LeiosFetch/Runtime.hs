@@ -48,7 +48,7 @@ send client n = do
   pure key
 
 expire :: RT -> Time -> IO ()
-expire rt now = atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads now)
+expire rt now = atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads now (const True))
 
 deadline :: RT -> IO (Maybe Time)
 deadline rt = R.nextDeadline <$> readTVarIO (R.runtimeFacts rt)

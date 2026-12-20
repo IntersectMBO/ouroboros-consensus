@@ -15,6 +15,7 @@ import Ouroboros.Consensus.Leios.Types (ElectionId (..), LeiosPoint (..))
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config as C
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
@@ -221,7 +222,7 @@ tests =
                 R.observeSend peer (Time t)
                 pure result
               assertBool "dispatch" ok
-            expire t = atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time t))
+            expire t = atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time t) (const True))
         out <- plan rt os (closure 1 [1000] (missing [1]))
         dispatch a 0
         expire 2
@@ -242,7 +243,7 @@ tests =
         atomically (R.commitRequest a cmd True) >>= (@?= True)
         atomically $ do
           R.observeSend a (Time 0)
-          modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2))
+          modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2) (const True))
         void (plan rt os out)
         hedge <- atomically $ R.takeRequest b
         atomically $ R.completeWire a False
@@ -263,6 +264,45 @@ tests =
         works b >>= (@?= [L.Job (point 91) 0, L.Job (point 92) 0])
         ready <- atomically $ (True <$ W.awaitReadiness (R.runtimeReady rt)) `orElse` pure False
         assertBool "revisit remaining credit" ready
+    , testCase "a TX stall demotes only closure traffic until the penalty ages" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        let os = offers [(0, Time 0), (1, Time 1)]
+            at now = assignRequests rt (Time now) (const (Right maxBound)) Nothing
+        _ <- plan rt (os [1]) (closure 1 [1000] (missing [1]))
+        cmd <- atomically $ R.takeRequest a
+        atomically (R.commitRequest a cmd True) >>= (@?= True)
+        atomically $ do
+          R.observeSend a (Time 0)
+          modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2) (const True))
+          modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 3) (const True))
+          R.completeWire a False
+          R.finishHandler a (R.commandKey cmd) (Time 3)
+        st <- readTVarIO (R.runtimeFacts rt)
+        P.scoreValue (P.effectiveScore (Time 2) (R.closurePenalty (R.sessions st Map.! 0))) @?= 1
+        void (at 4 (os [2, 3]) (closure 2 [1] (missing [2, 3])))
+        works a >>= (@?= [L.Body (point 3)])
+        works b >>= (@?= [L.Job (point 2) 0])
+        void (at 5 (offers [(0, Time 0)] [4]) (closure 4 [1] (missing [4])))
+        works a >>= (@?= [L.Job (point 4) 0])
+        void (at 602 (os [5]) (closure 5 [1] (missing [5])))
+        works a >>= (@?= [L.Job (point 5) 0])
+    , testCase "body stalls and obsolete TXs block the peer without penalizing it" $
+        forM_ [False, True] $ \isBody -> do
+          rt <- new
+          a <- open rt 0
+          let out = if isBody then missing [1] else closure 1 [123] (missing [1])
+          void (plan rt (offers [(0, Time 0)] [1]) out)
+          cmd <- atomically $ R.takeRequest a
+          atomically (R.commitRequest a cmd True) >>= (@?= True)
+          atomically $ do
+            R.observeSend a (Time 0)
+            modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2) (const isBody))
+          st <- readTVarIO (R.runtimeFacts rt)
+          let session = R.sessions st Map.! 0
+          R.blocked session @?= True
+          R.closurePenalty session @?= P.emptyPenalty
     , testCase "an individually impossible job cannot block other work" $
         forM_ [32769, 500001] $ \size -> do
           rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
@@ -348,7 +388,7 @@ checkSequence steps = do
             again (Map.insert p c' clients) (Map.delete p sent) (removePeerFromOutstanding p after)
           Timeout -> do
             let later = addTime 2 now
-            atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads later)
+            atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads later (`workStillNeeded` after))
             loop rt later clients sent after more
           Reply -> case Map.findWithDefault [] p sent of
             [] -> again clients sent after
