@@ -7,6 +7,7 @@
 -- needs to run them.
 module Ouroboros.Consensus.Network.NodeToNode.LeiosFetch
   ( leiosFetchClient
+  , runLeiosFetchClient
   , leiosFetchMiniProtocol
   , leiosFetchServer
   , catchAndRethrow
@@ -14,7 +15,9 @@ module Ouroboros.Consensus.Network.NodeToNode.LeiosFetch
 
 import Cardano.Network.NodeToNode (addSafetyMargin)
 import Cardano.Network.PeerSelection (PeerTrustable)
-import Control.Tracer (Tracer, traceWith)
+import Control.DeepSeq (NFData)
+import Control.Monad.Class.MonadTimer.SI (MonadTimer)
+import Control.Tracer (Tracer, mkTracer, traceWith)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Foldable (toList)
@@ -22,6 +25,9 @@ import qualified Data.IntSet.NonEmpty as NEIntSet
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Vector.Strict as V
+import Network.Mux.Timeout (withTimeoutSerial)
+import Network.TypedProtocol.Codec (AnyMessage (..), Codec)
+import Network.TypedProtocol.Driver (runPipelinedPeerWithDriver)
 import Ouroboros.Consensus.Leios.Types
   ( EndorserBlock
   , LeiosPoint (..)
@@ -39,9 +45,9 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel (..)
-  , LeiosFetchPeer (..)
   , LeiosPeerLifetimeId
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
   ( ExnLeiosInvalidRequest (..)
   , LeiosFetchRequestHandler (..)
@@ -50,8 +56,10 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (TraceLeiosFetchServerEvent (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
-  ( Message (..)
+  ( LeiosFetch
+  , Message (..)
   , TxsBitmap
+  , timeLimitsLeiosFetch
   , txsBitmapToTxIndices
   )
 import Ouroboros.Consensus.Network.LeiosFetch
@@ -65,8 +73,17 @@ import Ouroboros.Consensus.Util.IOLike
   , IOLike
   , MonadCatch (..)
   , MonadThrow (..)
+  , atomically
+  , getMonotonicTime
   )
+import Ouroboros.Network.Channel (Channel)
 import Ouroboros.Network.ControlMessage (ControlMessageSTM)
+import Ouroboros.Network.Driver.Limits
+  ( DriverObservation (..)
+  , ProtocolSizeLimits (..)
+  , TraceSendRecv
+  , driverWithLimitsAndObservations
+  )
 import Ouroboros.Network.Mux
   ( DirectionalLimits (..)
   , MiniProtocol (..)
@@ -82,15 +99,47 @@ leiosFetchClient ::
   (IOLike m, Ord peer) =>
   LeiosFetchKernel m peer blk ->
   ControlMessageSTM m ->
-  LeiosPeerLifetimeId peer ->
-  LeiosFetchPeer m blk ->
+  R.Client m (LeiosPeerLifetimeId peer) ->
   LeiosFetchClientPeerPipelined LeiosPoint (Serialised EndorserBlock) LeiosTx m ()
-leiosFetchClient kernel controlMessageSTM lifetimeId peerVars =
+leiosFetchClient kernel controlMessageSTM client =
   toLeiosFetchClientPeerPipelined $
     leiosFetchClientPeerPipelined
       leiosFetchPipelineDepth
-      (awaitTerminate controlMessageSTM)
-      (nextLeiosFetchJob (lfkContext kernel) lifetimeId (lfpRequestsToSend peerVars))
+      (awaitTerminate client controlMessageSTM)
+      (nextLeiosFetchJob (lfkContext kernel) client)
+
+-- | Use the ordinary codec and driver limits. The observer distinguishes
+-- waiting on the channel from local decoding, including input left over
+-- from the preceding reply. The typed receiver settles replies in order.
+runLeiosFetchClient ::
+  forall m peer failure bytes.
+  (IOLike m, MonadTimer m, Ord peer, NFData failure, Show failure) =>
+  Tracer m (TraceSendRecv (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx)) ->
+  Codec (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) failure m bytes ->
+  ProtocolSizeLimits (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) bytes ->
+  R.Client m peer ->
+  Channel m bytes ->
+  LeiosFetchClientPeerPipelined LeiosPoint (Serialised EndorserBlock) LeiosTx m () ->
+  m ((), Maybe bytes)
+runLeiosFetchClient tracer codec sizes client channel peer =
+  withTimeoutSerial $ \timeoutFn ->
+    let driver =
+          driverWithLimitsAndObservations tracer observer timeoutFn codec sizes timeLimitsLeiosFetch channel
+     in runPipelinedPeerWithDriver driver peer
+ where
+  observer ::
+    Tracer m (DriverObservation (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) bytes)
+  observer = mkTracer $ \case
+    RecvStarting{} -> atomically $ R.decoding client True
+    RecvAwaiting -> atomically $ R.decoding client False
+    RecvChunk{} -> atomically $ R.decoding client True
+    RecvComplete trailing -> atomically $ R.completeWire client (maybe False ((> 0) . dataSize sizes) trailing)
+    RecvFailed{} -> pure () -- The registration bracket releases the FIFO.
+    SendReturned (AnyMessage msg) -> case msg of
+      MsgLeiosBlockRequest{} -> sent
+      MsgLeiosBlockTxsRequest{} -> sent
+      _ -> pure ()
+  sent = getMonotonicTime >>= atomically . R.observeSend client
 
 -- | The node's LeiosFetch server, which serves endorser blocks and their
 -- transactions from the LeiosDB, through the connection's own reader.
@@ -173,10 +222,8 @@ leiosFetchMiniProtocol run =
     , miniProtocolRun = run
     }
 
--- | The initiator's ingress queue must hold every reply the client may have
--- requested and not yet consumed: 'maxLeiosFetchIngressBytes' of payload.
--- The margin covers the framing around those bytes (see
--- 'Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type.byteLimitsLeiosFetch').
+-- | The initiator's existing allowance bounds all outstanding replies.
+-- Startup checks the configured credit against it including CBOR framing.
 leiosFetchProtocolLimits :: DirectionalLimits
 leiosFetchProtocolLimits =
   DirectionalLimits

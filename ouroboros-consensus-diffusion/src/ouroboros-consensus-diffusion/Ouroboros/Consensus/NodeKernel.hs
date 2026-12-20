@@ -131,7 +131,7 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   , SomeHeaderInFutureCheck
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (defaultLeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
   , LeiosPeerLifetimeId (..)
@@ -142,6 +142,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   , onForgedLeiosEb
   , pruneLeiosFetchToImmTip
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as LeiosFetch
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , ValidAnnouncement (..)
@@ -151,7 +152,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   ( LeiosNotifyPeerState
   , pruneLeiosNotifyPeerVotes
   )
-import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
 import Ouroboros.Consensus.Node.GSM (GsmNodeKernelArgs (..))
 import qualified Ouroboros.Consensus.Node.GSM as GSM
@@ -559,12 +559,12 @@ initNodeKernel
             , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
             }
     leiosWriter <- allocateWriter registry leiosDB
+    leiosFetchRuntime <- LeiosFetch.newRuntime defaultLeiosFetchStaticEnv
     leiosFetchKernel <-
-      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
+      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ->
         MkLeiosFetchClientContext
-          { lfcStaticEnv = defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes)
+          { lfcRuntime = leiosFetchRuntime
           , lfcOutstanding = outstanding
-          , lfcReady = ready
           , lfcTxCache = leiosTxCache
           , lfcWriter = leiosWriter
           , lfcNotify = emitLeiosAcquisition leiosAcquisitions

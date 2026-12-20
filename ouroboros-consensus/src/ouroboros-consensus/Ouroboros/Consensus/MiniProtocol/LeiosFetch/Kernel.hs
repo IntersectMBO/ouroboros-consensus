@@ -1,4 +1,3 @@
-{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -25,16 +24,13 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   , pruneLeiosFetchToImmTip
   ) where
 
-import Control.Monad (forM_, forever, unless, void, when)
+import Control.Monad (forM_, forever, unless, when)
+import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.Monad.Except (runExcept)
 import qualified Data.Foldable as F
 import Data.List.NonEmpty (NonEmpty)
-import qualified Data.Map.NonEmpty as NEMap
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
-import Data.Sequence (Seq)
-import qualified Data.Sequence as Seq
-import qualified Data.Sequence.NonEmpty as NESeq
 import Data.Void (Void)
 import Data.Word (Word64)
 import Ouroboros.Consensus.Block
@@ -90,19 +86,23 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
   , acquireForgedEb
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
-  ( LeiosFetchRequest
-  , LeiosOutstanding (..)
+  ( LeiosOutstanding (..)
   , OfferedHalves (..)
   , PeerOffer (..)
+  , PeerOffers
+  , assignRequests
+  , emptyPeerOffers
   , focusCertifiedEb
   , focusElectionIfUnfocused
   , initializeLeiosOutstanding
-  , leiosFetchLogicIteration
-  , pruneOffers
   , pruneOutstandingToImmTip
+  , prunePeerOffers
+  , recordOfferAt
   , recordReferencedPoint
   , removePeerFromOutstanding
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( AnnouncingHeader (..)
   , ValidAnnouncement (..)
@@ -127,17 +127,15 @@ import Ouroboros.Consensus.Util.IOLike
   , diffTime
   , getMonotonicTime
   , modifyMVar
+  , modifyMVarMasked
   , modifyMVar_
   , modifyTVar
   , newTQueueIO
   , readTQueue
   , readTVar
   , readTVarIO
-  , takeMVar
   , threadDelay
   , throwIO
-  , tryPutMVar
-  , uncheckedNewEmptyMVar
   , uncheckedNewMVar
   , uncheckedNewTVarM
   , writeTQueue
@@ -166,34 +164,20 @@ data LeiosFetchKernel m peer blk = MkLeiosFetchKernel
   -- 'enqueueLeiosAnnouncement'.
   }
 
--- | Identifies one registration of an upstream peer with the decision loop,
--- from when the first of its mini-protocols registers it until it is
--- unregistered; see 'withLeiosFetchPeer'. The decision loop's state is keyed
--- by it rather than by the peer, which the peer's later registrations share.
---
--- The peer alone would not do, even though connections whose mini-protocols
--- run at the same time have different @ConnectionId@s: that covers only the
--- mini-protocols' own threads. The LeiosDB writes asynchronously, so for each
--- reply a LeiosFetch client forks a thread that waits for the write and then
--- updates the decision loop's state for the peer, and that thread may outlive
--- the client. By then the peer may have registered again, after the mux
--- restarted its mini-protocols or after it reconnected with the same
--- @ConnectionId@, and the update would act on that registration instead.
+-- | All the connection's upstream mini-protocols share a registration.
+-- The first to leave unregisters it. A later cleanup from another protocol
+-- must leave a replacement's offers and reservations alone, even when the
+-- mux restarts with the same @ConnectionId@. See 'withLeiosFetchPeer'.
 data LeiosPeerLifetimeId peer = MkLeiosPeerLifetimeId !peer !Word64
   deriving (Eq, Ord, Show)
 
 -- | What the node's LeiosFetch state holds about one upstream peer.
 data LeiosFetchPeer m blk = MkLeiosFetchPeer
   { lfpIsBigLedgerPeer :: !IsBigLedgerPeer
-  -- ^ Fixed for the connection's lifetime. The decision logic fetches more
-  -- aggressively from a big-ledger peer.
-  , lfpOfferings :: !(StrictTVar m (Map.Map LeiosPoint PeerOffer))
-  -- ^ The peer's current offers, keyed by point. Written only by the
-  -- LeiosNotify and ChainSync clients, as the peer offers, and by the decision
-  -- loop and the pruner, as offers go dead.
-  , lfpRequestsToSend :: !(StrictTVar m (Seq LeiosFetchRequest))
-  -- ^ The requests the decision loop assigned to this peer that its LeiosFetch
-  -- client has not sent yet.
+  -- ^ Selects the connection's configured TX credit.
+  , lfpOfferings :: !(StrictTVar m PeerOffers)
+  -- ^ Both offer halves and the first closure time share the same lifetime.
+  -- The immutable-tip pruner drops them together.
   , lfpCertificationClaims :: !(StrictTVar m (Map.Map ElectionId EndorserBlockHash))
   -- ^ The endorser block the peer's ChainSync roll-forwards claim is certified,
   -- per election; see 'recordLeiosCertOffer'.
@@ -213,7 +197,6 @@ newLeiosFetchKernel ::
   StdGen ->
   -- | Everything of the clients' context but the state this creates.
   ( StrictMVar m (LeiosOutstanding (LeiosPeerLifetimeId peer)) ->
-    StrictMVar m () ->
     LeiosFetchClientContext m (LeiosPeerLifetimeId peer)
   ) ->
   m (LeiosFetchKernel m peer blk)
@@ -224,14 +207,13 @@ newLeiosFetchKernel chainDB leiosDb prng mkContext = do
   acquired <- withReader leiosDb $ \reader ->
     scanCompleteEbClosuresNotOlderThanSlot reader immTipSlot
   outstanding <- uncheckedNewMVar $ initializeLeiosOutstanding prng acquired immTipSlot
-  ready <- uncheckedNewEmptyMVar
   lfkPeers <- uncheckedNewTVarM Map.empty
   lfkNextLifetimeId <- uncheckedNewTVarM 0
   lfkPrunedSlot <- uncheckedNewTVarM immTipSlot
   lfkAnnouncements <- newTQueueIO
   pure
     MkLeiosFetchKernel
-      { lfkContext = mkContext outstanding ready
+      { lfkContext = mkContext outstanding
       , lfkPeers
       , lfkNextLifetimeId
       , lfkPrunedSlot
@@ -242,10 +224,9 @@ newLeiosFetchKernel chainDB leiosDb prng mkContext = do
 -- 'LeiosPeerLifetimeId' of its registration, registering it with the decision
 -- loop if no other mini-protocol of the peer has.
 --
--- There is no reference count: the first of the peer's mini-protocols to end
--- unregisters it, and cancels what it had in flight, so that other peers are
--- asked instead. Any of its mini-protocols still running keep their state, but
--- the decision loop no longer assigns them anything.
+-- The first mini-protocol to end unregisters the peer and releases its
+-- reservations. The decision loop can assign the work to other peers.
+-- Any remaining mini-protocols keep their state but get no new work.
 --
 -- A connection's mini-protocols find its registration by @peer@, so
 -- connections whose mini-protocols run at the same time must have different
@@ -265,8 +246,7 @@ withLeiosFetchPeer kernel peer isBig k = bracket register unregister (uncurry k)
   register = do
     fresh <-
       MkLeiosFetchPeer isBig
-        <$> uncheckedNewTVarM Map.empty
-        <*> uncheckedNewTVarM Seq.empty
+        <$> uncheckedNewTVarM emptyPeerOffers
         <*> uncheckedNewTVarM Map.empty
         <*> uncheckedNewTVarM GenesisPoint
     atomically $ do
@@ -283,19 +263,19 @@ withLeiosFetchPeer kernel peer isBig k = bracket register unregister (uncurry k)
           writeTVar lfkPeers (Map.insert lifetimeId fresh peers)
           pure (lifetimeId, fresh)
 
-  -- The decision loop reads the registered peers within the same critical
-  -- section in which it assigns requests, so it cannot assign this peer
-  -- anything after its requests are cancelled here. It then runs again, to ask
-  -- other peers for what this one had in flight.
-  unregister (lifetimeId, _) = do
-    modifyMVar_ (lfcOutstanding lfkContext) $ \outstanding -> do
-      atomically $ modifyTVar lfkPeers (Map.delete lifetimeId)
-      pure $! removePeerFromOutstanding lifetimeId outstanding
-    void $ tryPutMVar (lfcReady lfkContext) ()
+  -- Registration removal and assignment share the outstanding-state lock.
+  -- Once we release these picks, no new work can go to this registration.
+  unregister (lifetimeId, _) =
+    modifyMVarMasked (lfcOutstanding lfkContext) $ \outstanding -> do
+      atomically $ do
+        modifyTVar lfkPeers (Map.delete lifetimeId)
+        R.closePeer (lfcRuntime lfkContext) lifetimeId
+      pure (removePeerFromOutstanding lifetimeId outstanding, ())
 
--- | Record a peer's offer, which an earlier offer of the same point merges
--- with, unless the point is older than what has been pruned, and wake the
--- decision loop.
+-- | Merge an offer with the peer's previous offers for this point.
+-- Wake the decision loop only on a change. Ignore offers older than the
+-- pruning boundary. See 'recordOfferAt' for when the first closure time
+-- is recorded.
 recordLeiosOffer ::
   IOLike m =>
   LeiosFetchKernel m peer blk ->
@@ -304,11 +284,16 @@ recordLeiosOffer ::
   PeerOffer ->
   m ()
 recordLeiosOffer kernel MkLeiosFetchPeer{lfpOfferings} point offer = do
+  now <- getMonotonicTime
   atomically $ do
     prunedSlot <- readTVar (lfkPrunedSlot kernel)
-    unless (pointSlotNo point < prunedSlot) $
-      modifyTVar lfpOfferings (Map.insertWith (<>) point offer)
-  void $ tryPutMVar (lfcReady (lfkContext kernel)) ()
+    unless (pointSlotNo point < prunedSlot) $ do
+      offers <- readTVar lfpOfferings
+      case recordOfferAt now point offer offers of
+        Nothing -> pure ()
+        Just updated -> do
+          writeTVar lfpOfferings updated
+          W.notifyReadiness (R.runtimeReady (lfcRuntime (lfkContext kernel)))
 
 -- | Record the offer a peer makes by rolling forward a header that claims its
 -- block contains a Leios certificate: the endorser block the certificate
@@ -499,11 +484,9 @@ onNewLeiosAnnouncement kernel valid = do
           if tooOld || not introducesFocus
             then (outstanding, False)
             else (outstanding', True)
-  when changed $
-    void $
-      tryPutMVar lfcReady ()
+  when changed $ atomically $ W.notifyReadiness (R.runtimeReady lfcRuntime)
  where
-  MkLeiosFetchClientContext{lfcOutstanding, lfcReady} = lfkContext kernel
+  MkLeiosFetchClientContext{lfcOutstanding, lfcRuntime} = lfkContext kernel
   MkValidAnnouncement{announcingHeader = anc, announcementOnset} = valid
   announcement = ancAnnouncement anc
   elId = ancElectionId anc
@@ -524,28 +507,29 @@ onForgedLeiosEb ::
   m ()
 onForgedLeiosEb kernel anc = acquireForgedEb (lfkContext kernel) (ancElectionId anc)
 
--- | Each time something might give a peer something new to do, decide what to
--- request from every peer, at most every 20 ms.
+-- | Plan on new work or credit, or when the oldest reply at any peer
+-- might be late. Keep the minimum interval even under continuous arrivals.
 leiosFetchDecisionLoop ::
   forall m peer blk.
-  (IOLike m, Ord peer, LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
+  (IOLike m, SI.MonadTimer m, Ord peer, LedgerSupportsProtocol blk, HasHardForkHistory blk) =>
   TopLevelConfig blk ->
   ChainDB m blk ->
   BlockchainTime m ->
   LeiosFetchKernel m peer blk ->
   m Void
 leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
-  () <- takeMVar lfcReady
+  due <- R.nextDeadline <$> readTVarIO (R.runtimeFacts lfcRuntime)
+  W.waitForWakeup (R.runtimeReady lfcRuntime) due
   iterationStart <- getMonotonicTime
-  (requests, offerDrops, peersVars) <- modifyMVar lfcOutstanding $ \outstanding -> do
-    -- Read the live peers while holding the outstanding state, so that this
-    -- assigns nothing to a peer whose unregistering already cancelled its
-    -- requests: their replies would never arrive, and the requests would stay
-    -- outstanding forever.
-    (peersVars, offerings, currentSlot, immLedger) <- atomically $ do
-      peersVars <- readTVar lfkPeers
-      offerings <- traverse (readTVar . lfpOfferings) peersVars
-      (,,,) peersVars offerings <$> getCurrentSlot btime <*> ChainDB.getImmutableLedger chainDB
+  -- Keep the picks in step with reservations published to the clients.
+  -- The STM actions in this pass do not wait for the network or storage.
+  modifyMVarMasked lfcOutstanding $ \outstanding -> do
+    now <- getMonotonicTime
+    (offerings, currentSlot, immLedger) <- atomically $ do
+      peers <- readTVar lfkPeers
+      offerings <- traverse (readTVar . lfpOfferings) peers
+      modifyTVar (R.runtimeFacts lfcRuntime) (R.expireHeads now)
+      (,,) offerings <$> getCurrentSlot btime <*> ChainDB.getImmutableLedger chainDB
     let
       -- One forecast anchor for the whole pass: the immutable tip, which is
       -- also what the announcement validation a LeiosNotify offer rides on
@@ -578,37 +562,14 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
               SlotNo window =
                 minCertificationSlot slotLength llvAnnouncementPeriod llvVotePeriod llvDiffusionPeriod 0
           pure (slot, window)
-      (!outstanding', requests, offerDrops) =
-        leiosFetchLogicIteration
-          (lfcStaticEnv lfkContext)
-          forecastEbBounds
-          mbHorizon
-          offerings
-          (Map.map lfpIsBigLedgerPeer peersVars)
-          outstanding
-    pure (outstanding', (requests, offerDrops, peersVars))
-  atomically $ do
-    -- Prune what of the offers the decision found can no longer help.
-    forM_ (Map.toList offerDrops) $ \(peer, pruned) ->
-      forM_ (Map.lookup peer peersVars) $ \vars ->
-        modifyTVar (lfpOfferings vars) (pruneOffers (NEMap.toMap pruned))
-    -- Published after the lock is released, so a peer that unregistered
-    -- meanwhile still gets these, although unregistering cancelled their
-    -- accounting. That is harmless: a peer unregisters only when one of its
-    -- mini-protocols ends, which the diffusion layer answers by demoting or
-    -- closing its connection, and its LeiosFetch client takes nothing more from
-    -- its queue once told to terminate.
-    forM_ (Map.toList requests) $ \(peer, reqs) ->
-      forM_ (Map.lookup peer peersVars) $ \vars ->
-        modifyTVar (lfpRequestsToSend vars) (<> NESeq.toSeq reqs)
+    outstanding' <- assignRequests lfcRuntime now forecastEbBounds mbHorizon offerings outstanding
+    pure (outstanding', ())
   iterationEnd <- getMonotonicTime
-  threadDelay $ loopInterval - (iterationEnd `diffTime` iterationStart)
+  threadDelay $ max 0 (loopInterval - (iterationEnd `diffTime` iterationStart))
  where
   MkLeiosFetchKernel{lfkContext, lfkPeers} = kernel
-  MkLeiosFetchClientContext{lfcOutstanding, lfcReady} = lfkContext
+  MkLeiosFetchClientContext{lfcOutstanding, lfcRuntime} = lfkContext
 
-  -- An iteration took 2 ms at the 99th percentile on a 12 node devnet. Ten
-  -- times that is about a round trip within a continent.
   loopInterval :: DiffTime
   loopInterval = 0.02
 
@@ -632,9 +593,9 @@ leiosFetchCertificateFocuser consumeValidClaims kernel = forever $ do
   validClaims <- consumeValidClaims
   modifyMVar_ lfcOutstanding $ \outstanding ->
     pure $ F.foldl' focus outstanding validClaims
-  void $ tryPutMVar lfcReady ()
+  atomically $ W.notifyReadiness (R.runtimeReady lfcRuntime)
  where
-  MkLeiosFetchClientContext{lfcOutstanding, lfcReady} = lfkContext kernel
+  MkLeiosFetchClientContext{lfcOutstanding, lfcRuntime} = lfkContext kernel
 
   focus outstanding (claim, ann) =
     focusCertifiedEb
@@ -663,7 +624,7 @@ pruneLeiosFetchToImmTip kernel immTipSlot = do
     writeTVar lfkPrunedSlot immTipSlot
     peersVars <- readTVar lfkPeers
     forM_ peersVars $ \vars -> do
-      modifyTVar (lfpOfferings vars) (Map.dropWhileAntitone ((< immTipSlot) . pointSlotNo))
+      modifyTVar (lfpOfferings vars) (prunePeerOffers immTipSlot)
       modifyTVar
         (lfpCertificationClaims vars)
         (Map.dropWhileAntitone ((< immTipSlot) . electionSlot))

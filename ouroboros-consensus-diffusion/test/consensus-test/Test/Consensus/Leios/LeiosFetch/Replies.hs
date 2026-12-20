@@ -30,7 +30,6 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as BSL8
 import qualified Data.ByteString.Short as SBS
 import Data.Foldable (toList)
-import qualified Data.IntMap.NonEmpty as NEIntMap
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Map.Strict as Map
@@ -82,16 +81,16 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , LeiosBlockTxsRequest (..)
   , LeiosFetchRequest (..)
   , LeiosOutstanding (..)
-  , OfferedHalves (..)
-  , PeerOffer (..)
+  , PeerOffers (..)
+  , assignRequests
   , defaultLeiosFetchStaticEnv
   , emptyLeiosOutstanding
   , focusElectionIfUnfocused
-  , leiosFetchLogicIteration
   , pruneOutstandingToImmTip
   , recordReferencedPoint
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs (nullJobPool)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs (LeiosJobId (..), nullJobPool)
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( FetchArrivalBytes
   , TraceLeiosFetchClientEvent (..)
@@ -99,6 +98,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , fetchArrivalExtra
   , fetchArrivalGood
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Storage.LeiosDB
   ( LeiosDbHandle (..)
   , newLeiosDBInMemory
@@ -107,9 +107,9 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbWriter (..)
   , Promise (..)
   )
-import Ouroboros.Consensus.Util.IOLike (modifyMVar, modifyMVar_, readMVar, takeMVar)
+import Ouroboros.Consensus.Util.IOLike (modifyMVar, modifyMVar_, readMVar)
 import qualified Ouroboros.Consensus.Util.IOLike as IOLike
-import Ouroboros.Consensus.Util.NormalForm.StrictMVar (uncheckedNewEmptyMVar, uncheckedNewMVar)
+import Ouroboros.Consensus.Util.NormalForm.StrictMVar (uncheckedNewMVar)
 import System.Random (mkStdGen)
 import qualified System.Timeout as Timeout
 import Test.Tasty (TestTree, testGroup)
@@ -158,6 +158,8 @@ tests =
     , testCase
         "the client disconnects a peer whose body has the requested hash but does not decode, without writing it"
         test_undecodable
+    , testCase "a single job can straddle a mempool hit without shifting the write offsets" test_sparseJob
+    , testCase "a late TX copy skips storage but still pays the size and count checks" test_lateCopy
     , testCase "the client disconnects a peer that sends fewer transactions than requested" $
         test_wrongTxCount
     , testCase
@@ -256,16 +258,15 @@ newContextGated point gate = do
       focusElectionIfUnfocused (ElectionId slot electee) ebHash $
         recordReferencedPoint point SNothing $
           emptyLeiosOutstanding (mkStdGen 0) (SlotNo 0)
-  ready <- uncheckedNewEmptyMVar
+  runtime <- R.newRuntime defaultLeiosFetchStaticEnv
   notes <- newTVarIO []
   let note = \case
         AcquiredEb p _bodySize -> AcquiredBody p
         AcquiredEbTxs p -> AcquiredClosure p
   pure
     ( MkLeiosFetchClientContext
-        { lfcStaticEnv = defaultLeiosFetchStaticEnv maxBound
+        { lfcRuntime = runtime
         , lfcOutstanding = outstanding
-        , lfcReady = ready
         , lfcTxCache = txCache
         , lfcWriter = writer
         , lfcNotify = modifyTVar notes . (:) . note
@@ -364,30 +365,41 @@ test_partFromMempool = do
 closureRequest ::
   IOLike.IOLike m => LeiosFetchClientContext m Int -> LeiosPoint -> m LeiosBlockTxsRequest
 closureRequest ctx point = do
-  reqs <-
-    modifyMVar (lfcOutstanding ctx) $ \outstanding -> do
-      let (outstanding', decisions, _drops) =
-            leiosFetchLogicIteration
-              (lfcStaticEnv ctx)
-              (\_slot -> Right maxBound)
-              (Just (SlotNo 6, 10))
-              (Map.singleton peer (Map.singleton point (MkPeerOffer SNothing OfferedClosure)))
-              Map.empty
-              outstanding
-      pure (outstanding', [r | LeiosBlockTxsRequest r <- foldMap toList decisions])
+  reqs <- closureRequests ctx point
   case reqs of
     [req] -> pure req
     _ -> IOLike.throwIO $ userError $ "expected one request, got " <> show (length reqs)
+
+closureRequests ::
+  IOLike.IOLike m => LeiosFetchClientContext m Int -> LeiosPoint -> m [LeiosBlockTxsRequest]
+closureRequests ctx point = do
+  let rt = lfcRuntime ctx
+      offer = PeerOffers Map.empty (Map.singleton point (IOLike.Time 0))
+  client <- atomically $ R.openClient rt peer False (pure Nothing)
+  modifyMVar (lfcOutstanding ctx) $ \outstanding -> do
+    out <-
+      assignRequests
+        rt
+        (IOLike.Time 0)
+        (const (Right maxBound))
+        (Just (SlotNo 6, 10))
+        (Map.singleton peer offer)
+        outstanding
+    -- The tests below supply the reply directly to the handler.
+    commands <- atomically $ do
+      cmds <- IOLike.flushTQueue (R.clientQueue client)
+      cmds <$ R.closeClient client
+    pure (out, [r | R.Command _ (LeiosBlockTxsRequest r) _ <- commands])
 
 -- | An endorser block that misstates the sizes of its first two transactions,
 -- by amounts that cancel out, so that their job's count and total size check
 -- out. Its third transaction is too big to share their job.
 test_wrongSizedTxs :: Assertion
 test_wrongSizedTxs = do
-  let tx0 = MkLeiosTx (BS8.pack "tx zero")
-      tx1 = MkLeiosTx (BS8.pack "tx one")
-      tx2 = MkLeiosTx (BS8.replicate (64 * 1024) 'x')
-      eb = mkEndorserBlock [(hashLeiosTx tx0, 6), (hashLeiosTx tx1, 7), (hashLeiosTx tx2, 64 * 1024)]
+  let tx0 = MkLeiosTx (BS8.replicate 7000 'a')
+      tx1 = MkLeiosTx (BS8.replicate 6000 'b')
+      tx2 = MkLeiosTx (BS8.replicate 10000 'c')
+      eb = mkEndorserBlock [(hashLeiosTx tx0, 6000), (hashLeiosTx tx1, 7000), (hashLeiosTx tx2, 10000)]
       point = MkLeiosPoint (SlotNo 5) (endorserBlockHash eb)
   (ctx, notes) <- newContextAt point (pure ())
   processLeiosBlock
@@ -396,15 +408,13 @@ test_wrongSizedTxs = do
     (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
     (serialiseEndorserBlock eb)
   awaitNotes notes 1 >>= (@?= [AcquiredBody point])
-  MkLeiosBlockTxsRequest _point jobs <- closureRequest ctx point
-  NEIntMap.size jobs @?= 2
-  result <-
-    try $
-      processLeiosBlockTxs
-        ctx
-        peer
-        (MkLeiosBlockTxsRequest point (uncurry NEIntMap.singleton (NEIntMap.findMin jobs)))
-        (V.fromList [tx0, tx1])
+  reqs <- closureRequests ctx point
+  length reqs @?= 2
+  -- One job per request. Their send order is randomized.
+  first <- case [r | r@(MkLeiosBlockTxsRequest _ (MkLeiosJobId 0) _) <- reqs] of
+    [r] -> pure r
+    _ -> assertFailure "missing or duplicate first job"
+  result <- try $ processLeiosBlockTxs ctx peer first (V.fromList [tx0, tx1])
   case result of
     Left (ExnLeiosBlockTxsJobMismatch p _job JobCommitmentMismatch) -> p @?= point
     Left exn -> assertFailure $ "unexpected exception: " <> show exn
@@ -475,15 +485,12 @@ test_prunedWhileWriting = do
     )
     $ \client -> do
       awaitHeld 1
-      -- What 'processLeiosBlock' itself signals, so that what is left to await
-      -- is the body's settlement.
-      takeMVar (lfcReady ctx)
       modifyMVar_ (lfcOutstanding ctx) $ pure . pruneOutstandingToImmTip (SlotNo 6)
       modifyMVar_ (lfcOutstanding ctx) $
         pure . recordReferencedPoint newer SNothing
       release
       wait client
-  Timeout.timeout 5000000 (takeMVar (lfcReady ctx))
+  Timeout.timeout 5000000 (atomically $ W.awaitReadiness (R.runtimeReady (lfcRuntime ctx)))
     >>= maybe (assertFailure "timed out waiting for the body to settle") pure
   readTVarIO notes >>= (@?= [])
   outstanding <- readMVar (lfcOutstanding ctx)
@@ -657,6 +664,51 @@ test_undecodable = do
     Right () -> assertFailure "the client kept a peer that sent a body that does not decode"
   readTVarIO notes >>= (@?= [])
   readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+
+test_sparseJob :: Assertion
+test_sparseJob = do
+  let a = BS8.pack "first"
+      b = BS8.pack "already here"
+      c = BS8.pack "last"
+      eb = endorserBlockFromTxBytes (a :| [b, c])
+      p = MkLeiosPoint (SlotNo 5) (endorserBlockHash eb)
+  (base, notes) <- newContextAt p (pure ())
+  let writer = lfcWriter base
+      checkWrite pt txs = do
+        pt @?= p
+        txs @?= Map.fromList [(0, a), (2, c)]
+        writeTxs writer pt txs
+      ctx = (withMempool [MkLeiosTx b] base){lfcWriter = writer{writeTxs = checkWrite}}
+  processLeiosBlock
+    ctx
+    peer
+    (MkLeiosBlockRequest p (encodeEndorserBlockSize eb) maxBound)
+    (serialiseEndorserBlock eb)
+  req <- closureRequest ctx p
+  processLeiosBlockTxs ctx peer req (V.fromList [MkLeiosTx a, MkLeiosTx c])
+  awaitNotes notes 2 >>= (@?= [AcquiredBody p, AcquiredClosure p])
+
+test_lateCopy :: Assertion
+test_lateCopy = do
+  let (p, eb, txs) = fixture
+  (ctx, notes) <- newContext
+  processLeiosBlock
+    ctx
+    peer
+    (MkLeiosBlockRequest p (encodeEndorserBlockSize eb) maxBound)
+    (serialiseEndorserBlock eb)
+  req <- closureRequest ctx p
+  processLeiosBlockTxs ctx peer req (V.fromList txs)
+  let late = ctx{lfcWriter = (lfcWriter ctx){writeTxs = \_ _ -> error "wrote a redundant copy"}}
+      reply = processLeiosBlockTxs late otherPeer req . V.fromList
+  reply txs
+  try (reply []) >>= \case
+    Left ExnLeiosBlockTxsWrongCount{} -> pure ()
+    result -> assertFailure (show result)
+  try (reply (take 1 txs ++ [MkLeiosTx (BS8.pack "too long")])) >>= \case
+    Left (ExnLeiosBlockTxsJobMismatch _ _ JobBytesSizeMismatch) -> pure ()
+    result -> assertFailure (show result)
+  reverse <$> readTVarIO notes >>= (@?= [AcquiredBody p, AcquiredClosure p])
 
 test_wrongTxCount :: Assertion
 test_wrongTxCount = do

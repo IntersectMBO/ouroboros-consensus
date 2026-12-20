@@ -14,7 +14,6 @@ import Ouroboros.Consensus.Leios.Types (ElectionId (..), LeiosPoint (..))
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config as C
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
-import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request as Req
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
@@ -62,7 +61,7 @@ open rt peer = atomically $ R.openClient rt peer False (pure Nothing)
 plan :: RT -> Offers -> LeiosOutstanding Int -> IO (LeiosOutstanding Int)
 plan rt = assignRequests rt (Time 0) (const (Right maxBound)) (Just (100, 10))
 
-commands :: Client -> IO [Req.LeiosFetchRequest]
+commands :: Client -> IO [LeiosFetchRequest]
 commands client = atomically $ map R.commandRequest <$> flushTQueue (R.clientQueue client)
 
 works :: Client -> IO [L.Work LeiosPoint]
@@ -191,6 +190,24 @@ tests =
         expire 4
         void (plan rt os out')
         works c >>= (@?= [L.Job (point 1) 0])
+    , testCase "a TX hedge queued before recovery keeps its credit through dispatch" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        let os = offers [(0, Time 0), (1, Time 1)] [1]
+        out <- plan rt os (closure 1 [1000] (missing [1]))
+        cmd <- atomically $ R.takeRequest a
+        atomically (R.commitRequest a cmd True) >>= (@?= True)
+        atomically $ do
+          R.observeSend a (Time 0)
+          modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2))
+        void (plan rt os out)
+        hedge <- atomically $ R.takeRequest b
+        atomically $ R.completeWire a False
+        atomically (R.commitRequest b hedge True) >>= (@?= True)
+        st <- readTVarIO (R.runtimeFacts rt)
+        L.usage 0 (R.ledger st) @?= L.Usage 1000 0 1
+        L.usage 1 (R.ledger st) @?= L.Usage 1000 0 1
     , testCase "if the next job does not fit, defer smaller jobs until it has a source" $ do
         rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
         a <- open rt 0

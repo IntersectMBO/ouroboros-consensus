@@ -26,7 +26,6 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs
   , nullJobPool
   , allJobsCovered
   , lookupJob
-  , restrictToPending
   , pickLeastRequestedJobExcept
   , unpickJob
   , completeJob
@@ -125,8 +124,8 @@ data LeiosJobPool = UnsafeLeiosJobPool
 
 -- | Partition the missing txs into jobs, greedily in offset order: a job grows
 -- until adding the next tx would exceed @maxJobBytes@ or @maxJobTxCount@, but
--- always holds at least one tx (so an oversized tx would form a solo job, in
--- the unintended case of max tx size exceeding max job size).
+-- always holds at least one tx. A transaction larger than the target forms
+-- a solo job; independent protocol and peer-credit bounds still apply.
 --
 -- Each miss is its offset within the EB body mapped to its tx hash and its
 -- on-the-wire byte size. Each job's 'JobCommitment' is computed here via
@@ -158,7 +157,8 @@ mkJobPool maxJobBytes maxJobTxCount misses =
         grow (IntSet.insert off cur) (bytes + sz) (count + 1) (ref : refsRev) rest
     | otherwise = flush cur bytes refsRev : grow (IntSet.singleton off) sz 1 [ref] rest
 
--- | No unfinished jobs remain -- the EB's whole tx-closure has been fetched.
+-- | No unfinished jobs remain. A definitively invalid body also has
+-- an empty pool, so emptiness alone cannot establish acquisition.
 nullJobPool :: LeiosJobPool -> Bool
 nullJobPool = IntMap.null . jobs
 
@@ -174,26 +174,14 @@ lookupJob :: LeiosJobId -> LeiosJobPool -> Maybe LeiosJob
 lookupJob (MkLeiosJobId jid) pool =
   (\(MkLeiosJobState job _multiplicity) -> job) <$> IntMap.lookup jid (jobs pool)
 
--- | Restrict a map keyed by 'LeiosJobId' to the jobs still unfinished in the
--- pool, dropping entries for jobs already 'completeJob'd. Lets the tx-arrival
--- handler pick out, from a request's covered jobs, the ones we still need to
--- ingest (a redundant delivery of a completed job is dropped).
-restrictToPending :: IntMap a -> LeiosJobPool -> IntMap a
-restrictToPending m pool = m `IntMap.intersection` jobs pool
-
 -- | The pool with no jobs -- nothing left to fetch.
 emptyJobPool :: LeiosJobPool
 emptyJobPool = UnsafeLeiosJobPool IntMap.empty IntMap.empty
 
--- | Select a least-requested unfinished job (fewest in-flight requests; ties
--- broken uniformly at random via the supplied PRNG) whose id is /not/ in
--- @excluded@, record one more in-flight request for it, and return its id, its
--- bitfield, the updated pool, and the advanced PRNG. 'Nothing' if every
--- unfinished job is excluded (or the pool is empty), in which case the caller
--- keeps its own PRNG (nothing was drawn).
---
--- The caller passes the job ids this peer already has in flight for the EB, so a
--- peer is never asked for the same job twice.
+-- | Pick uniformly from the lowest multiplicity with an eligible job
+-- and increase its multiplicity by one. The caller excludes jobs covered
+-- by responsive sources and jobs already tried for this peer in this pass.
+-- If none remain, the caller keeps the existing pool and PRNG.
 pickLeastRequestedJobExcept ::
   StdGen -> IntSet -> LeiosJobPool -> Maybe (LeiosJobId, LeiosJob, LeiosJobPool, StdGen)
 pickLeastRequestedJobExcept prng excluded pool =
@@ -201,8 +189,9 @@ pickLeastRequestedJobExcept prng excluded pool =
     Nothing -> Nothing
     Just (m, diff) ->
       -- Draw a uniform index into the eligible bucket's non-excluded jobs.
-      -- 'Data.IntSet' has no indexed access, but a bucket holds at most the ~184
-      -- jobs of one EB, so indexing the ascending list is cheap.
+      -- 'Data.IntSet' has no indexed access, so this traverses the bucket's
+      -- ascending list. Smaller job targets can increase the number of jobs;
+      -- the EB's transaction count bounds it independently of the target.
       let (i, prng') = uniformR (0, IntSet.size diff - 1) prng
           jid = IntSet.toAscList diff !! i
        in case IntMap.alterF (bump1 m) jid (jobs pool) of
@@ -224,9 +213,6 @@ pickLeastRequestedJobExcept prng excluded pool =
   -- 'IntSet' difference. 'foldrWithKey' visits ascending keys and is lazy in the
   -- accumulator, so this stops at the first eligible bucket without materialising
   -- the bucket list.
-  --
-  -- TODO if we wanted to enforce a limit on the multiplicity of /each job/,
-  -- it'd be easy to do so here: only visit the lower-multiplicity buckets
   eligibleBucket =
     IntMap.foldrWithKey
       ( \m bucket rest ->
@@ -241,9 +227,8 @@ pickLeastRequestedJobExcept prng excluded pool =
   bump1 m (Just (MkLeiosJobState job _oldMultiplicity)) =
     (Just job, Just (MkLeiosJobState job (MkLeiosJobMultiplicity (m + 1))))
 
--- | Record one fewer in-flight request for a job (on disconnect). A no-op if the
--- job is no longer in the pool: a peer disconnecting after its response already
--- arrived and 'completeJob' removed the job hits the @Nothing@ branch below.
+-- | Undo a pick on disconnect or when discarding an unsent request.
+-- A job completed at another peer has already left the pool.
 unpickJob :: LeiosJobId -> LeiosJobPool -> LeiosJobPool
 unpickJob (MkLeiosJobId jid) pool =
   case IntMap.alterF decrement1 jid (jobs pool) of
