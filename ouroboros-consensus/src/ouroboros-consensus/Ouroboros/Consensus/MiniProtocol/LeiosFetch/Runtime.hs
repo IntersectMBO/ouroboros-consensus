@@ -1,5 +1,4 @@
 {-# LANGUAGE BangPatterns #-}
-{-# LANGUAGE NamedFieldPuns #-}
 
 -- | The decision loop reserves credit and assigns work. Each client advances
 -- its own FIFO. Both use the same STM snapshot, including reservations that

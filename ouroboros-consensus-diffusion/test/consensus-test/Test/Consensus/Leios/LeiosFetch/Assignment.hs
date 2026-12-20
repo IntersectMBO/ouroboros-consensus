@@ -139,6 +139,22 @@ tests =
         let wrong = PeerOffers (Map.singleton (point 1) (1000, SNothing)) (Map.singleton (point 2) (Time 0))
         void (plan rt (Map.singleton 0 wrong) (closure 1 [1000] (missing [1, 2])))
         works a >>= (@?= [])
+    , testCase "find the sole useful body and closure peers among offers for completed points" $ do
+        rt <- new
+        peers <- mapM (open rt) [0, 1, 2]
+        let book bs cs =
+              PeerOffers
+                (Map.fromList [(point n, (1000, SNothing)) | n <- bs])
+                (Map.fromList [(point n, Time 0) | n <- cs])
+            os =
+              Map.fromList
+                [ (0, book [1, 2] [1, 3])
+                , (1, book [1, 3] [1])
+                , (2, book [1] [1, 2])
+                ]
+            out = closure 1 [] (closure 2 [5000] (missing [1, 2, 3]))
+        void (plan rt os out)
+        mapM works peers >>= (@?= [[], [L.Body (point 3)], [L.Job (point 2) 0]])
     , testCase "only one healthy source per body and job, even on a repeated pass" $ do
         rt <- new
         a <- open rt 0

@@ -752,13 +752,18 @@ assignRequests ::
 assignRequests rt now forecast horizon offers outstanding = do
   facts <- atomically $ readTVar (R.runtimeFacts rt)
   let responsive = Map.filter (not . R.blocked) (R.sessions facts)
-      live = Map.intersection responsive offers
-      clients = Map.mapWithKey (R.clientFor rt) live
+      available = Map.intersection offers responsive
+      (bodyPoints, bodyPeers) = offered available bodyOffers wantBodies
+      (txPoints, txPeers) = offered available closureOffers wantTxs
+      bodyClients = Map.mapWithKey (R.clientFor rt) (Map.intersection responsive bodyPeers)
       ranked =
-        Map.intersectionWith
-          (\session client -> (P.effectiveScore now (R.closurePenalty session), client))
-          live
-          clients
+        Map.mapWithKey
+          (\peer session -> (P.effectiveScore now (R.closurePenalty session), R.clientFor rt peer session))
+          (Map.intersection responsive txPeers)
+      candidates = Map.union bodyPoints txPoints
+      points = certified ++ recent ++ old
+      (certified, recent, old) =
+        fetchPriorityTiers horizon (focusedCandidates (elFocus outstanding) candidates)
       -- The loop alone marks peers blocked. A healthy source cannot become
       -- blocked during this pass. A blocked one can recover, so admission
       -- still checks the live owners before queuing a hedge.
@@ -766,7 +771,7 @@ assignRequests rt now forecast horizon offers outstanding = do
         Map.unionsWith NEIntSet.union $
           Map.elems $
             Map.intersection (requestedJobsPerPeer outstanding) responsive
-  (out, sources) <- foldM (visit covered) (outstanding, Sources clients ranked Map.empty) points
+  (out, sources) <- foldM (visit covered) (outstanding, Sources bodyClients ranked Map.empty) points
   -- A later source may have taken a job that stopped an earlier one.
   -- Give the earlier source a chance to use its remaining credit.
   unless (Map.null (waiting sources)) $ atomically $ do
@@ -775,20 +780,24 @@ assignRequests rt now forecast horizon offers outstanding = do
       W.notifyReadiness (R.runtimeReady rt)
   pure out
  where
-  -- Remove a point from the search as soon as any peer offers
-  -- the half we need. Ranking below still considers all its sources.
-  offered part requested =
-    Map.difference requested $
-      Map.foldl' (\missing book -> Map.difference missing (part book)) requested offers
+  -- Skip a peer for this whole pass if it offers only completed points
+  -- or the wrong half. Once the last relevant peer runs out of credit
+  -- we can skip ranking sources for all remaining points of that kind.
+  offered available part requested = (points, relevant)
+   where
+    relevant = Map.filter (not . Map.disjoint requested . part) available
+    -- Remove a point from the search as soon as any peer offers it.
+    -- Ranking below still considers all its sources.
+    points
+      | Map.null relevant = Map.empty
+      | otherwise =
+          Map.difference requested $
+            Map.foldl' (\missing book -> Map.difference missing (part book)) requested relevant
   (wantBodies, wantTxs) = Map.partition isBody (Map.filter unfinished (ebState outstanding))
   isBody (MkEbState _ NoBody) = True
   isBody _ = False
   unfinished (MkEbState _ (BodyAcquired pool)) = not (Jobs.nullJobPool pool)
   unfinished _ = True
-  candidates = Map.union (offered bodyOffers wantBodies) (offered closureOffers wantTxs)
-  points = certified ++ recent ++ old
-  (certified, recent, old) =
-    fetchPriorityTiers horizon (focusedCandidates (elFocus outstanding) candidates)
 
   visit _ state@(_, sources) (point, NoBody) =
     offerBody point state (Map.toAscList (bodies sources))
