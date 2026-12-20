@@ -3,10 +3,11 @@ module Test.Consensus.Leios.LeiosFetch.Assignment (tests) where
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
 import Cardano.Ledger.Keys (KeyHash (..))
 import Cardano.Slotting.Slot (SlotNo (..))
-import Control.Monad (forM_, void)
+import Control.Monad (forM, forM_, void)
 import qualified Data.ByteString.Short as SBS
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
+import qualified Data.IntSet.NonEmpty as NEIntSet
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Word (Word32, Word64)
@@ -21,6 +22,7 @@ import Ouroboros.Consensus.Util.IOLike
 import System.Random (mkStdGen)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
+import qualified Test.Tasty.QuickCheck as QC
 
 type RT = R.Runtime IO Int
 type Client = R.Client IO Int
@@ -74,7 +76,15 @@ tests :: TestTree
 tests =
   testGroup
     "progressive assignment"
-    [ testCase "first closure time survives a later body, repeats and a certificate" $ do
+    [ QC.testProperty "mixed dispatch, discards, stalls, replies and disconnects preserve job counts" $
+        QC.forAllShrink
+          ( QC.vectorOf
+              48
+              ((,) <$> QC.chooseInt (0, 3) <*> QC.elements [Send, Send, Drop, Reply, Reply, Timeout, Restart])
+          )
+          (QC.shrinkList (const []))
+          (QC.ioProperty . checkSequence)
+    , testCase "first closure time survives a later body, repeats and a certificate" $ do
         let body = MkPeerOffer SNothing (OfferedBody 1000)
             txs = MkPeerOffer SNothing OfferedClosure
             cert = MkPeerOffer (SJust maxBound) (OfferedBodyAndClosure 1000)
@@ -229,3 +239,107 @@ tests =
           void (plan rt (offers [(0, Time 0)] slots) (closure 90 [size] $ closure 91 [1024] (missing slots)))
           works a >>= (@?= [L.Job (point 91) 0])
     ]
+
+data Step = Send | Drop | Reply | Timeout | Restart
+  deriving (Eq, Show)
+
+-- | The oracle is just the list of requests still in the client queues
+-- or handed to the wire. Include redundant copies after one peer wins.
+checkSequence :: [(Int, Step)] -> Assertion
+checkSequence steps = do
+  rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
+  clients <- traverse (open rt) (Map.fromList [(p, p) | p <- peers])
+  loop rt (Time 0) clients Map.empty initial steps
+ where
+  peers = [0 .. 3]
+  slots = [90 .. 93]
+  os = offers [(p, Time 0) | p <- peers] slots
+  initial = foldr (`closure` replicate 5 12000) (missing slots) slots
+
+  loop ::
+    RT ->
+    Time ->
+    Map.Map Int Client ->
+    Map.Map Int [R.Command Int] ->
+    LeiosOutstanding Int ->
+    [(Int, Step)] ->
+    Assertion
+  loop rt now clients sent before rest = do
+    old <- readTVarIO (R.runtimeFacts rt)
+    after <- assignRequests rt now (const (Right maxBound)) Nothing os before
+    st <- readTVarIO (R.runtimeFacts rt)
+    -- One extra copy at most, and only if every prior owner is stuck.
+    let added = Map.difference (L.leases (R.ledger st)) (L.leases (R.ledger old))
+        newWork = map L.leaseWork (Map.elems added)
+    length newWork @?= Map.size (Map.fromList [(w, ()) | w <- newWork])
+    forM_ newWork $ \work ->
+      forM_ (L.ownersOf work (R.ledger old)) $ \owner ->
+        R.blocked (R.sessions old Map.! owner) @?= True
+    queued <- atomically $ forM clients $ \client -> do
+      let q = R.clientQueue client
+      cmds <- flushTQueue q
+      mapM_ (writeTQueue q) cmds
+      pure cmds
+    let allRequests = [(p, cmd) | (p, cmds) <- Map.toList (Map.unionWith (++) sent queued), cmd <- cmds]
+        expected =
+          Map.fromListWith
+            (Map.unionWith NEIntSet.union)
+            [ (p, Map.singleton pt (NEIntSet.singleton jid))
+            | (p, cmd) <- allRequests
+            , L.Job pt jid <- [R.workOf (R.commandRequest cmd)]
+            ]
+    requestedJobsPerPeer after @?= expected
+    L.leases (R.ledger st)
+      @?= Map.fromList
+        [(R.commandKey cmd, L.Lease (R.workOf (R.commandRequest cmd)) 12000) | (_, cmd) <- allRequests]
+    forM_ (Map.toList (ebState after)) $ \(pt, MkEbState _ progress) -> case progress of
+      NoBody -> assertFailure "body disappeared"
+      BodyAcquired pool -> do
+        Jobs.hasExactReverseIndex pool @?= True
+        let holders jid =
+              [ p
+              | (p, byPoint) <- Map.toList expected
+              , Just ids <- [Map.lookup pt byPoint]
+              , NEIntSet.member jid ids
+              ]
+        forM_ (IntMap.toList (Jobs.jobMultiplicities pool)) $ \(jid, n) ->
+          n @?= length (holders jid)
+    case rest of
+      [] -> pure ()
+      (p, step) : more -> do
+        let c = clients Map.! p
+            again cs ss out = loop rt now cs ss out more
+        case step of
+          Restart -> do
+            atomically (R.closeClient c) >>= (@?= True)
+            c' <- open rt p
+            again (Map.insert p c' clients) (Map.delete p sent) (removePeerFromOutstanding p after)
+          Timeout -> do
+            let later = addTime 2 now
+            atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads later)
+            loop rt later clients sent after more
+          Reply -> case Map.findWithDefault [] p sent of
+            [] -> again clients sent after
+            cmd : cmds -> do
+              atomically $ do
+                R.completeWire c False
+                R.finishHandler c (R.commandKey cmd) now
+              case R.commandRequest cmd of
+                LeiosBlockTxsRequest txs ->
+                  again clients (Map.insert p cmds sent) (completeTxRequest p txs after)
+                _ -> assertFailure "unexpected body request"
+          _ -> do
+            popped <- atomically $ (Just <$> R.takeRequest c) `orElse` pure Nothing
+            case popped of
+              Nothing -> again clients sent after
+              Just cmd -> do
+                ok <-
+                  atomically $
+                    R.commitRequest c cmd (step == Send && workStillNeeded (R.workOf (R.commandRequest cmd)) after)
+                if ok
+                  then do
+                    atomically $ R.observeSend c now
+                    again clients (Map.insertWith (flip (++)) p [cmd] sent) after
+                  else case R.commandRequest cmd of
+                    LeiosBlockTxsRequest txs -> again clients sent (unpickTxRequest p txs after)
+                    _ -> assertFailure "unexpected body request"

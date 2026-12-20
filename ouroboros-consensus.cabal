@@ -1633,6 +1633,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.LeiosFetch.Runtime
     Test.Consensus.Leios.LeiosFetch.Timing
     Test.Consensus.Leios.LeiosFetch.Wait
+    Test.Consensus.Leios.LeiosFetch.Wire
     Test.Consensus.Leios.LeiosNotify
     Test.Consensus.Leios.LeiosNotify.Codec
     Test.Consensus.Leios.LeiosNotify.Node

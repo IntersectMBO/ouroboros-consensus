@@ -12,6 +12,7 @@ import qualified Test.Consensus.Leios.LeiosFetch.RequestState as RequestState
 import qualified Test.Consensus.Leios.LeiosFetch.Runtime as Runtime
 import qualified Test.Consensus.Leios.LeiosFetch.Timing as Timing
 import qualified Test.Consensus.Leios.LeiosFetch.Wait as Wait
+import qualified Test.Consensus.Leios.LeiosFetch.Wire as Wire
 import Test.Tasty
 
 tests :: TestTree
@@ -27,5 +28,6 @@ tests =
     , Wait.tests
     , Runtime.tests
     , Assignment.tests
+    , Wire.tests
     , Node.tests
     ]
