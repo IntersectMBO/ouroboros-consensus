@@ -918,6 +918,7 @@ test-suite consensus-test
     sop-extras,
     strict-sop-core,
     tasty,
+    tasty-bench,
     tasty-hunit,
     tasty-quickcheck,
     time,
