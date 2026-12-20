@@ -2,6 +2,7 @@
 -- as the node runs them.
 module Test.Consensus.Leios.LeiosFetch (tests) where
 
+import qualified Test.Consensus.Leios.LeiosFetch.Assignment as Assignment
 import qualified Test.Consensus.Leios.LeiosFetch.Client as Client
 import qualified Test.Consensus.Leios.LeiosFetch.Codec as Codec
 import qualified Test.Consensus.Leios.LeiosFetch.Decision as Decision
@@ -25,5 +26,6 @@ tests =
     , Timing.tests
     , Wait.tests
     , Runtime.tests
+    , Assignment.tests
     , Node.tests
     ]

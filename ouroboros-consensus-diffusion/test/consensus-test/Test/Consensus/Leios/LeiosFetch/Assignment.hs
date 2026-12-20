@@ -1,0 +1,214 @@
+module Test.Consensus.Leios.LeiosFetch.Assignment (tests) where
+
+import Cardano.Crypto.Hash (Hash (UnsafeHash))
+import Cardano.Ledger.Keys (KeyHash (..))
+import Cardano.Slotting.Slot (SlotNo (..))
+import Control.Monad (forM_, void)
+import qualified Data.ByteString.Short as SBS
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.IntSet as IntSet
+import qualified Data.Map.Strict as Map
+import Data.Maybe.Strict (StrictMaybe (..))
+import Data.Word (Word32, Word64)
+import Ouroboros.Consensus.Leios.Types (ElectionId (..), LeiosPoint (..))
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config as C
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request as Req
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
+import Ouroboros.Consensus.Util.IOLike
+import System.Random (mkStdGen)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit
+
+type RT = R.Runtime IO Int
+type Client = R.Client IO Int
+type Offers = Map.Map Int PeerOffers
+
+point :: Word64 -> LeiosPoint
+point n = MkLeiosPoint (SlotNo n) (UnsafeHash (SBS.replicate 32 (fromIntegral n)))
+
+focus :: Bool -> LeiosPoint -> LeiosOutstanding Int -> LeiosOutstanding Int
+focus certified p =
+  choose (ElectionId (pointSlotNo p) (KeyHash (UnsafeHash (SBS.replicate 28 0)))) (pointEbHash p)
+    . recordReferencedPoint p SNothing
+ where
+  choose = if certified then focusCertifiedEb else focusElectionIfUnfocused
+
+missing :: [Word64] -> LeiosOutstanding Int
+missing = foldr (focus False . point) (emptyLeiosOutstanding (mkStdGen 0) 0)
+
+closure :: Word64 -> [Word32] -> LeiosOutstanding Int -> LeiosOutstanding Int
+closure n sizes =
+  acquireEbBody (point n) $
+    Jobs.mkJobPool 20000 20000 $
+      IntMap.fromList
+        [(i, (UnsafeHash (SBS.replicate 32 (fromIntegral i)), size)) | (i, size) <- zip [0 ..] sizes]
+
+offers :: [(Int, Time)] -> [Word64] -> Offers
+offers peers slots =
+  Map.fromList
+    [ (peer, PeerOffers (entries (1000, SNothing)) (entries time))
+    | (peer, time) <- peers
+    ]
+ where
+  entries v = Map.fromList [(point n, v) | n <- slots]
+
+open :: RT -> Int -> IO Client
+open rt peer = atomically $ R.openClient rt peer False (pure Nothing)
+
+plan :: RT -> Offers -> LeiosOutstanding Int -> IO (LeiosOutstanding Int)
+plan rt = assignRequests rt (Time 0) (const (Right maxBound)) (Just (100, 10))
+
+commands :: Client -> IO [Req.LeiosFetchRequest]
+commands client = atomically $ map R.commandRequest <$> flushTQueue (R.clientQueue client)
+
+works :: Client -> IO [L.Work LeiosPoint]
+works client = map R.workOf <$> commands client
+
+new :: IO RT
+new = R.newRuntime C.defaultLeiosFetchStaticEnv
+
+tests :: TestTree
+tests =
+  testGroup
+    "progressive assignment"
+    [ testCase "first closure time survives a later body, repeats and a certificate" $ do
+        let body = MkPeerOffer SNothing (OfferedBody 1000)
+            txs = MkPeerOffer SNothing OfferedClosure
+            cert = MkPeerOffer (SJust maxBound) (OfferedBodyAndClosure 1000)
+            p = point 1
+            add old (t, o) = maybe old id (recordOfferAt (Time t) p o old)
+            note = foldl add emptyPeerOffers
+            bodies bounds = Map.singleton p (1000, bounds)
+        note [(0, body)] @?= PeerOffers (bodies SNothing) Map.empty
+        note [(0, body), (1, txs), (2, cert), (3, body)]
+          @?= PeerOffers (bodies (SJust maxBound)) (Map.singleton p (Time 1))
+        note [(0, txs), (1, body), (2, txs)] @?= PeerOffers (bodies SNothing) (Map.singleton p (Time 0))
+        recordOfferAt (Time 2) p body (note [(1, cert)]) @?= Nothing
+    , testCase "pruning drops both halves strictly before the immutable slot" $ do
+        let book slots = offers [(0, Time 0)] slots Map.! 0
+        prunePeerOffers 2 (book [1, 2, 3]) @?= book [2, 3]
+    , testCase "a body offer cannot serve TXs and a closure offer cannot serve a body" $ do
+        rt <- new
+        a <- open rt 0
+        let wrong = PeerOffers (Map.singleton (point 1) (1000, SNothing)) (Map.singleton (point 2) (Time 0))
+        void (plan rt (Map.singleton 0 wrong) (closure 1 [1000] (missing [1, 2])))
+        works a >>= (@?= [])
+    , testCase "only one healthy source per body and job, even on a repeated pass" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        let os = offers [(0, Time 2), (1, Time 1)] [1, 2]
+        out <- plan rt os (closure 1 [123] (missing [1, 2]))
+        void (plan rt os out)
+        works a >>= (@?= [L.Body (point 2)])
+        works b >>= (@?= [L.Job (point 1) 0])
+    , testCase "saturate 25 independent peers with 14 consecutive reservations each" $ do
+        rt <- new
+        let peers = [0 .. 24]
+            slot p = fromIntegral p + 1
+            slots = map slot peers
+            os = Map.unions [offers [(p, Time 0)] [slot p] | p <- peers]
+            sizes = replicate 26 10000 ++ [2144]
+            out = foldr (`closure` sizes) (missing slots) slots
+        mapM_ (open rt) peers
+        out' <- plan rt os out
+        void (plan rt os out')
+        st <- readTVarIO (R.runtimeFacts rt)
+        Map.size (L.leases (R.ledger st)) @?= 350
+        forM_ peers $ \p -> do
+          L.usage p (R.ledger st) @?= L.Usage 262144 0 14
+          R.nextOrdinal (R.sessions st Map.! p) @?= 14
+    , testCase "ordinary and big-ledger peers use their own TX limits" $ do
+        let cfg =
+              C.defaultLeiosFetchStaticEnv
+                { C.maxRequestedBytesSizePerPeer = 32768
+                , C.maxRequestedBytesSizePerBigLedgerPeer = 65536
+                }
+        rt <- R.newRuntime cfg
+        _ <- open rt 0
+        _ <- atomically $ R.openClient rt 1 True (pure Nothing)
+        let pool = closure 1 (replicate 7 16000) (missing [1])
+        void (plan rt (offers [(0, Time 0), (1, Time 1)] [1]) pool)
+        st <- readTVarIO (R.runtimeFacts rt)
+        L.usage 0 (R.ledger st) @?= L.Usage 32000 0 2
+        L.usage 1 (R.ledger st) @?= L.Usage 64000 0 4
+    , testCase "a withheld or completed closure consumes no credit" $ do
+        rt <- new
+        a <- open rt 0
+        let out = closure 1 [123] $ closure 2 [] (missing [1, 2, 3])
+        void (plan rt (offers [(0, Time 0)] [2]) out)
+        works a >>= (@?= [])
+    , testCase "oldest certified bodies win the last two body slots" $ do
+        rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxBodiesPerPeer = 2}
+        a <- open rt 0
+        let slots = [1, 2, 90, 95]
+            out = focus True (point 2) $ focus True (point 1) (missing slots)
+        void (plan rt (offers [(0, Time 0)] slots) out)
+        works a >>= (@?= [L.Body (point 1), L.Body (point 2)])
+    , testCase "a certified closure takes priority, TX pressure still leaves body slots" $ do
+        rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
+        a <- open rt 0
+        let slots = [1, 95, 96]
+            out = closure 1 [32768] $ closure 95 [1024] $ focus True (point 1) (missing slots)
+        void (plan rt (offers [(0, Time 0)] slots) out)
+        works a >>= (@?= [L.Job (point 1) 0, L.Body (point 96)])
+    , testCase "body pressure leaves TX credit, a job larger than the target stays whole" $ do
+        rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxBodiesPerPeer = 1}
+        a <- open rt 0
+        let slots = [90, 91, 92]
+        void (plan rt (offers [(0, Time 0)] slots) (closure 92 [23000, 12000, 8000] (missing slots)))
+        reqs <- commands a
+        length reqs @?= 3
+        let jobs = [i | r <- reqs, L.Job _ i <- [R.workOf r]]
+        IntSet.fromList jobs @?= IntSet.fromList [0, 1]
+        st <- readTVarIO (R.runtimeFacts rt)
+        L.usage 0 (R.ledger st) @?= L.Usage 43000 1 3
+    , testCase "after a stall, use a second source, then a third only if both stall" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        c <- open rt 2
+        let os = offers [(0, Time 0), (1, Time 0), (2, Time 0)] [1]
+            dispatch peer t = do
+              ok <- atomically $ do
+                cmd <- R.takeRequest peer
+                result <- R.commitRequest peer cmd True
+                R.observeSend peer (Time t)
+                pure result
+              assertBool "dispatch" ok
+            expire t = atomically $ modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time t))
+        out <- plan rt os (closure 1 [1000] (missing [1]))
+        dispatch a 0
+        expire 2
+        out' <- plan rt os out
+        dispatch b 2
+        void (plan rt os out')
+        works c >>= (@?= [])
+        expire 4
+        void (plan rt os out')
+        works c >>= (@?= [L.Job (point 1) 0])
+    , testCase "if the next job does not fit, defer smaller jobs until it has a source" $ do
+        rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
+        a <- open rt 0
+        b <- open rt 1
+        let slots = [90, 91, 92]
+            os = offers [(0, Time 0), (1, Time 1)] slots
+            out = closure 90 [20000] $ closure 91 [15000] $ closure 92 [1024] (missing slots)
+        atomically $ W.awaitReadiness (R.runtimeReady rt)
+        void (plan rt os out)
+        works a >>= (@?= [L.Job (point 90) 0])
+        works b >>= (@?= [L.Job (point 91) 0, L.Job (point 92) 0])
+        ready <- atomically $ (True <$ W.awaitReadiness (R.runtimeReady rt)) `orElse` pure False
+        assertBool "revisit remaining credit" ready
+    , testCase "an individually impossible job cannot block other work" $
+        forM_ [32769, 500001] $ \size -> do
+          rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
+          a <- open rt 0
+          let slots = [90, 91]
+          void (plan rt (offers [(0, Time 0)] slots) (closure 90 [size] $ closure 91 [1024] (missing slots)))
+          works a >>= (@?= [L.Job (point 91) 0])
+    ]

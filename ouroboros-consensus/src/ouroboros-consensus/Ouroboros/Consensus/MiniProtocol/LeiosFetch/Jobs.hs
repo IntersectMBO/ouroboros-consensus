@@ -24,6 +24,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs
   , mkJobPool
   , emptyJobPool
   , nullJobPool
+  , allJobsCovered
   , lookupJob
   , restrictToPending
   , pickLeastRequestedJobExcept
@@ -160,6 +161,13 @@ mkJobPool maxJobBytes maxJobTxCount misses =
 -- | No unfinished jobs remain -- the EB's whole tx-closure has been fetched.
 nullJobPool :: LeiosJobPool -> Bool
 nullJobPool = IntMap.null . jobs
+
+-- | Another source is unnecessary if every unfinished job already
+-- has a responsive source. A completed job can still have copies in flight,
+-- so comparing the sizes of the sets would be insufficient.
+allJobsCovered :: IntSet -> LeiosJobPool -> Bool
+allJobsCovered covered =
+  IntMap.foldrWithKey (\i _ rest -> IntSet.member i covered && rest) True . jobs
 
 -- | The bitfield of an unfinished job, if it is still in the pool.
 lookupJob :: LeiosJobId -> LeiosJobPool -> Maybe LeiosJob

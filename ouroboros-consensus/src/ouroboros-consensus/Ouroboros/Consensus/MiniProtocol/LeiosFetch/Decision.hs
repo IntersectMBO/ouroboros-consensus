@@ -13,6 +13,13 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
     -- * Offers
   , OfferedHalves (..)
   , PeerOffer (..)
+  , PeerOffers (..)
+  , emptyPeerOffers
+  , prunePeerOffers
+  , recordOfferAt
+  , workStillNeeded
+  , assignRequests
+  , orderedClosureSources
   , OfferPrune (..)
   , pruneOffers
 
@@ -51,6 +58,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   ) where
 
 import Cardano.Slotting.Slot (SlotNo (..))
+import Control.Monad (foldM, unless, when)
 import qualified Data.Foldable as F
 import Data.IntMap.NonEmpty (NEIntMap)
 import qualified Data.IntMap.NonEmpty as NEIntMap
@@ -64,6 +72,7 @@ import Data.Map.NonEmpty (NEMap)
 import qualified Data.Map.NonEmpty as NEMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Ord (Down (..))
 import Data.Sequence (Seq)
@@ -88,7 +97,12 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   )
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request as Req
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (maxLeiosTxsRequestBytesSize)
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
+import Ouroboros.Consensus.Util.IOLike (IOLike, Time, atomically, readTVar)
 import Ouroboros.Network.PeerSelection.LedgerPeers.Type (IsBigLedgerPeer (..))
 import System.Random (StdGen)
 
@@ -1215,3 +1229,229 @@ batchTxsRequests env point (j0 :| rest0) =
   go seed accRev curBytes (j : rest)
     | curBytes + jobBytes j > cap = flush seed accRev : go j [] (jobBytes j) rest
     | otherwise = go seed (j : accRev) (curBytes + jobBytes j) rest
+
+{-------------------------------------------------------------------------------
+  Progressive assignment
+-------------------------------------------------------------------------------}
+
+-- | Index each half by point so the decision loop can skip points for
+-- which nobody offers the missing half. An early body offer says nothing
+-- about when the peer can serve its closure.
+data PeerOffers = PeerOffers
+  { bodyOffers :: !(Map LeiosPoint (BytesSize, StrictMaybe (LeiosEbByteSizes SizeLimit)))
+  , closureOffers :: !(Map LeiosPoint Time)
+  }
+  deriving (Eq, Show)
+
+emptyPeerOffers :: PeerOffers
+emptyPeerOffers = PeerOffers Map.empty Map.empty
+
+prunePeerOffers :: SlotNo -> PeerOffers -> PeerOffers
+prunePeerOffers slot (PeerOffers bs cs) =
+  PeerOffers (Map.dropWhileAntitone old bs) (Map.dropWhileAntitone old cs)
+ where
+  old = (< slot) . pointSlotNo
+
+-- | Preserve the first closure offer time and any trusted ChainSync bounds.
+-- A repeat with no new information need not wake the decision loop.
+recordOfferAt :: Time -> LeiosPoint -> PeerOffer -> PeerOffers -> Maybe PeerOffers
+recordOfferAt now point (MkPeerOffer bounds halves) (PeerOffers bs cs)
+  | Nothing <- changedBody, not newClosure = Nothing
+  | otherwise =
+      Just $
+        PeerOffers
+          (maybe bs (\body -> Map.insert point body bs) changedBody)
+          (if newClosure then Map.insert point now cs else cs)
+ where
+  newClosure = case halves of
+    OfferedBody{} -> False
+    _ -> Map.notMember point cs
+  changedBody = case halves of
+    OfferedBody size -> update size
+    OfferedBodyAndClosure size -> update size
+    OfferedClosure -> Nothing
+  update size =
+    let old = Map.lookup point bs
+        trusted = case bounds of
+          SNothing -> maybe SNothing snd old
+          SJust{} -> bounds
+        body = (size, trusted)
+     in if old == Just body then Nothing else Just body
+
+-- | Used at dispatch as well as when assessing a stalled request. A queued
+-- request can have lost its focus or have been satisfied by another copy.
+workStillNeeded :: L.Work LeiosPoint -> LeiosOutstanding peer -> Bool
+workStillNeeded work out =
+  isFocusedPoint point out && case (work, Map.lookup point (ebState out)) of
+    (L.Body{}, Just (MkEbState _ NoBody)) -> True
+    (L.Job _ jid, Just (MkEbState _ (BodyAcquired pool))) ->
+      isJust (Jobs.lookupJob (Jobs.MkLeiosJobId jid) pool)
+    _ -> False
+ where
+  point = L.workPoint work
+
+-- | The available sources shrink during one pass. A peer can run out of
+-- credit for TXs and still fetch bodies, and vice versa. If the next job
+-- would only fit after a refund, give it priority over smaller, later jobs.
+data Sources m peer = Sources
+  { bodies :: !(Map peer (R.Client m peer))
+  , transactions :: !(Map peer (R.Client m peer))
+  , waiting :: !(Map peer (L.Work LeiosPoint))
+  }
+
+stopSource :: Ord peer => peer -> Sources m peer -> Sources m peer
+stopSource peer sources =
+  sources
+    { bodies = Map.delete peer (bodies sources)
+    , transactions = Map.delete peer (transactions sources)
+    }
+
+-- | Visit focused points in ledger priority order. Reserve each request in
+-- STM against live client state. The caller holds the outstanding-state lock,
+-- which serializes changes to the job pools with replies and peer removal.
+assignRequests ::
+  (IOLike m, Ord peer) =>
+  R.Runtime m peer ->
+  Time ->
+  (SlotNo -> Either OutsideForecastRange (LeiosEbByteSizes SizeLimit)) ->
+  Maybe (SlotNo, Word64) ->
+  Map peer PeerOffers ->
+  LeiosOutstanding peer ->
+  m (LeiosOutstanding peer)
+assignRequests rt now forecast horizon offers outstanding = do
+  facts <- atomically $ readTVar (R.runtimeFacts rt)
+  let responsive = Map.filter (not . R.blocked) (R.sessions facts)
+      live = Map.intersection responsive offers
+      clients = Map.mapWithKey (R.clientFor rt) live
+      -- The loop alone marks peers blocked. A healthy source cannot become
+      -- blocked during this pass. A blocked one can recover, so admission
+      -- still checks the live owners before queuing a hedge.
+      covered =
+        Map.unionsWith NEIntSet.union $
+          Map.elems $
+            Map.intersection (requestedJobsPerPeer outstanding) responsive
+  (out, sources) <- foldM (visit covered) (outstanding, Sources clients clients Map.empty) points
+  -- A later source may have taken a job that stopped an earlier one.
+  -- Give the earlier source a chance to use its remaining credit.
+  unless (Map.null (waiting sources)) $ atomically $ do
+    latest <- readTVar (R.runtimeFacts rt)
+    when (any (\work -> not (R.workEligible work latest)) (waiting sources)) $
+      W.notifyReadiness (R.runtimeReady rt)
+  pure out
+ where
+  -- Remove a point from the search as soon as any peer offers
+  -- the half we need. Ranking below still considers all its sources.
+  offered part requested =
+    Map.difference requested $
+      Map.foldl' (\missing book -> Map.difference missing (part book)) requested offers
+  (wantBodies, wantTxs) = Map.partition isBody (Map.filter unfinished (ebState outstanding))
+  isBody (MkEbState _ NoBody) = True
+  isBody _ = False
+  unfinished (MkEbState _ (BodyAcquired pool)) = not (Jobs.nullJobPool pool)
+  unfinished _ = True
+  candidates = Map.union (offered bodyOffers wantBodies) (offered closureOffers wantTxs)
+  points = certified ++ recent ++ old
+  (certified, recent, old) =
+    fetchPriorityTiers
+      horizon
+      [ (point, focus, (point, progress))
+      | (point, MkEbState _ progress) <- Map.toAscList candidates
+      , SJust focus <- [pointFocus point outstanding]
+      ]
+
+  visit _ state@(_, sources) (point, NoBody) =
+    offerBody point state (Map.toAscList (bodies sources))
+  visit covered state@(_, sources) (point, BodyAcquired pool)
+    | Map.null (transactions sources) = pure state
+    | otherwise =
+        assignJobs point pool state held (orderedClosureSources point (transactions sources) offers)
+   where
+    held = maybe IntSet.empty NEIntSet.toSet (Map.lookup point covered)
+
+  offerBody _ state [] = pure state
+  offerBody point state@(out, sources) ((peer, client) : rest) =
+    case Map.lookup peer offers >>= Map.lookup point . bodyOffers of
+      Just (size, supplied)
+        | Just limits <- bounds point supplied -> do
+            let req = Req.LeiosBlockRequest (Req.MkLeiosBlockRequest point size limits)
+            result <- atomically (R.enqueueRequest client now req)
+            case result of
+              Right _ -> pure state
+              Left R.WorkIneligible -> pure state
+              Left (R.ReservationRejected L.BodyCountLimit) ->
+                offerBody point (out, sources{bodies = Map.delete peer (bodies sources)}) rest
+              Left (R.ReservationRejected L.SamePeerCopy) -> offerBody point state rest
+              Left _ -> offerBody point (out, stopSource peer sources) rest
+      _ -> offerBody point state rest
+  bounds point supplied = case supplied of
+    SJust trusted -> Just trusted
+    SNothing -> either (const Nothing) Just (forecast (pointSlotNo point))
+
+  -- Job membership is fixed during a pass. As soon as all jobs have
+  -- responsive sources we can skip the rest, even the initial ranking.
+  assignJobs _ original state held _
+    | Jobs.allJobsCovered held original = pure state
+  assignJobs _ _ state _ [] = pure state
+  assignJobs point original state@(out, sources) held (client : rest) = do
+    (out', sources') <- case Map.lookup point (ebState out) of
+      Just (MkEbState onset (BodyAcquired pool)) -> go onset held pool out
+      _ -> pure state
+    -- Exclude successful picks for the rest of the sources, even if
+    -- this peer deferred a larger job or could never afford it.
+    let held' = case Map.lookup peer (requestedJobsPerPeer out') >>= Map.lookup point of
+          Nothing -> held
+          Just picks -> IntSet.union held (NEIntSet.toSet picks)
+    assignJobs point original (out', sources') held' rest
+   where
+    peer = R.clientPeer client
+    go onset tried pool acc =
+      case Jobs.pickLeastRequestedJobExcept (leiosFetchPrng acc) tried pool of
+        Nothing -> pure (acc, sources)
+        Just (jid@(Jobs.MkLeiosJobId i), job, nextPool, nextPrng) -> do
+          let req = Req.LeiosBlockTxsRequest (Req.MkLeiosBlockTxsRequest point jid job)
+              next = acc{leiosFetchPrng = nextPrng}
+              more = go onset (IntSet.insert i tried)
+          result <- atomically (R.enqueueRequest client now req)
+          case result of
+            Right _ ->
+              more
+                nextPool
+                next
+                  { ebState = Map.insert point (MkEbState onset (BodyAcquired nextPool)) (ebState acc)
+                  , requestedJobsPerPeer =
+                      Map.insertWith
+                        (Map.unionWith NEIntSet.union)
+                        peer
+                        (Map.singleton point (NEIntSet.singleton i))
+                        (requestedJobsPerPeer acc)
+                  }
+            Left (R.ReservationRejected L.TransactionCreditLimit) ->
+              pure
+                ( next
+                , sources
+                    { transactions = Map.delete peer (transactions sources)
+                    , waiting = Map.insert peer (L.Job point i) (waiting sources)
+                    }
+                )
+            Left R.SourceClosed -> pure (next, stopSource peer sources)
+            Left R.SourceBlocked -> pure (next, stopSource peer sources)
+            Left (R.ReservationRejected L.RequestCountLimit) -> pure (next, stopSource peer sources)
+            -- Already owned, being written, or too large even for this
+            -- peer's entire credit. A different job might be serviceable.
+            Left _ -> more pool next
+
+-- | Prefer the first source of a closure, with peer order breaking ties.
+orderedClosureSources ::
+  Ord peer =>
+  LeiosPoint ->
+  Map peer (R.Client m peer) ->
+  Map peer PeerOffers ->
+  [R.Client m peer]
+orderedClosureSources point clients offers =
+  map snd $
+    sortOn
+      fst
+      [ ((at, peer), client)
+      | (peer, client) <- Map.toAscList clients
+      , Just at <- [Map.lookup peer offers >>= Map.lookup point . closureOffers]
+      ]
