@@ -1,0 +1,123 @@
+[
+  {
+    "scenario": "quiet-basis",
+    "completed": 2160,
+    "unfinished": 0,
+    "total": 2160,
+    "age": "n/a",
+    "body": "n/a",
+    "body_offered": "n/a",
+    "closure_offered": "n/a",
+    "tx_credit": "n/a"
+  },
+  {
+    "scenario": "young4-body-arrivals",
+    "completed": 2160,
+    "unfinished": 4,
+    "total": 2164,
+    "age": "Young",
+    "body": "Missing",
+    "body_offered": "Yes",
+    "closure_offered": "No",
+    "tx_credit": "n/a"
+  },
+  {
+    "scenario": "old100-no-closure",
+    "completed": 2160,
+    "unfinished": 100,
+    "total": 2260,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "Yes",
+    "closure_offered": "No",
+    "tx_credit": "n/a"
+  },
+  {
+    "scenario": "old100-fullcredit",
+    "completed": 2160,
+    "unfinished": 100,
+    "total": 2260,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "old1000-total2160-fullcredit",
+    "completed": 1160,
+    "unfinished": 1000,
+    "total": 2160,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "old1000-fullcredit",
+    "completed": 2160,
+    "unfinished": 1000,
+    "total": 3160,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "old1000-completed9000-fullcredit",
+    "completed": 9000,
+    "unfinished": 1000,
+    "total": 10000,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "old2160-completed2160-fullcredit",
+    "completed": 2160,
+    "unfinished": 2160,
+    "total": 4320,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "old2160-completed7840-fullcredit",
+    "completed": 7840,
+    "unfinished": 2160,
+    "total": 10000,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  },
+  {
+    "scenario": "grinding-no-closure",
+    "completed": 2160,
+    "unfinished": 7840,
+    "total": 10000,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "Yes",
+    "closure_offered": "No",
+    "tx_credit": "n/a"
+  },
+  {
+    "scenario": "grinding-fullcredit",
+    "completed": 2160,
+    "unfinished": 7840,
+    "total": 10000,
+    "age": "Old",
+    "body": "Acquired",
+    "body_offered": "No",
+    "closure_offered": "Yes",
+    "tx_credit": "Exhausted"
+  }
+]

@@ -99,6 +99,9 @@ import Ouroboros.Consensus.Mempool
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client as CSClient
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck as HistoricityCheck
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (withLeiosFetchWorkers)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (byteLimitsLeiosFetch)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( defaultLeiosAnnouncementAgeLimits
   )
@@ -125,6 +128,7 @@ import qualified Ouroboros.Consensus.Storage.ImmutableDB as ImmutableDB
 import Ouroboros.Consensus.Storage.LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LeiosDB (LeiosDbHandle, newLeiosDBInMemory)
+import Ouroboros.Consensus.Storage.LeiosDB.Cache (withCacheRetirement)
 import qualified Ouroboros.Consensus.Storage.VolatileDB as VolatileDB
 import Ouroboros.Consensus.Util.Assert
 import Ouroboros.Consensus.Util.Condense
@@ -567,37 +571,39 @@ runThreadNetwork
                 blockForging'
                 nodeInfo
                 (crucialTxs' ++ tniCrucialTxs)
-            atomically $ writeTVar vertexStatusVar $ VUp kernel app
+            again <- withLeiosFetchWorkers (getLeiosFetchKernel kernel) $ do
+              atomically $ writeTVar vertexStatusVar $ VUp kernel app
 
-            -- wait until this node instance should stop
-            again <- case Map.minViewWithKey rs of
-              -- end of test
-              Nothing -> do
-                OracularClock.waitUntilDone clock
-                pure Nothing
-              -- onset of schedule restart slot
-              Just ((s', nr'), rs') -> do
-                -- wait until the node should stop
-                tooLate <- OracularClock.blockUntilSlot clock s'
-                when tooLate $ do
-                  error $
-                    "unsatisfiable nodeRestarts: "
-                      ++ show (coreNodeId, s')
+              -- wait until this node instance should stop
+              again <- case Map.minViewWithKey rs of
+                -- end of test
+                Nothing -> do
+                  OracularClock.waitUntilDone clock
+                  pure Nothing
+                -- onset of schedule restart slot
+                Just ((s', nr'), rs') -> do
+                  -- wait until the node should stop
+                  tooLate <- OracularClock.blockUntilSlot clock s'
+                  when tooLate $ do
+                    error $
+                      "unsatisfiable nodeRestarts: "
+                        ++ show (coreNodeId, s')
 
-                -- this synchronization prevents a race with the
-                -- instrumentation thread: we it want to record the current
-                -- block number at the start of the slot, before this vertex
-                -- restarts the node
-                atomically $ do
-                  nextSlot <- readTVar nextInstrSlotVar
-                  check $ nextSlot > s'
+                  -- this synchronization prevents a race with the
+                  -- instrumentation thread: we it want to record the current
+                  -- block number at the start of the slot, before this vertex
+                  -- restarts the node
+                  atomically $ do
+                    nextSlot <- readTVar nextInstrSlotVar
+                    check $ nextSlot > s'
 
-                pure $ Just (s', pInfo', blockForging', nr', rs')
+                  pure $ Just (s', pInfo', blockForging', nr', rs')
 
-            -- stop threads that depend on/stimulate the kernel
-            atomically $ writeTVar vertexStatusVar VFalling
-            forM_ edgeStatusVars $ \edgeStatusVar -> atomically $ do
-              readTVar edgeStatusVar >>= check . (== EDown)
+              -- stop threads that depend on/stimulate the kernel
+              atomically $ writeTVar vertexStatusVar VFalling
+              forM_ edgeStatusVars $ \edgeStatusVar -> atomically $ do
+                readTVar edgeStatusVar >>= check . (== EDown)
+              pure again
 
             -- assuming nothing else is changing it, read the final chain
             let chainDB = getChainDB kernel
@@ -886,7 +892,16 @@ runThreadNetwork
           selTracer = wrapTracer $ nodeEventsSelects nodeInfoEvents
           headerAddTracer = wrapTracer $ nodeEventsHeaderAdds nodeInfoEvents
           pipeliningTracer = nodeEventsPipelining nodeInfoEvents
-      leiosDB <- newLeiosDBInMemory
+      let rng = case seed of
+            Seed s -> mkStdGen s
+          (kaRng, rng') = splitGen rng
+          (gsmRng, rng'') = splitGen rng'
+          (psRng, rng''') = splitGen rng''
+          (lfRng, rng'''') = splitGen rng'''
+          (ttRng, chainSyncRng) = splitGen rng''''
+      rawLeiosDB <- newLeiosDBInMemory
+      leiosTxCache <- newNodeLeiosTxCache (0, 1) -- Deterministic simulation fixture.
+      let leiosDB = withCacheRetirement leiosTxCache rawLeiosDB
       leiosAcquisitions <- newLeiosAcquisitions
       newLeiosValidClaims <- mkNewLeiosValidClaims
       let chainDbArgs =
@@ -1066,13 +1081,6 @@ runThreadNetwork
             , hfbtMaxClockRewind = secondsToNominalDiffTime 0
             }
 
-      let rng = case seed of
-            Seed s -> mkStdGen s
-          (kaRng, rng') = splitGen rng
-          (gsmRng, rng'') = splitGen rng'
-          (psRng, rng''') = splitGen rng''
-          (lfRng, rng'''') = splitGen rng'''
-          (ttRng, chainSyncRng) = splitGen rng''''
       publicPeerSelectionStateVar <- makePublicPeerSelectionStateVar
       -- Only recorded: the ChainDB is not given it, so it always delays
       -- snapshots, as by default.
@@ -1087,6 +1095,7 @@ runThreadNetwork
               , systemTime
               , chainDB
               , leiosDB
+              , leiosTxCache
               , initChainDB = nodeInitChainDB
               , chainSyncFutureCheck =
                   InFutureCheck.realHeaderInFutureCheck
@@ -1105,7 +1114,7 @@ runThreadNetwork
               , nextNewLeiosValidClaims = consumeNewLeiosValidClaims newLeiosValidClaims
               , leiosFetchRng = lfRng
               , txTierRng = ttRng
-              , leiosTxCacheSalt = (0, 1) -- Deterministic simulation fixture.
+              , leiosFetchConfig = defaultLeiosFetchStaticEnv
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
               , miniProtocolParameters =
                   mkDefaultMiniProtocolParameters txLogicVersion defaultNodeTxSubmissionConfig
@@ -1161,7 +1170,8 @@ runThreadNetwork
               chainSyncRng
               nullDebugProtocolTracers
               (customNodeToNodeCodecs pInfoConfig)
-              NTN.noByteLimits
+              -- LeiosFetch's progress driver counts input with these limits.
+              NTN.noByteLimits{NTN.blLeiosFetch = byteLimitsLeiosFetch (fromIntegral . Lazy.length)}
               -- see #1882, tests that can't cope with timeouts.
               (\_ -> ProtocolTimeLimitsWithRnd $ \_state -> (waitForever,))
               CSClient.ChainSyncLoPBucketDisabled
