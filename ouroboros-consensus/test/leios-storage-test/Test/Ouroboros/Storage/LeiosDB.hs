@@ -25,7 +25,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Short as SBS
 import Data.Function ((&))
-import Data.List (foldl', nub)
+import Data.List as List (foldl', nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
@@ -1828,7 +1828,7 @@ testLateCacheReceipt makeCache = do
       insert point body = void $ Cache.insertBody cache point body
       land point offsets = do
         let landed = [Cache.MkLandedTx off tx 1 (Cache.TxInserted ()) | off <- Set.toList offsets]
-            !() = foldl' (\() !_ -> ()) () landed
+            !() = List.foldl' (\() !_ -> ()) () landed
         void $ Cache.insertLandedTxs cache point landed
   insert old oldBody
   insert newer newBody

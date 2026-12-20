@@ -20,7 +20,7 @@ import Control.ResourceRegistry (forkLinkedThread, withRegistry)
 import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString.Short as SBS
 import qualified Data.IntMap.Strict as IntMap
-import Data.List (foldl', isInfixOf)
+import Data.List as List (foldl', isInfixOf)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
@@ -1016,7 +1016,7 @@ delayedCertifiedNotification = do
         [ MkLandedTx off h size (TxInserted ())
         | (off, (h, size)) <- zip [0 ..] (endorserBlockReferences body)
         ]
-      !() = foldl' (\() !_ -> ()) () landed
+      !() = List.foldl' (\() !_ -> ()) () landed
   _ <- insertLandedTxs cache source landed
   kernel <- newKernel base{lfcWriter = counted}
   stream <- mkNewLeiosValidClaims

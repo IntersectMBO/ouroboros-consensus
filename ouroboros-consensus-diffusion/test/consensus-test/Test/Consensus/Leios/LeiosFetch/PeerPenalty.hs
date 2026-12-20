@@ -1,7 +1,7 @@
 module Test.Consensus.Leios.LeiosFetch.PeerPenalty (tests) where
 
 import Control.Monad.Class.MonadTime.SI (Time (..))
-import Data.List (foldl')
+import Data.List as List (foldl')
 import Data.Maybe.Strict (StrictMaybe (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty
 import Test.Tasty
@@ -51,7 +51,8 @@ tests =
         savedAt (penaltySnapshot stale) @?= SJust (Time 100)
         scoreValue (effectiveScore (Time 700) stale) @?= 1
     , testCase "continued repeated stalls retain evidence" $ do
-        let persistent = foldl' (flip chargePenalty) emptyPenalty [Time (fromIntegral (n * 60)) | n <- [0 .. 20 :: Int]]
+        let persistent =
+              List.foldl' (flip chargePenalty) emptyPenalty [Time (fromIntegral (n * 60)) | n <- [0 .. 20 :: Int]]
         assertBool
           "frequent defection is not erased"
           (scoreValue (effectiveScore (Time 1200) persistent) > 10)

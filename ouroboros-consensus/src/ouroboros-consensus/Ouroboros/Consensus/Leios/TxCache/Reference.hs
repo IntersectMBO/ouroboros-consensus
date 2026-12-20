@@ -41,7 +41,7 @@ module Ouroboros.Consensus.Leios.TxCache.Reference
 
 import Cardano.Slotting.Slot (SlotNo (..))
 import qualified Data.List as List
-import Data.Foldable (foldl')
+import Data.Foldable as Foldable (foldl')
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..), maybeToStrictMaybe, strictMaybeToMaybe)
@@ -67,7 +67,7 @@ import Ouroboros.Consensus.Leios.Types
 -- | Classify each payload occurrence from the same immutable index. This
 -- reads point retention without updating youngest references or locations.
 classifyTxs :: LeiosPoint -> [(TxHash, BytesSize)] -> LeiosTxCacheIndex a v -> FetchArrivalBytes
-classifyTxs point txs idx = foldl' step mempty txs
+classifyTxs point txs idx = Foldable.foldl' step mempty txs
  where
   retained = Map.member point (pointState idx)
   step !acc (txh, size) = acc <> bucketTxArrival (prior txh) size

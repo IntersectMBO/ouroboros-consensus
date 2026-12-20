@@ -43,7 +43,7 @@ import Control.Monad.Except (runExcept)
 import Control.Tracer (Tracer, traceWith)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Foldable (fold, foldl', toList)
+import Data.Foldable as Foldable (fold, foldl', toList)
 import qualified Data.IntMap.NonEmpty as NEIntMap
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
@@ -955,7 +955,7 @@ recordConfirmedBodyTxs cache point refs validated held = do
         , let (h, size) = refs IntMap.! off
         ]
       -- Force the metadata spine and strict records before the cache takes its lock.
-      !() = foldl' (\() !_ -> ()) () landed
+      !() = Foldable.foldl' (\() !_ -> ()) () landed
   void $ insertLandedTxs cache point landed
 
 -- | Submission ownership is fixed before cache/tracer work runs. An accepted
@@ -1168,7 +1168,7 @@ settleTxs ctx peer req@(MkLeiosBlockTxsRequest point _jobs) now written txsWritt
             IntMap.toAscList
               (IntMap.restrictKeys written (IntSet.fromList (Set.toAscList (txWriteConfirmed receipt))))
         ]
-      !() = foldl' (\() !_ -> ()) () landed
+      !() = Foldable.foldl' (\() !_ -> ()) () landed
   void $ insertLandedTxs lfcTxCache point landed
   atomically $ W.notifyReadiness lfcReady
   forM_ completed $ \(onset, summary) -> do

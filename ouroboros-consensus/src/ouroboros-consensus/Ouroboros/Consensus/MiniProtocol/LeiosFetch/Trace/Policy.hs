@@ -21,7 +21,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy
 
 import Control.Monad (forM, when)
 import Control.Tracer (Tracer, traceWith)
-import Data.List (foldl', nub, sort)
+import Data.List as List (foldl', nub, sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
 import qualified Data.Sequence as Seq
@@ -189,10 +189,10 @@ headChanges old new
 -- evaluated. It is not an event-history buffer.
 forceObservations :: [Observation peer] -> [Observation peer]
 forceObservations events =
-  let !() = foldl' detach () events
+  let !() = List.foldl' detach () events
    in events
  where
-  detach () (Detail _ (FetchPressureChanged limits _)) = foldl' (\() !_limit -> ()) () limits
+  detach () (Detail _ (FetchPressureChanged limits _)) = List.foldl' (\() !_limit -> ()) () limits
   detach () !_event = ()
 
 -- | Return original physical head expiries, independently of whether that
