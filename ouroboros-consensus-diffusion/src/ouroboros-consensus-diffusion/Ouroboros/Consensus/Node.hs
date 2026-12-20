@@ -733,6 +733,8 @@ runWith RunNodeArgs{..} encAddrNtN decAddrNtN LowLevelRunNodeArgs{..} =
                                   }
                             }
                       , Cardano.Diffusion.readUseBootstrapPeers = rnGetUseBootstrapPeers
+                      , Cardano.Diffusion.freshBytes = getFreshBytes nodeKernel
+                      , Cardano.Diffusion.freshMaxBytes = getFreshMaxBytes nodeKernel
                       }
 
               stdGen <- StrictSTM.newTVarIO peerSelectionRng

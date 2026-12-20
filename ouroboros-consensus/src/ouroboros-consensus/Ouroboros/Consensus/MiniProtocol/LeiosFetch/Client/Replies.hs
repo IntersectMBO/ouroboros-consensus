@@ -63,7 +63,7 @@ import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   , diffRelTime
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Acquisitions (AcquiredFrom (..), LeiosAcquisition (..))
 import Ouroboros.Consensus.Leios.TxCache.API
   ( LandedTx (..)
   , LeiosTxCache (..)
@@ -754,7 +754,12 @@ settleBody ctx peer point eb now validated bodyWritten = do
             jobPool =
               newLeiosJobPool lfcStaticEnv (refs `IntMap.withoutKeys` IntSet.fromList heldOffs)
           atomically $ do
-            lfcNotify $ AcquiredEb point (encodeEndorserBlockSize eb)
+            lfcNotify $
+              AcquiredEb
+                point
+                (encodeEndorserBlockSize eb)
+                (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+                (AcquiredFetched onset)
             when (Jobs.nullJobPool jobPool) $
               lfcNotify $
                 AcquiredEbTxs point
@@ -874,7 +879,14 @@ settleForgedEb ctx point eb now version written = do
                     ageAt now $ maybe SNothing ebStateOnset $ Map.lookup point (ebState outstanding)
                   (notifications, traces) = case toEmit of
                     Just EmittedNothing ->
-                      ( [AcquiredEb point (encodeEndorserBlockSize eb), AcquiredEbTxs point]
+                      (
+                        [ AcquiredEb
+                            point
+                            (encodeEndorserBlockSize eb)
+                            (fromIntegral (lebTxsSize (leiosEbByteSizes eb)))
+                            AcquiredForged
+                        , AcquiredEbTxs point
+                        ]
                       ,
                         [ TraceLeiosFetchClientBlockAcquired point age
                         , TraceLeiosFetchClientBlockTxsAcquired point age

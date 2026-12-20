@@ -20,13 +20,13 @@ index-state:
 
 packages: .
 
--- TEMP: ouroboros-network main with #5477, the raw KeepAlive RTT observations and
--- the bounded receive driver used by LeiosFetch.
+-- TEMP: ouroboros-network leios-main: main with the egress scheduler, #5473, and the
+-- progress driver of the Leios fetch policy, #5477.
 source-repository-package
   type: git
   location: https://github.com/IntersectMBO/ouroboros-network
-  tag: 6356082b44261baa93b9e59235e6378be08622b9
-  --sha256: sha256-OtCezmfy1a/2heWyrBkwL37DNSHFaE36ci1pJhIxw80=
+  tag: b658ab887dc2f852b71521b53a3aa92d2c8ff3b6
+  --sha256: sha256-oS+YTgjdO9mSPzIuhCJHSEA4NT1FvkmS82cbUlG9lA4=
   subdir:
     ouroboros-network
     cardano-diffusion

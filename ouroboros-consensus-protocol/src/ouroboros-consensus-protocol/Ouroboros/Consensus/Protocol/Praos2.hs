@@ -166,6 +166,7 @@ instance LeiosCrypto c => LeiosProtocol (Praos2 c) where
     case certifiablePolyPraos ei slot st of
       Praos2HasLeios certifiable -> certifiable
   getLeiosLedgerView _proxy = getLeiosLedgerViewPolyPraos
+  getMaxBlockBodySize _proxy = Just . Views.plvMaxBodySize
 
 instance LeiosCrypto c => PerasProtocol (Praos2 c) where
   getPerasLedgerView _proxy = getPerasLedgerViewPolyPraos
