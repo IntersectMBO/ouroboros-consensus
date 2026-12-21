@@ -41,16 +41,20 @@ import Cardano.Slotting.Time (mkSlotLength)
 import Data.Coerce (coerce)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.Map.Strict as Map
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Extended
-import Ouroboros.Consensus.Ledger.Peras (initPerasState)
+import Ouroboros.Consensus.Ledger.Peras (PerasState (..))
 import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Ledger.Tables hiding (TxIn)
 import Ouroboros.Consensus.Ledger.Tables.Utils
+import Ouroboros.Consensus.Peras.Context
+  ( PerasEpochContextResolver (PerasEpochContextResolverError)
+  )
 import Ouroboros.Consensus.Protocol.Abstract (TranslateProto, translateChainDepState)
 import Ouroboros.Consensus.Protocol.Praos (Praos)
 import Ouroboros.Consensus.Protocol.Praos.Common
@@ -185,6 +189,23 @@ conwayQueries poolIds =
          | poolId <- take 1 poolIds
          ]
 
+-- | NOTE: we use 'genesisPerasState' rather than 'initPerasState' in this
+-- module, because the latter requires a 'TopLevelConfig', which we don't have.
+-- This is fine because the header state is 'genesisHeaderState', i.e. the chain
+-- tip is at 'Origin', in which case 'initPerasState' ignores its config
+-- and returns 'genesisPerasState' anyway. The Peras epoch context
+-- resolver is then properly initialised when ticking to the slot of the
+-- first block, as ticking from 'Origin' always counts as crossing an epoch
+-- boundary (see 'tickPerasEpochContextResolver').
+genesisPerasState :: PerasState blk
+genesisPerasState =
+  PerasState
+    { perasEpochContextResolver =
+        PerasEpochContextResolverError
+          "Chain tip slot is at the origin; cannot initialize a proper Peras epoch context resolver."
+    , latestPerasCertOnChainRound = SNothing
+    }
+
 fromShelleyLedgerExamples ::
   forall era.
   ShelleyCompatible (TPraos StandardCrypto) era =>
@@ -298,7 +319,7 @@ fromShelleyLedgerExamples
     chainDepState = TPraosState (NotOrigin 1) pleChainDepState
     extLedgerState =
       let headerState = genesisHeaderState chainDepState
-          perasState = initPerasState ledgerConfig ledgerState headerState
+          perasState = genesisPerasState
        in ExtLedgerState
             { ledgerState
             , headerState
@@ -439,7 +460,7 @@ fromShelleyLedgerExamplesPolyPraos
         TPraosState (NotOrigin 1) pleChainDepState
     extLedgerState =
       let headerState = genesisHeaderState chainDepState
-          perasState = initPerasState ledgerConfig ledgerState headerState
+          perasState = genesisPerasState
        in ExtLedgerState
             { ledgerState
             , headerState

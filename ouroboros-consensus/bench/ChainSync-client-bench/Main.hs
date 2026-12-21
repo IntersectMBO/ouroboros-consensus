@@ -231,7 +231,7 @@ oracularLedgerDB p =
             ledgerState
         , Extended.perasState =
             initPerasState
-              (topLevelConfigLedger topConfig)
+              topConfig
               ledgerState
               headerState
         }

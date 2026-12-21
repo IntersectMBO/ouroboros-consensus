@@ -38,7 +38,7 @@ import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Config.SupportsNode
 import Ouroboros.Consensus.HardFork.Combinator.Info
 import Ouroboros.Consensus.HardFork.Combinator.PartialConfig
-import Ouroboros.Consensus.HardFork.History (Bound, EpochToPerasRoundInfo, EraParams)
+import Ouroboros.Consensus.HardFork.History (Bound, EraParams)
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.CommonProtocolParams
 import Ouroboros.Consensus.Ledger.Inspect
@@ -49,8 +49,7 @@ import Ouroboros.Consensus.Ledger.SupportsProtocol
 import Ouroboros.Consensus.Node.InitStorage
 import Ouroboros.Consensus.Node.Serialisation
 import Ouroboros.Consensus.Peras.Context
-  ( MaybeEraIndexedEpochToPerasRoundInfo
-  , StateSupportsPerasEpochContext (..)
+  ( StateSupportsPerasEpochContext (..)
   )
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.Serialisation
@@ -83,7 +82,6 @@ class
   , BlockSupportsLeios blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
-  , MaybeEraIndexedEpochToPerasRoundInfo blk ~ EpochToPerasRoundInfo
   , BlockSupportsMetrics blk
   , SerialiseNodeToClient blk (PartialLedgerConfig blk)
   , -- LedgerTables

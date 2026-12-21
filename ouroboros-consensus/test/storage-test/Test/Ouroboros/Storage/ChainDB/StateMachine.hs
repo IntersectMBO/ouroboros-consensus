@@ -2384,7 +2384,7 @@ smUnused loe k chunkInfo =
     (genBlk chunkInfo loe)
     (genPerasBoostedBlk chunkInfo loe)
     cfg
-    (testInitExtLedger (configLedger cfg))
+    (testInitExtLedger cfg)
  where
   cfg = mkTestCfg k chunkInfo
 
@@ -2439,7 +2439,7 @@ runCmdsLockstep loe k (SmallChunkInfo chunkInfo) cmds =
           mkArgs
             testCfg
             chunkInfo
-            (testInitExtLedger (configLedger testCfg) `withLedgerTables` emptyLedgerTables)
+            (testInitExtLedger testCfg `withLedgerTables` emptyLedgerTables)
             threadRegistry
             nodeDBs
             leiosDb
@@ -2469,7 +2469,7 @@ runCmdsLockstep loe k (SmallChunkInfo chunkInfo) cmds =
                 (genBlk chunkInfo loe)
                 (genPerasBoostedBlk chunkInfo loe)
                 testCfg
-                (testInitExtLedger (configLedger testCfg))
+                (testInitExtLedger testCfg)
         (hist, model, res) <- QSM.runCommands' sm' cmds'
         trace <- getTrace
         return (hist, model, res, trace)

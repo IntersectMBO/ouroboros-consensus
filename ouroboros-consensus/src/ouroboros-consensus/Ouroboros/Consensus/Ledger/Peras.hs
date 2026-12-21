@@ -25,9 +25,10 @@ import Data.Typeable (Typeable)
 import GHC.Generics (Generic)
 import NoThunks.Class (NoThunks (..))
 import Ouroboros.Consensus.Block.SupportsPeras (PerasVotingCommittee)
+import Ouroboros.Consensus.Config (TopLevelConfig)
 import Ouroboros.Consensus.HeaderValidation (HeaderState)
-import Ouroboros.Consensus.Ledger.Basics (LedgerCfg, LedgerState)
-import Ouroboros.Consensus.Ledger.Tables (HasLedgerTables)
+import Ouroboros.Consensus.Ledger.Basics (LedgerState)
+import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import Ouroboros.Consensus.Ledger.Tables.Utils (forgetLedgerTables)
 import Ouroboros.Consensus.Peras.Context
   ( PerasEpochContextResolver
@@ -51,18 +52,18 @@ deriving instance NoThunks (PerasVotingCommittee blk) => NoThunks (PerasState bl
 deriving instance Generic (PerasState blk)
 
 initPerasState ::
-  ( StateSupportsPerasEpochContext blk
-  , HasLedgerTables LedgerState blk
+  ( LedgerSupportsProtocol blk
+  , StateSupportsPerasEpochContext blk
   ) =>
-  LedgerCfg LedgerState blk ->
+  TopLevelConfig blk ->
   LedgerState blk mk ->
   HeaderState blk ->
   PerasState blk
-initPerasState ledgerConfig ledgerState headerState =
+initPerasState cfg ledgerState headerState =
   PerasState
     { perasEpochContextResolver =
         initPerasEpochContextResolverFromUntickedState
-          ledgerConfig
+          cfg
           (forgetLedgerTables ledgerState)
           headerState
     , latestPerasCertOnChainRound =

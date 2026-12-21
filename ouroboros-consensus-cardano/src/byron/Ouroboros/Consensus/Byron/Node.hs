@@ -224,18 +224,7 @@ protocolInfoByron
     , byronSoftwareVersion = sVer
     } =
     ProtocolInfo
-      { pInfoConfig =
-          TopLevelConfig
-            { topLevelConfigProtocol =
-                PBftConfig
-                  { pbftParams = byronPBftParams compactedGenesisConfig mSigThresh
-                  }
-            , topLevelConfigLedger = compactedGenesisConfig
-            , topLevelConfigBlock = blockConfig
-            , topLevelConfigCodec = mkByronCodecConfig compactedGenesisConfig
-            , topLevelConfigStorage = ByronStorageConfig blockConfig
-            , topLevelConfigCheckpoints = emptyCheckpointsMap
-            }
+      { pInfoConfig = topLevelConfig
       , pInfoInitLedger =
           let
             -- Important: don't pass the compacted genesis config to
@@ -243,7 +232,7 @@ protocolInfoByron
             -- balances.
             ledgerState = initByronLedgerState genesisConfig Nothing
             headerState = genesisHeaderState S.empty
-            perasState = initPerasState compactedGenesisConfig ledgerState headerState
+            perasState = initPerasState topLevelConfig ledgerState headerState
            in
             ExtLedgerState
               { ledgerState
@@ -253,6 +242,18 @@ protocolInfoByron
       }
    where
     compactedGenesisConfig = compactGenesisConfig genesisConfig
+    topLevelConfig =
+      TopLevelConfig
+        { topLevelConfigProtocol =
+            PBftConfig
+              { pbftParams = byronPBftParams compactedGenesisConfig mSigThresh
+              }
+        , topLevelConfigLedger = compactedGenesisConfig
+        , topLevelConfigBlock = blockConfig
+        , topLevelConfigCodec = mkByronCodecConfig compactedGenesisConfig
+        , topLevelConfigStorage = ByronStorageConfig blockConfig
+        , topLevelConfigCheckpoints = emptyCheckpointsMap
+        }
 
     blockConfig = mkByronConfig compactedGenesisConfig pVer sVer
 

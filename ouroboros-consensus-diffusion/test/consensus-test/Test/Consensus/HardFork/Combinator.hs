@@ -385,7 +385,6 @@ prop_simple_hfc_convergence testSetup@TestSetup{..} =
   protocolInfo :: CoreNodeId -> ProtocolInfo TestBlock
   protocolInfo nid =
     let topConfig = topLevelConfig nid
-        ledgerConfig = topLevelConfigLedger topConfig
      in ProtocolInfo
           { pInfoConfig =
               topConfig
@@ -400,7 +399,7 @@ prop_simple_hfc_convergence testSetup@TestSetup{..} =
                         (WrapChainDepState initChainDepState)
                   perasState =
                     initPerasState
-                      ledgerConfig
+                      topConfig
                       ledgerState
                       headerState
                in ExtLedgerState

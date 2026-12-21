@@ -31,7 +31,6 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
   , getLatestPerasCertOnChainRound
   , getPerasVotingView
   , getPerasCertInclusionView
-  , getPerasEpochContextResolver
   , getTimeResolutionContext
   , getStatistics
   , getTipBlock
@@ -75,10 +74,9 @@ import Ouroboros.Consensus.Peras.Cert.Inclusion
   , mkPerasCertInclusionView
   )
 import Ouroboros.Consensus.Peras.Context
-  ( PerasEpochContextResolver
-  , StateSupportsPerasEpochContext
+  ( StateSupportsPerasEpochContext
   , TimeResolutionContext (..)
-  , resolveRoundNo
+  , resolveRoundNoWithHandle
   )
 import Ouroboros.Consensus.Peras.Voting.View
   ( PerasVotingView
@@ -408,13 +406,6 @@ getLatestPerasCertOnChainRound CDB{..} = do
     . perasState
     <$> LedgerDB.getVolatileTip cdbLedgerDB
 
-getPerasEpochContextResolver ::
-  MonadSTM m =>
-  ChainDbEnv m blk ->
-  STM m (PerasEpochContextResolver blk)
-getPerasEpochContextResolver =
-  fmap (perasEpochContextResolver . perasState) . getCurrentLedger
-
 getPerasVotingView ::
   ( StateSupportsPerasEpochContext blk
   , IOLike m
@@ -431,9 +422,7 @@ getPerasVotingView ::
         (PerasVotingView (WithArrivalTime (ValidatedPerasCert blk)) blk)
     )
 getPerasVotingView roundNo env = do
-  resolver <-
-    getPerasEpochContextResolver env
-  case resolveRoundNo resolver roundNo of
+  resolveRoundNoWithHandle (cdbPerasEpochContextResolverHandle env) roundNo >>= \case
     Left err ->
       pure $ Left $ PerasVotingViewEpochContextNotFoundForRound err
     Right epochContext -> do
@@ -473,9 +462,7 @@ getPerasCertInclusionView roundNo env =
     Nothing ->
       pure $ Right Nothing
     Just latestCertSeen -> do
-      resolver <-
-        getPerasEpochContextResolver env
-      case resolveRoundNo resolver roundNo of
+      resolveRoundNoWithHandle (cdbPerasEpochContextResolverHandle env) roundNo >>= \case
         Left err ->
           pure $ Left (PerasCertInclusionEpochContextNotFoundForRound err)
         Right epochContext -> do

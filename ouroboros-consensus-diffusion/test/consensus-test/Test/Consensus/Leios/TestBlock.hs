@@ -129,7 +129,6 @@ import Ouroboros.Consensus.HardFork.Abstract
 import Ouroboros.Consensus.HardFork.Combinator.Abstract
   ( ImmutableEraParams (immutableEraParams)
   )
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -580,7 +579,7 @@ leiosCodecVersion = natVersion @12
 
 type instance LedgerCfg LedgerState LeiosTestBlock = LeiosTestLedgerConfig
 
-leiosTestInitExtLedger :: LeiosTestLedgerConfig -> ExtLedgerState LeiosTestBlock ValuesMK
+leiosTestInitExtLedger :: TopLevelConfig LeiosTestBlock -> ExtLedgerState LeiosTestBlock ValuesMK
 leiosTestInitExtLedger cfg =
   ExtLedgerState
     { ledgerState
@@ -675,15 +674,13 @@ instance LedgerSupportsProtocol LeiosTestBlock where
     constantForecastInRange (Just (ltlcForecastRange cfg)) (ltlcLeios cfg) (getTipSlot st)
 
 instance StateSupportsPerasEpochContext LeiosTestBlock where
-  type MaybeEraIndexedEpochToPerasRoundInfo LeiosTestBlock = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkBoundedPerasEpochContextFromUntickedState epochToPerasRoundInfo params _ _ =
     mkMockBoundedPerasEpochContext epochToPerasRoundInfo params
   mkPerasParamsFromLedger _ _ = Right defaultPerasParams
   mkPerasParamsFromTickedLedger _ _ = Right defaultPerasParams
+  stabilisationWindow _ _ = 0 -- TODO: fix to a proper value if we want this test block to work with Genesis sync
 
 -- | A mock, as for 'Test.Util.TestBlock.TestBlock'.
 instance BlockSupportsPeras LeiosTestBlock where

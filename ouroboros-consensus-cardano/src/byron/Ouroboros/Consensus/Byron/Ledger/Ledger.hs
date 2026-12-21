@@ -81,7 +81,6 @@ import Ouroboros.Consensus.Byron.Ledger.Serialisation
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Forecast
 import Ouroboros.Consensus.HardFork.Abstract
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import qualified Ouroboros.Consensus.HardFork.History as HardFork
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -590,10 +589,8 @@ instance CanUpgradeLedgerTables LedgerState ByronBlock where
 -------------------------------------------------------------------------------}
 
 instance StateSupportsPerasEpochContext ByronBlock where
-  type MaybeEraIndexedEpochToPerasRoundInfo ByronBlock = EpochToPerasRoundInfo
-  toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
-  fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
   mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "ByronBlock does not support Peras"
   mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ByronBlock does not support Peras"
   mkPerasParamsFromLedger _ _ = Left "ByronBlock does not support Peras"
   mkPerasParamsFromTickedLedger _ _ = Left "ByronBlock does not support Peras"
+  stabilisationWindow _ _ = 0

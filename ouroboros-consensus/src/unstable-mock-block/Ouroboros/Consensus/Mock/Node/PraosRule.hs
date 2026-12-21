@@ -41,34 +41,35 @@ protocolInfoPraosRule
   eraParams
   schedule
   evolvingStake =
-    let ledgerConfig = SimpleLedgerConfig () eraParams defaultMockConfig
+    let topLevelConfig =
+          TopLevelConfig
+            { topLevelConfigProtocol =
+                WLSConfig
+                  { wlsConfigSchedule = schedule
+                  , wlsConfigP =
+                      PraosConfig
+                        { praosParams = params
+                        , praosSignKeyVRF = NeverUsedSignKeyVRF
+                        , praosInitialEta = 0
+                        , praosInitialStake = genesisStakeDist addrDist
+                        , praosEvolvingStake = evolvingStake
+                        , praosVerKeys = verKeys
+                        }
+                  , wlsConfigNodeId = nid
+                  }
+            , topLevelConfigLedger = SimpleLedgerConfig () eraParams defaultMockConfig
+            , topLevelConfigBlock = SimpleBlockConfig
+            , topLevelConfigCodec = SimpleCodecConfig
+            , topLevelConfigStorage = SimpleStorageConfig (praosSecurityParam params)
+            , topLevelConfigCheckpoints = emptyCheckpointsMap
+            }
      in ProtocolInfo
           { pInfoConfig =
-              TopLevelConfig
-                { topLevelConfigProtocol =
-                    WLSConfig
-                      { wlsConfigSchedule = schedule
-                      , wlsConfigP =
-                          PraosConfig
-                            { praosParams = params
-                            , praosSignKeyVRF = NeverUsedSignKeyVRF
-                            , praosInitialEta = 0
-                            , praosInitialStake = genesisStakeDist addrDist
-                            , praosEvolvingStake = evolvingStake
-                            , praosVerKeys = verKeys
-                            }
-                      , wlsConfigNodeId = nid
-                      }
-                , topLevelConfigLedger = ledgerConfig
-                , topLevelConfigBlock = SimpleBlockConfig
-                , topLevelConfigCodec = SimpleCodecConfig
-                , topLevelConfigStorage = SimpleStorageConfig (praosSecurityParam params)
-                , topLevelConfigCheckpoints = emptyCheckpointsMap
-                }
+              topLevelConfig
           , pInfoInitLedger =
               let ledgerState = genesisSimpleLedgerState addrDist
                   headerState = genesisHeaderState ()
-                  perasState = initPerasState ledgerConfig ledgerState headerState
+                  perasState = initPerasState topLevelConfig ledgerState headerState
                in ExtLedgerState
                     { ledgerState
                     , headerState
