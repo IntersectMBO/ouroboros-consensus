@@ -1266,6 +1266,18 @@ benchmark PerasCertDB-workload
     temporary,
     unstable-consensus-testlib,
 
+benchmark PerasRoundIndex-workload
+  import: common-bench
+  type: exitcode-stdio-1.0
+  hs-source-dirs: ouroboros-consensus/bench/PerasRoundIndex-workload
+  main-is: Main.hs
+  build-depends:
+    base,
+    containers,
+    optparse-applicative,
+    ouroboros-consensus,
+    process,
+
 benchmark LeiosDB-bench
   import: common-bench
   type: exitcode-stdio-1.0
