@@ -20,8 +20,10 @@ If that source also stalls, another copy may be useful.
 3. **Check again before sending** in [Runtime.hs](../../ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/LeiosFetch/Runtime.hs).
    The client discards an unsent request if the point lost focus,
    the job finished, or a worker already has the body in preparation.
-   A peer resuming progress prevents new hedges. A copy already queued
-   at another peer can still be sent.
+   It also checks whether another peer with a copy is making progress.
+   If so, the client discards its own unsent request and returns the
+   credit in the same STM transaction. With two such queued copies,
+   whichever client checks second sees the first release.
 4. **Observe the FIFO** in [NodeToNode/LeiosFetch.hs](../../ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Network/NodeToNode/LeiosFetch.hs).
    `runLeiosFetchClient` uses the network driver's send and receive
    observations. Only the oldest outstanding reply can trigger a stall.
@@ -31,6 +33,14 @@ If that source also stalls, another copy may be useful.
    while our handler is busy. When one copy completes a job, another
    already sent copy still uses its own credit until its handler returns
    or its client withdraws.
+
+## If a peer recovers before dispatch
+
+Suppose A owes us X followed by Y. While X is overdue we queue a
+second request for Y at B. If A replies to X before we dispatch B's
+request, discard the unsent copy. This saves B's upload if Y follows
+promptly. If A stalls again, we must wait until Y itself is overdue
+before asking B again. A request already on the wire stays there.
 
 ## When is a reply late?
 

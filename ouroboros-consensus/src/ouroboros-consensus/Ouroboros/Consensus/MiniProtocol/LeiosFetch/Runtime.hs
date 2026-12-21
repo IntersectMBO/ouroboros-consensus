@@ -185,11 +185,17 @@ bytesOf (LeiosBlockTxsRequest (MkLeiosBlockTxsRequest _ _ (Jobs.MkLeiosJob _ byt
 -- | A single healthy owner, including one still waiting to dispatch, suffices
 -- to withhold further copies. A blocked peer strands its entire FIFO.
 workEligible :: Ord peer => L.Work LeiosPoint -> RuntimeState m peer -> Bool
-workEligible work st =
+workEligible = eligibleExcept Nothing
+
+-- | At dispatch ignore the command's own reservation. The original peer
+-- may have resumed since a hedge was queued. Conversely, a replacement
+-- may now cover an unsent follower at the stalled peer.
+eligibleExcept :: Ord peer => Maybe peer -> L.Work LeiosPoint -> RuntimeState m peer -> Bool
+eligibleExcept self work st =
   not (preparing work st)
     && all stalled (L.ownersOf work (ledger st))
  where
-  stalled peer = maybe False blocked (Map.lookup peer (sessions st))
+  stalled peer = Just peer == self || maybe False blocked (Map.lookup peer (sessions st))
 
 enqueueRequest ::
   (IOLike m, Ord peer) =>
@@ -230,14 +236,16 @@ takeRequest :: IOLike m => Client m peer -> STM m (Command peer)
 takeRequest = readTQueue . clientQueue
 
 -- | Called once on a dequeued command, immediately before yielding it.
--- Release the reservation if the work is no longer needed.
+-- Recheck ownership and release any redundant copy in the same transaction.
+-- Two responsive clients cannot both discard their copies in favour of
+-- each other, since the second sees the first release.
 commitRequest :: (IOLike m, Ord peer) => Client m peer -> Command peer -> Bool -> STM m Bool
 commitRequest client@Client{clientRuntime = rt, clientPeer = peer} (Command key req budget) wanted = do
   st <- readTVar (runtimeFacts rt)
   case liveSession client st of
     Just session
       | Map.member key (L.leases (ledger st)) ->
-          if wanted && not (preparing work st)
+          if wanted && eligibleExcept (Just peer) work st
             then do
               let next = session{wireQueue = wireQueue session |> Wire key work (Left budget)}
               writeTVar (runtimeFacts rt) st{sessions = Map.insert peer next (sessions st)}

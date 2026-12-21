@@ -107,7 +107,7 @@ tests =
         deadline rt >>= (@?= Just (Time 10.15))
         expire rt (Time 10.15)
         void (queue c 1)
-    , testCase "recovery alone does not discard an already queued hedge" $ do
+    , testCase "discard an unsent hedge on recovery and allow another after a second stall" $ do
         rt <- new
         a <- open rt 0
         b <- open rt 1
@@ -116,10 +116,32 @@ tests =
         expire rt (Time 1)
         void (queue b 1)
         atomically $ R.completeWire a False >> R.finishHandler a first (Time 1)
+        hedge <- atomically $ R.takeRequest b
+        atomically (R.commitRequest b hedge True) >>= (@?= False)
+        st <- readTVarIO (R.runtimeFacts rt)
+        L.copies (L.Body (point 1)) (R.ledger st) @?= 1
+        L.usage 1 (R.ledger st) @?= L.Usage 0 0 0
+        ineligible b 1
+        deadline rt >>= (@?= Just (Time 1.15))
+        expire rt (Time 1.149)
+        ineligible b 1
+        expire rt (Time 1.15)
+        void (queue b 1)
+        dispatch b
+    , testCase "of two queued copies only the first to check is discarded" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        first <- send a 0
+        void (queue a 1)
+        expire rt (Time 1)
+        void (queue b 1)
+        atomically $ R.completeWire a False >> R.finishHandler a first (Time 1)
+        older <- atomically $ R.takeRequest a
+        atomically (R.commitRequest a older True) >>= (@?= False)
         dispatch b
         st <- readTVarIO (R.runtimeFacts rt)
-        L.copies (L.Body (point 1)) (R.ledger st) @?= 2
-        L.usage 1 (R.ledger st) @?= L.Usage 0 1 1
+        L.copies (L.Body (point 1)) (R.ledger st) @?= 1
     , testCase "a fast reply can finish before the send returns" $ do
         rt <- new
         a <- open rt 0
@@ -153,6 +175,20 @@ tests =
         atomically $ R.decoding a False
         expire rt (Time 3)
         blocked a >>= (@?= True)
+    , testCase "discard a hedge during reply handling and retry if the job remains unfinished" $ do
+        rt <- new
+        a <- open rt 0
+        b <- open rt 1
+        key <- send a 0
+        expire rt (Time 1)
+        void (queue b 0)
+        cmd <- atomically $ R.takeRequest b
+        atomically $ R.completeWire a False
+        atomically (R.commitRequest b cmd True) >>= (@?= False)
+        expire rt (Time 100)
+        ineligible b 0
+        atomically $ R.finishHandler a key (Time 100)
+        void (queue b 0)
     , testCase "a validated local copy suppresses both planning and queued dispatch" $ do
         rt <- new
         a <- open rt 0

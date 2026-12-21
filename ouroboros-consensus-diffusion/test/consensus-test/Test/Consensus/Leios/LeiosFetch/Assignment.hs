@@ -272,7 +272,7 @@ tests =
         expire 4
         void (plan rt os out')
         works c >>= (@?= [L.Job (point 1) 0])
-    , testCase "a TX hedge queued before recovery keeps its credit through dispatch" $ do
+    , testCase "discarding an unsent TX hedge on recovery preserves the original pick" $ do
         rt <- new
         a <- open rt 0
         b <- open rt 1
@@ -283,13 +283,19 @@ tests =
         atomically $ do
           R.observeSend a (Time 0)
           modifyTVar (R.runtimeFacts rt) (R.expireHeads (Time 2) (const True))
-        void (plan rt os out)
+        out' <- plan rt os out
         hedge <- atomically $ R.takeRequest b
         atomically $ R.completeWire a False
-        atomically (R.commitRequest b hedge True) >>= (@?= True)
+        atomically (R.commitRequest b hedge True) >>= (@?= False)
+        case R.commandRequest hedge of
+          LeiosBlockTxsRequest txs -> do
+            let undone = unpickTxRequest 1 txs out'
+            requestedJobsPerPeer undone @?= requestedJobsPerPeer out
+            ebState undone @?= ebState out
+          _ -> assertFailure "expected a TX hedge"
         st <- readTVarIO (R.runtimeFacts rt)
         L.usage 0 (R.ledger st) @?= L.Usage 1000 0 1
-        L.usage 1 (R.ledger st) @?= L.Usage 1000 0 1
+        L.usage 1 (R.ledger st) @?= L.Usage 0 0 0
     , testCase "if the next job does not fit, defer smaller jobs until it has a source" $ do
         rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxRequestedBytesSizePerPeer = 32768}
         a <- open rt 0
