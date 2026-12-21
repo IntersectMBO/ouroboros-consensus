@@ -26,6 +26,7 @@ module Ouroboros.Consensus.Storage.ChainDB.Impl.Query
   , getLatestPerasCertSeen
   , getPerasCertsAfter
   , getPerasCertIds
+  , getPerasCertIdMember
   , getPerasVotesAfter
   , getPerasVoteIds
   , getLatestPerasCertOnChainRound
@@ -59,6 +60,7 @@ import Data.Maybe.Strict (strictMaybeToMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Typeable
+import Data.Word (Word64)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types (WithArrivalTime)
 import Ouroboros.Consensus.Config
@@ -381,12 +383,16 @@ getLatestPerasCertSeen CDB{..} = PerasCertDB.getLatestCertSeen cdbPerasCertDB
 getPerasCertsAfter ::
   ChainDbEnv m blk ->
   PerasRoundNo ->
-  STM m (Map PerasRoundNo (m (WithArrivalTime (ValidatedPerasCert blk))))
+  Word64 ->
+  STM m (Map PerasRoundNo (m (Maybe (WithArrivalTime (ValidatedPerasCert blk)))))
 getPerasCertsAfter CDB{..} = PerasCertDB.getCertsAfter cdbPerasCertDB
 
 getPerasCertIds ::
   ChainDbEnv m blk -> STM m (Set PerasRoundNo)
 getPerasCertIds CDB{..} = PerasCertDB.getCertIds cdbPerasCertDB
+
+getPerasCertIdMember :: ChainDbEnv m blk -> STM m (PerasRoundNo -> Bool)
+getPerasCertIdMember CDB{..} = PerasCertDB.getCertIdMember cdbPerasCertDB
 
 getPerasVotesAfter ::
   ChainDbEnv m blk ->

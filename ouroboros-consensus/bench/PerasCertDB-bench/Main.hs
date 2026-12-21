@@ -13,6 +13,8 @@
 --   with weight 'boostWeight'. All parameters are set in 'benchmarkParams'.
 module Main (main) where
 
+import Bench.RoundSet (roundSetBenchmarks)
+import Bench.Storage (withStorageBenchmarks)
 import Cardano.Ledger.BaseTypes.NonZero (knownNonZeroBounded)
 import Data.List (iterate')
 import Data.Word (Word64)
@@ -69,11 +71,14 @@ benchmarkParams =
 
 main :: IO ()
 main =
-  Test.Tasty.Bench.defaultMain $
-    concat
-      [ map benchWeightBoostOfFragment inputs
-      , map benchTakeVolatileSuffix inputs
-      ]
+  withStorageBenchmarks $ \storageBenchmarks ->
+    Test.Tasty.Bench.defaultMain $
+      storageBenchmarks
+        <> roundSetBenchmarks
+        <> concat
+          [ map benchWeightBoostOfFragment inputs
+          , map benchTakeVolatileSuffix inputs
+          ]
  where
   -- NOTE: we do not use the 'env' combinator to set up the test data since
   --       it requires 'NFData' for 'AF.AnchoredFragment'. While the necessary

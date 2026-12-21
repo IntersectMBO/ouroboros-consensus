@@ -358,6 +358,7 @@ library
     Ouroboros.Consensus.Storage.PerasCertDB
     Ouroboros.Consensus.Storage.PerasCertDB.API
     Ouroboros.Consensus.Storage.PerasCertDB.Impl
+    Ouroboros.Consensus.Storage.PerasCertDB.RoundSet
     Ouroboros.Consensus.Storage.PerasVoteDB
     Ouroboros.Consensus.Storage.PerasVoteDB.API
     Ouroboros.Consensus.Storage.PerasVoteDB.Impl
@@ -1231,13 +1232,51 @@ benchmark PerasCertDB-bench
   hs-source-dirs: ouroboros-consensus/bench/PerasCertDB-bench
   main-is: Main.hs
   other-modules:
+    Bench.RoundSet
+    Bench.Storage
   build-depends:
     base,
+    bytestring,
     cardano-ledger-core,
+    containers,
+    contra-tracer,
+    filepath,
+    fs-api,
+    nonempty-containers,
     ouroboros-consensus,
     ouroboros-network:api,
     tasty-bench,
+    temporary,
     unstable-consensus-testlib,
+
+benchmark PerasCertDB-workload
+  import: common-bench
+  type: exitcode-stdio-1.0
+  hs-source-dirs: ouroboros-consensus/bench/PerasCertDB-workload
+  main-is: Main.hs
+  build-depends:
+    base,
+    containers,
+    contra-tracer,
+    directory,
+    filepath,
+    fs-api,
+    nonempty-containers,
+    ouroboros-consensus,
+    temporary,
+    unstable-consensus-testlib,
+
+benchmark PerasRoundIndex-workload
+  import: common-bench
+  type: exitcode-stdio-1.0
+  hs-source-dirs: ouroboros-consensus/bench/PerasRoundIndex-workload
+  main-is: Main.hs
+  build-depends:
+    base,
+    containers,
+    optparse-applicative,
+    ouroboros-consensus,
+    process,
 
 benchmark LeiosDB-bench
   import: common-bench

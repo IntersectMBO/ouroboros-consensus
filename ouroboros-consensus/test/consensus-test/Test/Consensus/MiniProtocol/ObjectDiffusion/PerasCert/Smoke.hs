@@ -9,6 +9,7 @@ import Control.Monad (join)
 import Control.Tracer (contramap, nullTracer)
 import Data.Functor.Identity (Identity (..))
 import qualified Data.Map as Map
+import Data.Maybe (catMaybes)
 import Network.TypedProtocol.Driver.Simple (runPeer, runPipelinedPeer)
 import Ouroboros.Consensus.Block.SupportsPeras
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
@@ -97,9 +98,9 @@ prop_smoke =
                   getAllPoolContent pool = do
                     certsMap <-
                       atomically $
-                        PerasCertDB.getCertsAfter pool zeroPerasRoundNo
+                        PerasCertDB.getCertsAfter pool zeroPerasRoundNo maxBound
                     certs' <- sequence (Map.elems certsMap)
-                    pure $ vpcCert . forgetArrivalTime <$> certs'
+                    pure $ vpcCert . forgetArrivalTime <$> catMaybes certs'
 
               return
                 ( outboundPoolReader
