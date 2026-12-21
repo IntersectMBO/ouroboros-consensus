@@ -61,6 +61,7 @@ The top-level available queries depend on the `NodeToClientVersion`.
 |`NodeToClientVersion`|`QueryVersion` |Available top-level queries                                                            |
 |---------------------|---------------|---------------------------------------------------------------------------------------|
 |`NodeToClientV_23`   |`QueryVersion3`|`BlockQuery`, `GetSystemStart`, `GetChainBlockNo`, `GetChainPoint`, `DebugLedgerConfig`|
+|`NodeToClientV_24`   |`QueryVersion3`|`BlockQuery`, `GetSystemStart`, `GetChainBlockNo`, `GetChainPoint`, `DebugLedgerConfig`|
 
 Particular block-query versions are of type `BlockNodeToClientVersion blk`,
 which is associated with the global `NodeToClientVersion` in
@@ -72,24 +73,24 @@ instead we focus on the Cardano version. All the current versions imply also
 | `NodeToClientVersion` | `BlockNodeToClientVersion blk` | `ShelleyNodeToClientVersion`   |
 |-----------------------|--------------------------------|--------------------------------|
 | `NodeToClientV_23`    | `CardanoNodeToClientVersion19` | `ShelleyNodeToClientVersion15` |
+| `NodeToClientV_24`    | `CardanoNodeToClientVersion20` | `ShelleyNodeToClientVersion16` |
 
 What determines when a version may be dropped is the `cardano-node` release
-that first shipped it, since a client built against an older `cardano-node` can
-offer nothing newer than that release's maximum:
+that first offered it without experimental protocols, i.e. as
+`latestReleasedNodeVersion`, since a client built against an older
+`cardano-node` offers nothing newer than that release's maximum:
 
-| `NodeToClientVersion` | First shipped in `cardano-node` |
-|-----------------------|---------------------------------|
-| `NodeToClientV_16`    | 9.0.0                           |
-| `NodeToClientV_17`    | 9.2.0                           |
-| `NodeToClientV_18`    | 10.1.1                          |
-| `NodeToClientV_19`    | 10.2.1                          |
-| `NodeToClientV_20`    | 10.3.1                          |
-| `NodeToClientV_21`    | 10.6.0                          |
-| `NodeToClientV_22`    | 10.6.0                          |
-| `NodeToClientV_23`    | 10.7.0                          |
-
-Note that 11.x introduced no new version: 10.7.1 and 11.0.1 both use
-`ouroboros-consensus-3.0.1.0` and so offer the very same set.
+| `NodeToClientVersion` | First released in `cardano-node` |
+|-----------------------|----------------------------------|
+| `NodeToClientV_16`    | 9.0.0                            |
+| `NodeToClientV_17`    | 9.2.0                            |
+| `NodeToClientV_18`    | 10.1.1                           |
+| `NodeToClientV_19`    | 10.2.1                           |
+| `NodeToClientV_20`    | 10.3.1                           |
+| `NodeToClientV_21`    | 10.6.0                           |
+| `NodeToClientV_22`    | 10.6.0                           |
+| `NodeToClientV_23`    | 10.7.0                           |
+| `NodeToClientV_24`    | 12.0.0                           |
 
 This table is mirrored by the comment on `supportedNodeToClientVersions` for
 `CardanoBlock`, in
