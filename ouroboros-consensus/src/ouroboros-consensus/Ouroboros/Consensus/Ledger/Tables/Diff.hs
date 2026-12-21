@@ -1,8 +1,10 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE MagicHash #-}
 
 module Ouroboros.Consensus.Ledger.Tables.Diff
   ( -- * Types
@@ -55,6 +57,7 @@ import qualified Data.Map.Strict as Map
 import Data.Monoid
 import Data.Set (Set)
 import qualified Data.Set as Set
+import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics
 import NoThunks.Class
 import Prelude hiding (null)
@@ -108,12 +111,17 @@ diff m1 m2 =
       (Merge.mapMissing $ \_k _v -> Delete)
       (Merge.mapMissing $ \_k v -> Insert v)
       ( Merge.zipWithMaybeMatched $ \_k v1 v2 ->
-          if v1 == v2
+          if v1 `ptrEq` v2 || v1 == v2
             then Nothing
             else Just (Insert v2)
       )
       m1
       m2
+
+-- | Whether both are the same heap object, so equal without comparing them: a
+-- value the ledger did not touch keeps its object.
+ptrEq :: a -> a -> Bool
+ptrEq !x !y = isTrue# (reallyUnsafePtrEquality# x y)
 
 fromMap :: Map k (Delta v) -> Diff k v
 fromMap = Diff
