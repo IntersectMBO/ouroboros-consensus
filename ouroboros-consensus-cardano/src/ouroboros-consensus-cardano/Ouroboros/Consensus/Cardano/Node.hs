@@ -456,11 +456,13 @@ data CardanoProtocolParams c = CardanoProtocolParams
   , cardanoLedgerTransitionConfig :: L.TransitionConfig L.LatestKnownEra
   , cardanoCheckpoints :: CheckpointsMap (CardanoBlock c)
   , cardanoProtocolVersion :: ProtVer
-  -- ^ The greatest protocol version that this node's software and config
-  -- files declare to handle correctly.
+  -- ^ The major version is the greatest protocol version that this node's
+  -- software and config files declare to handle correctly. The minor version
+  -- is the node's self-reported software tag, as defined by
+  -- [CIP-0203](https://cips.cardano.org/cip/CIP-0203).
   --
   -- This parameter has two consequences. First, the blocks minted
-  -- will include the protocol version in their header, but
+  -- will include both in their header, but
   -- essentially only for public signaling (eg measuring the
   -- percentage of adoption of software updates).
   --
