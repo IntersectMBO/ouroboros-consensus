@@ -3,15 +3,18 @@
 module Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty
   ( Penalty
   , Score
+  , Snapshot (..)
   , emptyPenalty
   , zeroScore
   , halfLife
   , scoreValue
   , effectiveScore
   , chargePenalty
+  , penaltySnapshot
   ) where
 
 import Control.Monad.Class.MonadTime.SI (DiffTime, Time, diffTime)
+import Data.Maybe.Strict (StrictMaybe (..))
 import Data.Word (Word32)
 
 -- | Finite non-negative ranking evidence. The hidden constructor prevents
@@ -21,6 +24,15 @@ newtype Score = Score Double
 
 -- | Last charged evidence only: no per-stall history or aging timer is retained.
 data Penalty = Empty | Penalty !Score !Time
+  deriving (Eq, Show)
+
+-- | Detached saved evidence; its timestamp is not refreshed by observation.
+data Snapshot = Snapshot
+  { savedScore :: !Score
+  -- ^ Stored score immediately after the last qualifying charge, or zero.
+  , savedAt :: !(StrictMaybe Time)
+  -- ^ Monotonic baseline, absent before the first charge.
+  }
   deriving (Eq, Show)
 
 emptyPenalty :: Penalty
@@ -52,3 +64,7 @@ chargePenalty now previous =
   let score = min (fromIntegral (maxBound :: Word32)) (scoreValue (effectiveScore now previous) + 1)
       at = case previous of Empty -> now; Penalty _ old -> max now old
    in Penalty (Score score) at
+
+penaltySnapshot :: Penalty -> Snapshot
+penaltySnapshot Empty = Snapshot zeroScore SNothing
+penaltySnapshot (Penalty score at) = Snapshot score (SJust at)

@@ -19,6 +19,7 @@ import Control.Concurrent.Class.MonadSTM.Strict
   , readTMVar
   , readTVar
   , readTVarIO
+  , writeTVar
   )
 import Control.Exception (try)
 import Control.Monad (forM_, void)
@@ -92,7 +93,8 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs (LeiosJobId (..), nullJobPool)
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
-  ( FetchArrivalBytes
+  ( ClosureSummary (..)
+  , FetchArrivalBytes
   , TraceLeiosFetchClientEvent (..)
   , fetchArrivalEvicted
   , fetchArrivalExtra
@@ -129,6 +131,26 @@ tests =
     , testCase
         "the client fetches only the transactions of a body that the mempool does not hold"
         test_partFromMempool
+    , testCase "the forge fills the second job after two copies of the first settle" $
+        test_forgedAfterOverlap
+    , testCase "a write overtaken by promotion cannot establish payload origins" $ do
+        let (point, eb, txs) = fixture
+        (base, notes, traces) <- withTraces newContext
+        db <- newLeiosDBInMemory
+        writer <- openWriter db
+        let ctx = base{lfcWriter = writer}
+        processLeiosBlock
+          ctx
+          peer
+          (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
+          (serialiseEndorserBlock eb)
+        req <- closureRequest ctx point
+        leiosDbPromoteToImmutable db (SlotNo 6) []
+        processLeiosBlockTxs ctx peer req (V.fromList txs)
+        -- The existing acquisition API permits this race. The origin
+        -- summary must not claim the dropped write supplied the closure.
+        awaitNotes notes 2 >>= (@?= [AcquiredBody point, AcquiredClosure point])
+        summaries traces >>= (@?= [])
     , testCase "the client disconnects a peer whose body has another hash" $
         test_wrongHash
     , testCase
@@ -275,6 +297,7 @@ newContextGated point gate = do
         , lfcSystemTime = SystemTime (pure (RelativeTime 0)) (pure ())
         , lfcMempoolTxs = noMempoolTxsAndVersion0
         , lfcTracer = nullTracer
+        , lfcDetailTracer = nullTracer
         }
     , notes
     )
@@ -352,15 +375,29 @@ test_closureFromMempool = do
 test_partFromMempool :: Assertion
 test_partFromMempool = do
   let (point, eb, txs) = fixture
-  (ctx, notes) <- newContext
+  (ctx, notes, traces) <- withTraces newContext
   processLeiosBlock
     (withMempool (drop 1 txs) ctx)
     peer
     (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
     (serialiseEndorserBlock eb)
   awaitNotes notes 1 >>= (@?= [AcquiredBody point])
-  closureRequest ctx point >>= \req -> processLeiosBlockTxs ctx peer req (V.fromList (take 1 txs))
+  req <- closureRequest ctx point
+  active <- readMVar (lfcOutstanding ctx)
+  Map.keys (closureCoverage active) @?= [point]
+  closureCoverage (pruneOutstandingToImmTip (SlotNo 6) active) @?= Map.empty
+  let reply = processLeiosBlockTxs ctx peer req (V.fromList (take 1 txs))
+  reply
+  reply
   awaitNotes notes 2 >>= (@?= [AcquiredBody point, AcquiredClosure point])
+  summaries traces >>= (@?= [(point, ClosureSummary 13 6 7 1 (Just 7) False)])
+  out <- readMVar (lfcOutstanding ctx)
+  closureCoverage out @?= Map.empty
+
+summaries :: StrictTVar IO [TraceLeiosFetchClientEvent Int] -> IO [(LeiosPoint, ClosureSummary)]
+summaries traces = do
+  events <- readTVarIO traces
+  pure [(p, s) | TraceLeiosFetchClientClosureSummary p s <- events]
 
 -- | The one request the decision logic makes of a peer that offers the closure
 -- of the endorser block at this point, whose body the client holds.
@@ -504,7 +541,7 @@ test_prunedWhileWriting = do
 test_forgedAfterBody :: Assertion
 test_forgedAfterBody = do
   let (point, eb, _txs) = fixture
-  (ctx, notes) <- newContext
+  (ctx, notes, traces) <- withTraces newContext
   processLeiosBlock
     ctx
     peer
@@ -513,6 +550,7 @@ test_forgedAfterBody = do
   awaitNotes notes 1 >>= (@?= [AcquiredBody point])
   acquireForgedEb ctx (fixtureElection point) fixtureForged
   reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
+  summaries traces >>= (@?= [(point, ClosureSummary 13 13 0 0 (Just 13) True)])
 
 -- | The node's own forge produces the 'fixture''s endorser block, and once its
 -- writes have settled, another of the node's forges produces the same endorser
@@ -520,12 +558,13 @@ test_forgedAfterBody = do
 test_forgedAgain :: Assertion
 test_forgedAgain = do
   let (point, _eb, _txs) = fixture
-  (ctx, notes) <- newContext
+  (ctx, notes, traces) <- withTraces newContext
   acquireForgedEb ctx (fixtureElection point) fixtureForged
   reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
   acquireForgedEb ctx (fixtureElection point) fixtureForged
   reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
   readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+  summaries traces >>= (@?= [(point, ClosureSummary 13 13 0 0 Nothing True)])
 
 assertNoBody :: LeiosPoint -> LeiosOutstanding peer -> Assertion
 assertNoBody point outstanding = case Map.lookup point (ebState outstanding) of
@@ -862,6 +901,49 @@ test_overlappingTxsReplies = do
     ("the bytes were not needed once and redundant once: " <> show byPeer)
     (byPeer == [needed, redundant] || byPeer == [redundant, needed])
   readTVarIO notes >>= (@?= [AcquiredClosure point, AcquiredBody point])
+  summaries traces >>= (@?= [(point, ClosureSummary 13 0 13 2 (Just 13) False)])
+
+-- Each job contains one TX. The first job's copies overlap while the
+-- second job stays outstanding. The clock advances during the body write.
+test_forgedAfterOverlap :: Assertion
+test_forgedAfterOverlap = do
+  let first = BS8.replicate 12000 'a'
+      bytes = first :| [BS8.replicate 11000 'b']
+      eb = endorserBlockFromTxBytes bytes
+      point = MkLeiosPoint (SlotNo 5) (endorserBlockHash eb)
+  now <- newTVarIO (RelativeTime 6)
+  (base, notes, traces) <-
+    withTraces (newContextAt point (atomically $ writeTVar now (RelativeTime 20)))
+  (hold, awaitHeld, release) <- newWriteHold
+  let ctx =
+        base
+          { lfcWriter = holdingTxs hold (lfcWriter base)
+          , lfcSystemTime = SystemTime (readTVarIO now) (pure ())
+          }
+  modifyMVar_ (lfcOutstanding ctx) $ pure . recordReferencedPoint point (SJust (RelativeTime 5))
+  processLeiosBlock
+    ctx
+    peer
+    (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
+    (serialiseEndorserBlock eb)
+  reqs <- closureRequests ctx point
+  length reqs @?= 2
+  req <- case [r | r@(MkLeiosBlockTxsRequest _ (MkLeiosJobId 0) _) <- reqs] of
+    [r] -> pure r
+    _ -> assertFailure "missing or duplicate first job"
+  let reply p = processLeiosBlockTxs ctx p req (V.singleton (MkLeiosTx first))
+  withAsync (reply peer) $ \a -> withAsync (reply otherPeer) $ \b -> do
+    awaitHeld 2
+    release
+    wait a >> wait b
+  summaries traces >>= (@?= [])
+  acquireForgedEb ctx (fixtureElection point) (forgeLeiosEb minBound bytes)
+  awaitNotes notes 2 >>= (@?= [AcquiredBody point, AcquiredClosure point])
+  summaries traces >>= (@?= [(point, ClosureSummary 23000 11000 12000 1 (Just 23000) True)])
+  events <- readTVarIO traces
+  [age | TraceLeiosFetchClientBlockAcquired _ age <- events] @?= [Just 1]
+  [age | TraceLeiosFetchClientBlockTxsAcquired _ age <- events] @?= [Just 15]
+  closureCoverage <$> readMVar (lfcOutstanding ctx) >>= (@?= Map.empty)
 
 -- | This writer, whose transaction writes are not done until this returns.
 holdingTxs :: IO () -> LeiosDbWriter IO -> LeiosDbWriter IO
@@ -995,6 +1077,7 @@ test_txsAfterForged = do
   processLeiosBlockTxs ctx peer req (V.fromList txs)
   awaitArrivals txsArrivals traces 1 >>= (@?= [(peer, point, fetchArrivalExtra closure)])
   reverse <$> readTVarIO notes >>= (@?= [AcquiredBody point, AcquiredClosure point])
+  summaries traces >>= (@?= [(point, ClosureSummary 13 13 0 0 (Just 13) True)])
 
 -- | The 'fixture''s endorser block, as the node's own forge produces it.
 fixtureForged :: ForgedEndorserBlock

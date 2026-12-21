@@ -18,6 +18,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , recordOfferAt
   , workStillNeeded
   , assignRequests
+  , assignRequestsObserved
   , orderedClosureSources
 
     -- * Outstanding state
@@ -78,11 +79,14 @@ import Ouroboros.Consensus.Leios.Types
   , TxHash
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Coverage (Coverage)
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchSelection (..))
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Util.IOLike (IOLike, Time, atomically, readTVar)
 import System.Random (StdGen)
@@ -196,6 +200,8 @@ data LeiosOutstanding peer = MkLeiosOutstanding
   -- ^ Picks by peer and point, including queued jobs. Used to return
   -- picks on disconnect and to skip covered jobs during assignment.
   -- A pick can outlive its job if another copy completes first.
+  , closureCoverage :: !(Map LeiosPoint Coverage)
+  -- ^ Trace counters for incomplete closures. Drop on completion or pruning.
   , leiosFetchPrng :: !StdGen
   -- ^ The LeiosFetch decision loop's own PRNG, threaded through each iteration.
   -- Used to shuffle which job is drawn when assigning tx-closure work to a peer
@@ -212,6 +218,7 @@ emptyLeiosOutstanding prng prunedSlot =
     , elFocus = Map.empty
     , outstandingPrunedSlot = prunedSlot
     , requestedJobsPerPeer = Map.empty
+    , closureCoverage = Map.empty
     , leiosFetchPrng = prng
     }
 
@@ -509,6 +516,7 @@ pruneOutstandingToImmTip :: SlotNo -> LeiosOutstanding peer -> LeiosOutstanding 
 pruneOutstandingToImmTip immTipSlot outstanding =
   outstanding
     { ebState = Map.dropWhileAntitone ((< immTipSlot) . pointSlotNo) (ebState outstanding)
+    , closureCoverage = Map.dropWhileAntitone ((< immTipSlot) . pointSlotNo) (closureCoverage outstanding)
     , elFocus = Map.dropWhileAntitone ((< immTipSlot) . electionSlot) (elFocus outstanding)
     , outstandingPrunedSlot = max (outstandingPrunedSlot outstanding) immTipSlot
     }
@@ -728,6 +736,7 @@ data Sources m peer = Sources
   { bodies :: !(Map peer (R.Client m peer))
   , transactions :: !(Map peer (P.Score, R.Client m peer))
   , waiting :: !(Map peer (L.Work LeiosPoint))
+  , admissions :: !(A.Batch peer)
   }
 
 stopSource :: Ord peer => peer -> Sources m peer -> Sources m peer
@@ -749,7 +758,20 @@ assignRequests ::
   Map peer PeerOffers ->
   LeiosOutstanding peer ->
   m (LeiosOutstanding peer)
-assignRequests rt now forecast horizon offers outstanding = do
+assignRequests rt now forecast horizon offers outstanding =
+  fst <$> assignRequestsObserved rt now forecast horizon offers outstanding
+
+-- | Publish the captured events after releasing the outstanding-state lock.
+assignRequestsObserved ::
+  (IOLike m, Ord peer) =>
+  R.Runtime m peer ->
+  Time ->
+  (SlotNo -> Either OutsideForecastRange (LeiosEbByteSizes SizeLimit)) ->
+  Maybe (SlotNo, Word64) ->
+  Map peer PeerOffers ->
+  LeiosOutstanding peer ->
+  m (LeiosOutstanding peer, [A.Observation peer])
+assignRequestsObserved rt now forecast horizon offers outstanding = do
   facts <- atomically $ readTVar (R.runtimeFacts rt)
   let responsive = Map.filter (not . R.blocked) (R.sessions facts)
       available = Map.intersection offers responsive
@@ -771,14 +793,16 @@ assignRequests rt now forecast horizon offers outstanding = do
         Map.unionsWith NEIntSet.union $
           Map.elems $
             Map.intersection (requestedJobsPerPeer outstanding) responsive
-  (out, sources) <- foldM (visit covered) (outstanding, Sources bodyClients ranked Map.empty) points
+  (out, sources) <-
+    foldM (visit covered) (outstanding, Sources bodyClients ranked Map.empty A.emptyBatch) points
+  reports <- A.collectAdmissions rt (admissions sources)
   -- A later source may have taken a job that stopped an earlier one.
   -- Give the earlier source a chance to use its remaining credit.
   unless (Map.null (waiting sources)) $ atomically $ do
     latest <- readTVar (R.runtimeFacts rt)
     when (any (\work -> not (R.workEligible work latest)) (waiting sources)) $
       W.notifyReadiness (R.runtimeReady rt)
-  pure out
+  pure (out, reports)
  where
   -- Skip a peer for this whole pass if it offers only completed points
   -- or the wrong half. Once the last relevant peer runs out of credit
@@ -809,18 +833,19 @@ assignRequests rt now forecast horizon offers outstanding = do
     held = maybe IntSet.empty NEIntSet.toSet (Map.lookup point covered)
 
   offerBody _ state [] = pure state
-  offerBody point state@(out, sources) ((peer, client) : rest) =
+  offerBody point state@(out, previous) ((peer, client) : rest) =
     case Map.lookup peer offers >>= Map.lookup point . bodyOffers of
       Just (size, supplied)
         | Just limits <- bounds point supplied -> do
             let req = LeiosBlockRequest (MkLeiosBlockRequest point size limits)
-            result <- atomically (R.enqueueRequest client now req)
+            (result, batch) <- A.admit client now SNothing req (admissions previous)
+            let sources = previous{admissions = batch}
             case result of
-              Right _ -> pure state
-              Left R.WorkIneligible -> pure state
+              Right _ -> pure (out, sources)
+              Left R.WorkIneligible -> pure (out, sources)
               Left (R.ReservationRejected L.BodyCountLimit) ->
                 offerBody point (out, sources{bodies = Map.delete peer (bodies sources)}) rest
-              Left (R.ReservationRejected L.SamePeerCopy) -> offerBody point state rest
+              Left (R.ReservationRejected L.SamePeerCopy) -> offerBody point (out, sources) rest
               Left _ -> offerBody point (out, stopSource peer sources) rest
       _ -> offerBody point state rest
   bounds point supplied = case supplied of
@@ -834,7 +859,7 @@ assignRequests rt now forecast horizon offers outstanding = do
   assignJobs _ _ state _ [] = pure state
   assignJobs point original state@(out, sources) held (client : rest) = do
     (out', sources') <- case Map.lookup point (ebState out) of
-      Just (MkEbState onset (BodyAcquired pool)) -> go onset held pool out
+      Just (MkEbState onset (BodyAcquired pool)) -> go onset held pool out (admissions sources)
       _ -> pure state
     -- Exclude successful picks for the rest of the sources, even if
     -- this peer deferred a larger job or could never afford it.
@@ -844,14 +869,20 @@ assignRequests rt now forecast horizon offers outstanding = do
     assignJobs point original (out', sources') held' rest
    where
     peer = R.clientPeer client
-    go onset tried pool acc =
+    selection = case Map.lookup peer (transactions sources) of
+      Just (score, _) ->
+        let offeredAt = Map.lookup peer offers >>= Map.lookup point . closureOffers
+         in SJust (FetchSelection now score (maybe SNothing SJust offeredAt))
+      Nothing -> SNothing
+    go onset tried pool acc batch =
       case Jobs.pickLeastRequestedJobExcept (leiosFetchPrng acc) tried pool of
-        Nothing -> pure (acc, sources)
+        Nothing -> pure (acc, sources{admissions = batch})
         Just (jid@(Jobs.MkLeiosJobId i), job, nextPool, nextPrng) -> do
           let req = LeiosBlockTxsRequest (MkLeiosBlockTxsRequest point jid job)
               next = acc{leiosFetchPrng = nextPrng}
-              more = go onset (IntSet.insert i tried)
-          result <- atomically (R.enqueueRequest client now req)
+          (result, batch') <- A.admit client now selection req batch
+          let more jobs out' = go onset (IntSet.insert i tried) jobs out' batch'
+              updated = sources{admissions = batch'}
           case result of
             Right _ ->
               more
@@ -868,14 +899,14 @@ assignRequests rt now forecast horizon offers outstanding = do
             Left (R.ReservationRejected L.TransactionCreditLimit) ->
               pure
                 ( next
-                , sources
+                , updated
                     { transactions = Map.delete peer (transactions sources)
                     , waiting = Map.insert peer (L.Job point i) (waiting sources)
                     }
                 )
-            Left R.SourceClosed -> pure (next, stopSource peer sources)
-            Left R.SourceBlocked -> pure (next, stopSource peer sources)
-            Left (R.ReservationRejected L.RequestCountLimit) -> pure (next, stopSource peer sources)
+            Left R.SourceClosed -> pure (next, stopSource peer updated)
+            Left R.SourceBlocked -> pure (next, stopSource peer updated)
+            Left (R.ReservationRejected L.RequestCountLimit) -> pure (next, stopSource peer updated)
             -- Already owned, being written, or too large even for this
             -- peer's entire credit. A different job might be serviceable.
             Left _ -> more pool next

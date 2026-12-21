@@ -10,6 +10,9 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing as T
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Util.IOLike
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
@@ -150,7 +153,12 @@ tests =
         atomically $ do
           R.completeWire a False
           R.finishHandler a key (Time 0.1)
-          R.observeSend a (Time 0.2)
+          W.awaitReadiness (R.runtimeReady rt)
+        events <- atomically (A.observeSend a (Time 0.2))
+        case events of
+          [A.Detail actual (FetchTransition _ FetchSendReturned at _)] -> (actual, at) @?= (key, Time 0.2)
+          _ -> assertFailure "expected a send return with no spurious activation"
+        atomically ((True <$ W.awaitReadiness (R.runtimeReady rt)) `orElse` pure False) >>= (@?= False)
         deadline rt >>= (@?= Nothing)
         st <- readTVarIO (R.runtimeFacts rt)
         R.ledger st @?= L.emptyLedger
@@ -207,6 +215,8 @@ tests =
         R.ledger st @?= L.emptyLedger
         atomically $ R.releaseBody rt (point 0)
         void (queue c 0)
+    , testCase "only the first close reports the released credit" $
+        mapM_ checkClose [False, True]
     , testCase "a late callback cannot touch a replacement invocation" $ do
         rt <- new
         a <- open rt 0
@@ -224,3 +234,16 @@ tests =
         st <- readTVarIO (R.runtimeFacts rt)
         L.copies (L.Body (point 0)) (R.ledger st) @?= 1
     ]
+
+checkClose :: Bool -> Assertion
+checkClose driverFirst = do
+  rt <- new
+  a <- open rt 0
+  void (send a 0)
+  let driver = atomically (A.invocationClosed a True)
+      unregister = atomically (A.registrationRemoved rt 0 <* R.closePeer rt 0)
+  events <- if driverFirst then (++) <$> driver <*> unregister else (++) <$> unregister <*> driver
+  case events of
+    [A.Routine _ (FetchInvocationClosed used True)] -> (driverFirst, fetchBodies used) @?= (True, 1)
+    [A.Routine _ (FetchRegistrationRemoved used)] -> (driverFirst, fetchBodies used) @?= (False, 1)
+    _ -> assertFailure "expected a single terminal event"

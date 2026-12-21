@@ -8,7 +8,13 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime
   , RuntimeState (..)
   , Session (..)
   , Client (..)
+  , CloseReport (..)
   , Command (..)
+  , Wire (..)
+  , Receiving (..)
+  , liveSession
+  , usageSummary
+  , enqueueCommand
   , RequestError (..)
   , AdmissionRejection (..)
   , newRuntime
@@ -18,6 +24,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime
   , closePeer
   , enqueueRequest
   , workOf
+  , bytesOf
   , workEligible
   , takeRequest
   , commitRequest
@@ -31,6 +38,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime
   , expireHeads
   ) where
 
+import qualified Control.Concurrent.Class.MonadSTM.Strict as S
 import Control.Monad (when)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -48,6 +56,7 @@ import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Request
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing as T
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (FetchLimit, FetchUsage (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (maxLeiosTxsRequestBytesSize)
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Util.IOLike
@@ -94,7 +103,18 @@ data Session m peer = Session
   , blocked :: !Bool
   -- ^ The head has expired and its reply has not arrived.
   , closurePenalty :: !P.Penalty
+  , sending :: !(Maybe (Wire peer))
+  -- ^ The reply may finish before send returns. Only one send can be in progress.
+  , pressure :: ![FetchLimit]
+  -- ^ Last limits reported by the decision loop.
+  , closeReport :: !(S.StrictTVar m CloseReport)
+  -- ^ The driver can keep draining after the session leaves the map.
   }
+
+-- | The driver and registration bracket can finish in either order.
+-- A demoted client releases its credit when it starts draining, so save
+-- that snapshot until the driver can report the outcome.
+data CloseReport = Active | Draining !FetchUsage | Reported
 
 -- | 'Handling' records whether the decoder left input for the next
 -- reply. In that case 'finishHandler' resumes in 'Decoding'.
@@ -108,13 +128,14 @@ data Command peer = Command
   }
 
 -- | Only the typed receiver needs the request itself after dispatch.
-data Wire peer = Wire !(L.AttemptKey peer) !(L.Work LeiosPoint) !(Either T.Snapshot T.Clock)
+data Wire peer = Wire !(L.AttemptKey peer) !(L.Work LeiosPoint) !Word32 !(Either T.Snapshot T.Clock)
 
 data Client m peer = Client
   { clientRuntime :: !(Runtime m peer)
   , clientPeer :: !peer
   , clientInvocation :: !Natural
   , clientQueue :: !(TQueue m (Command peer))
+  , clientCloseReport :: !(S.StrictTVar m CloseReport)
   }
 
 newRuntime :: IOLike m => LeiosFetchStaticEnv -> m (Runtime m peer)
@@ -124,7 +145,7 @@ newRuntime cfg = do
   Runtime checked facts <$> atomically W.newReadiness
 
 clientFor :: Runtime m peer -> peer -> Session m peer -> Client m peer
-clientFor rt peer session = Client rt peer (invocation session) (queued session)
+clientFor rt peer session = Client rt peer (invocation session) (queued session) (closeReport session)
 
 openClient ::
   (IOLike m, Ord peer) =>
@@ -133,8 +154,9 @@ openClient rt peer big rtt = do
   st <- readTVar (runtimeFacts rt)
   when (Map.member peer (sessions st)) (throwSTM SessionExists)
   queue <- newTQueue
+  report <- S.newTVar Active
   let n = nextInvocation st
-      session = Session n big rtt 0 queue Seq.empty Nothing AwaitingInput False P.emptyPenalty
+      session = Session n big rtt 0 queue Seq.empty Nothing AwaitingInput False P.emptyPenalty Nothing [] report
   writeTVar
     (runtimeFacts rt)
     st{sessions = Map.insert peer session (sessions st), nextInvocation = n + 1}
@@ -145,6 +167,15 @@ liveSession :: Ord peer => Client m peer -> RuntimeState m peer -> Maybe (Sessio
 liveSession client st = do
   session <- Map.lookup (clientPeer client) (sessions st)
   if invocation session == clientInvocation client then Just session else Nothing
+
+usageSummary :: Ord peer => Runtime m peer -> peer -> RuntimeState m peer -> FetchUsage
+usageSummary rt peer state =
+  let L.Usage bytes bodies _ = L.usage peer (ledger state)
+      cfg = runtimeConfig rt
+      limit = case Map.lookup peer (sessions state) of
+        Just session | bigLedger session -> maxRequestedBytesSizePerBigLedgerPeer cfg
+        _ -> maxRequestedBytesSizePerPeer cfg
+   in FetchUsage bytes bodies limit (maxBodiesPerPeer cfg)
 
 -- | Any of a connection's protocols can end its registration. The peer
 -- here includes its registration number, so it cannot name a newer one.
@@ -164,7 +195,11 @@ closeClient client@Client{clientRuntime = rt, clientPeer = peer} = do
   st <- readTVar (runtimeFacts rt)
   case liveSession client st of
     Nothing -> pure False
-    Just _ -> do
+    Just session -> do
+      report <- S.readTVar (closeReport session)
+      case report of
+        Active -> S.writeTVar (closeReport session) (Draining (usageSummary rt peer st))
+        _ -> pure ()
       writeTVar
         (runtimeFacts rt)
         st
@@ -203,7 +238,13 @@ enqueueRequest ::
   Time ->
   LeiosFetchRequest ->
   STM m (Either AdmissionRejection (L.AttemptKey peer))
-enqueueRequest client@Client{clientRuntime = rt, clientPeer = peer} now req = do
+enqueueRequest client now req = fmap commandKey <$> enqueueCommand client now req
+
+-- | The decision loop traces the same immutable budget it queued.
+enqueueCommand ::
+  (IOLike m, Ord peer) =>
+  Client m peer -> Time -> LeiosFetchRequest -> STM m (Either AdmissionRejection (Command peer))
+enqueueCommand client@Client{clientRuntime = rt, clientPeer = peer} now req = do
   st <- readTVar (runtimeFacts rt)
   case liveSession client st of
     Nothing -> pure (Left SourceClosed)
@@ -225,8 +266,9 @@ enqueueRequest client@Client{clientRuntime = rt, clientPeer = peer} now req = do
                   { sessions = Map.insert peer session{nextOrdinal = nextOrdinal session + 1} (sessions st)
                   , ledger = leased
                   }
-              writeTQueue (queued session) $! Command key req inputs
-              pure (Right key)
+              let !command = Command key req inputs
+              writeTQueue (queued session) command
+              pure (Right command)
  where
   cfg = runtimeConfig rt
   work = workOf req
@@ -247,7 +289,8 @@ commitRequest client@Client{clientRuntime = rt, clientPeer = peer} (Command key 
       | Map.member key (L.leases (ledger st)) ->
           if wanted && eligibleExcept (Just peer) work st
             then do
-              let next = session{wireQueue = wireQueue session |> Wire key work (Left budget)}
+              let !wire = Wire key work (bytesOf req) (Left budget)
+                  next = session{wireQueue = wireQueue session |> wire, sending = Just wire}
               writeTVar (runtimeFacts rt) st{sessions = Map.insert peer next (sessions st)}
               pure True
             else do
@@ -258,28 +301,31 @@ commitRequest client@Client{clientRuntime = rt, clientPeer = peer} (Command key 
  where
   work = workOf req
 
+-- Return whether the change can affect scheduling. Finishing the trace
+-- of an already settled send does not require another decision.
 updateSession ::
   (IOLike m, Ord peer) =>
-  Client m peer -> (Session m peer -> Maybe (Session m peer)) -> STM m ()
+  Client m peer -> (Session m peer -> Maybe (Session m peer, Bool)) -> STM m ()
 updateSession client@Client{clientRuntime = rt, clientPeer = peer} change = do
   st <- readTVar (runtimeFacts rt)
   case liveSession client st >>= change of
     Nothing -> pure ()
-    Just session -> do
+    Just (session, wake) -> do
       writeTVar (runtimeFacts rt) st{sessions = Map.insert peer session (sessions st)}
-      W.notifyReadiness (runtimeReady rt)
+      when wake $ W.notifyReadiness (runtimeReady rt)
 
 -- | A sender finishes one yield before starting another. Its send-return
 -- observation therefore belongs to the last entry. A fast reply may already
 -- have removed that entry, in which case there is nothing left to time.
 observeSend :: (IOLike m, Ord peer) => Client m peer -> Time -> STM m ()
 observeSend client at = updateSession client $ \session -> case wireQueue session of
-  earlier :|> Wire key work (Left budget) ->
+  earlier :|> Wire key work bytes (Left budget) ->
     let continuous = case receiving session of
           Handling{} -> Seq.length earlier > 1
           _ -> not (Seq.null earlier)
         !clock = T.sent at continuous budget
-     in Just session{wireQueue = earlier |> Wire key work (Right clock)}
+     in Just (session{wireQueue = earlier |> Wire key work bytes (Right clock), sending = Nothing}, True)
+  _ | Just _ <- sending session -> Just (session{sending = Nothing}, False)
   _ -> Nothing
 
 -- | Suppress new expiries while the decoder holds input. On a further read
@@ -287,11 +333,11 @@ observeSend client at = updateSession client $ \session -> case wireQueue sessio
 decoding :: (IOLike m, Ord peer) => Client m peer -> Bool -> STM m ()
 decoding client active = updateSession client $ \session ->
   let phase = if active then Decoding else AwaitingInput
-   in if phase == receiving session then Nothing else Just session{receiving = phase}
+   in if phase == receiving session then Nothing else Just (session{receiving = phase}, True)
 
 completeWire :: (IOLike m, Ord peer) => Client m peer -> Bool -> STM m ()
 completeWire client trailing = updateSession client $ \session ->
-  Just session{receiving = Handling trailing, blocked = False}
+  Just (session{receiving = Handling trailing, blocked = False}, True)
 
 -- | The typed protocol runs the reply handlers in FIFO order. Keep the lease
 -- until this handler returns. The next reply cannot be late during local IO.
@@ -300,7 +346,7 @@ finishHandler client@Client{clientRuntime = rt, clientPeer = peer} key !at = do
   st <- readTVar (runtimeFacts rt)
   case liveSession client st of
     Just session
-      | Wire actual _ _ :<| rest <- wireQueue session
+      | Wire actual _ _ _ :<| rest <- wireQueue session
       , key == actual -> do
           let phase = if receiving session == Handling True then Decoding else AwaitingInput
               next = session{wireQueue = rest, receiving = phase, receiverReady = Just at, blocked = False}
@@ -335,7 +381,7 @@ headDeadline :: Session m peer -> Maybe Time
 headDeadline session
   | not (blocked session)
   , AwaitingInput <- receiving session
-  , Wire _ _ (Right clock) :<| _ <- wireQueue session =
+  , Wire _ _ _ (Right clock) :<| _ <- wireQueue session =
       Just (T.deadline (receiverReady session) clock)
   | otherwise = Nothing
 
@@ -360,7 +406,7 @@ expireHeads now needed st = st{sessions = Map.map expireOne (sessions st)}
   -- Its blocked followers and body requests carry no penalty. Recovery
   -- clears the blockage immediately, leaving the penalty to age.
   penalty session
-    | Wire _ work@L.Job{} _ :<| _ <- wireQueue session
+    | Wire _ work@L.Job{} _ _ :<| _ <- wireQueue session
     , needed work
     , not (handling work) =
         P.chargePenalty now (closurePenalty session)
@@ -372,5 +418,5 @@ expireHeads now needed st = st{sessions = Map.map expireOne (sessions st)}
     any busy (L.ownersOf work (ledger st))
    where
     busy peer = case Map.lookup peer (sessions st) of
-      Just Session{receiving = Handling{}, wireQueue = Wire _ current _ :<| _} -> current == work
+      Just Session{receiving = Handling{}, wireQueue = Wire _ current _ _ :<| _} -> current == work
       _ -> False

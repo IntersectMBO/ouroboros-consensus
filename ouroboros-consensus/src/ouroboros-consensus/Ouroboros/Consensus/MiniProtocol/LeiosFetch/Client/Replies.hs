@@ -20,6 +20,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
   , JobMismatch (..)
   , awaitTerminate
   , nextLeiosFetchJob
+  , emitContextObservations
   , processLeiosBlock
   , newBodyQueue
   , processLeiosBlockTxs
@@ -47,7 +48,7 @@ import qualified Data.Set as Set
 import Data.Time.Clock (NominalDiffTime)
 import qualified Data.Vector.Strict as V
 import Data.Void (Void)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Types
   ( RelativeTime
   , SystemTime (..)
@@ -87,6 +88,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
   ( LeiosFetchJobActions (..)
   , SomeLeiosFetchJob (..)
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Coverage as Coverage
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   ( EbFetchState (..)
   , EbState (..)
@@ -106,14 +108,18 @@ import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( FetchArrivalBytes
+  , FetchPhase (..)
+  , FetchRoutine (..)
   , LeiosBlockTxSources (..)
   , LeiosTxCacheInsertBodySummary
   , TraceLeiosFetchClientEvent (..)
+  , TraceLeiosFetchDetailEvent
   , fetchArrivalEvicted
   , fetchArrivalExtra
   , fetchArrivalGood
   , fetchArrivalInvalid
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (Message (..), txsBitmapFromTxIndices)
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Storage.LeiosDB.API
@@ -165,13 +171,27 @@ data LeiosFetchClientContext m peer = MkLeiosFetchClientContext
   -- example, revisit these under-lock uses: blocking STM remains interruptible
   -- even while masked.
   , lfcSystemTime :: !(SystemTime m)
-  -- ^ For reporting how long after its point's slot began an endorser block,
-  -- or its transactions, were acquired.
+  -- ^ For reporting slot-relative ages at intake, before local storage work.
   , lfcMempoolTxs :: !(Set TxHash -> m (LeiosMempoolTxs ByteString))
   -- ^ For the subset of these txs the node's Mempool currently holds, their
   -- bytes; and the major protocol version the Mempool validated them all under.
+  , lfcDetailTracer :: !(Tracer m (TraceLeiosFetchDetailEvent peer))
+  -- ^ Per-request events can be disabled independently.
   , lfcTracer :: !(Tracer m (TraceLeiosFetchClientEvent peer))
   }
+
+emitContextObservations :: Monad m => LeiosFetchClientContext m peer -> [A.Observation peer] -> m ()
+emitContextObservations ctx = A.emitObservations (lfcTracer ctx) (lfcDetailTracer ctx)
+
+-- The body worker can finish after its peer has left. Capture the original
+-- request identity rather than looking up the peer again.
+data WriteTrace m = WriteTrace
+  { writerAccepted :: Maybe BytesSize -> m ()
+  , receiptSettled :: m ()
+  }
+
+noWriteTrace :: Applicative m => WriteTrace m
+noWriteTrace = WriteTrace (const (pure ())) (pure ())
 
 -- | A reply an honest peer would not send; the ensuing thread death
 -- disconnects it.
@@ -270,20 +290,36 @@ nextLeiosFetchJob ::
 nextLeiosFetchJob ctx client = do
   command <- R.takeRequest client
   let req = R.commandRequest command
+      rt = lfcRuntime ctx
+      key = R.commandKey command
+      emit = emitContextObservations ctx
+      traceWrite phase bodySize = do
+        now <- getMonotonicTime
+        event <- atomically (A.transition rt key req phase now)
+        emit
+          (event : [A.Routine key (FetchBodyWon (A.requestSummaryOf key req) size) | Just size <- [bodySize]])
+      writes = WriteTrace (traceWrite FetchWriterAccepted) (traceWrite FetchReceiptSettled Nothing)
       actions =
         LeiosFetchJobActions
-          { beforeDispatch =
-              modifyMVarMasked (lfcOutstanding ctx) $ \out -> do
+          { beforeDispatch = do
+              (dispatch, event) <- modifyMVarMasked (lfcOutstanding ctx) $ \out -> do
                 let wanted = workStillNeeded (R.workOf req) out
-                dispatch <- atomically (R.commitRequest client command wanted)
+                now <- getMonotonicTime
+                result@(send, _) <- atomically $ do
+                  send <- R.commitRequest client command wanted
+                  let phase = if send then FetchDispatchCommitted else FetchObsoleteSkipped
+                  event <- A.transition rt key req phase now
+                  pure (send, event)
                 let out' = case req of
-                      LeiosBlockTxsRequest txs | not dispatch -> unpickTxRequest peer txs out
+                      LeiosBlockTxsRequest txs | not send -> unpickTxRequest peer txs out
                       _ -> out
-                pure (out', dispatch)
+                pure (out', result)
+              emit [event]
+              pure dispatch
           , withReplyHandler = \action ->
               action `finally` do
                 now <- getMonotonicTime
-                atomically (R.finishHandler client (R.commandKey command) now)
+                atomically (A.finishHandler client command now) >>= emit
           }
   case req of
     LeiosBlockRequest body ->
@@ -291,7 +327,7 @@ nextLeiosFetchJob ctx client = do
         MkSomeLeiosFetchJob
           actions
           (MsgLeiosBlockRequest (lbrPoint body))
-          (\(MsgLeiosBlock bytes) -> processLeiosBlock ctx peer body bytes)
+          (\(MsgLeiosBlock bytes) -> processLeiosBlockWith writes ctx peer body bytes)
     LeiosBlockTxsRequest txReq@(MkLeiosBlockTxsRequest p _ (Jobs.MkLeiosJob offs _ _)) ->
       case NEIntSet.nonEmptySet offs of
         Nothing -> throwSTM (ExnLeiosBlockTxsRequestEmpty p)
@@ -302,7 +338,7 @@ nextLeiosFetchJob ctx client = do
               MkSomeLeiosFetchJob
                 actions
                 (MsgLeiosBlockTxsRequest p txsBitmap)
-                (\(MsgLeiosBlockTxs txs) -> processLeiosBlockTxs ctx peer txReq txs)
+                (\(MsgLeiosBlockTxs txs) -> processLeiosBlockTxsWith writes ctx peer txReq txs)
  where
   peer = R.clientPeer client
 
@@ -355,7 +391,18 @@ processLeiosBlock ::
   LeiosBlockRequest ->
   Serialised EndorserBlock ->
   m ()
-processLeiosBlock ctx peer req bytes = do
+processLeiosBlock = processLeiosBlockWith noWriteTrace
+
+processLeiosBlockWith ::
+  forall peer m.
+  IOLike m =>
+  WriteTrace m ->
+  LeiosFetchClientContext m peer ->
+  peer ->
+  LeiosBlockRequest ->
+  Serialised EndorserBlock ->
+  m ()
+processLeiosBlockWith writes ctx peer req bytes = do
   when (hashSerialisedEndorserBlock bytes /= requestedEbHash) $ do
     traceWith lfcTracer $
       TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
@@ -369,7 +416,8 @@ processLeiosBlock ctx peer req bytes = do
         TraceLeiosFetchClientBlockArrived peer point (fetchArrivalInvalid ebBytesSize)
       throwIO exn
     Right eb -> do
-      accepted <- lfcSubmitBody ctx point (prepareBody ctx peer point eb ebBytesSize)
+      received <- systemTimeCurrent (lfcSystemTime ctx)
+      accepted <- lfcSubmitBody ctx point (prepareBody writes received ctx peer point eb ebBytesSize)
       unless accepted $
         traceWith lfcTracer $
           TraceLeiosFetchClientBlockArrived peer point (fetchArrivalExtra ebBytesSize)
@@ -405,8 +453,15 @@ processLeiosBlock ctx peer req bytes = do
 -- race. Keep the existing cache lookup and database fill path.
 prepareBody ::
   IOLike m =>
-  LeiosFetchClientContext m peer -> peer -> LeiosPoint -> EndorserBlock -> BytesSize -> m ()
-prepareBody ctx peer point eb size = do
+  WriteTrace m ->
+  RelativeTime ->
+  LeiosFetchClientContext m peer ->
+  peer ->
+  LeiosPoint ->
+  EndorserBlock ->
+  BytesSize ->
+  m ()
+prepareBody writes received ctx peer point eb size = do
   fills <- withMVar (lfcOutstanding ctx) $ \outstanding ->
     case Map.lookup point (ebState outstanding) of
       Nothing -> pure (Left (fetchArrivalEvicted size))
@@ -415,8 +470,9 @@ prepareBody ctx peer point eb size = do
   case fills of
     Left arrival -> traceWith (lfcTracer ctx) $ TraceLeiosFetchClientBlockArrived peer point arrival
     Right (summary, localFills) -> do
-      held <- writeBodyWithLocalTxs ctx point eb localFills summary
-      settleBody ctx peer point eb held
+      held <- writeBodyWithLocalTxs writes ctx point eb localFills summary
+      settleBody received ctx peer point eb held
+      receiptSettled writes
 
 -- | Record the body as acquired at its point, now that its write has settled
 -- and holds the txs at these offsets,
@@ -433,6 +489,7 @@ prepareBody ctx peer point eb size = do
 -- allows.
 settleBody ::
   IOLike m =>
+  RelativeTime ->
   LeiosFetchClientContext m peer ->
   -- | the peer that sent it
   peer ->
@@ -440,14 +497,17 @@ settleBody ::
   EndorserBlock ->
   Set TxOffset ->
   m ()
-settleBody ctx peer point eb heldOffs = do
+settleBody received ctx peer point eb heldOffs = do
   -- Mask notification and state installation together: cancellation must not
   -- restore the old state after an acquisition was emitted, or a later reply
   -- could emit the acquisition again.
+  let total = lebTxsSize (leiosEbByteSizes eb)
+      local = sum [fromIntegral size | i <- Set.toList heldOffs, Just (_, size) <- [IntMap.lookup i refs]]
+  initial <- evaluate (Coverage.beginCoverage total local)
   traces <- modifyMVarMasked lfcOutstanding $ \outstanding ->
     case Map.lookup point (ebState outstanding) of
-      Nothing -> pure (outstanding, \_now -> [arrived fetchArrivalEvicted])
-      Just (MkEbState _onset BodyAcquired{}) -> pure (outstanding, \_now -> [arrived fetchArrivalExtra])
+      Nothing -> pure (outstanding, [arrived fetchArrivalEvicted])
+      Just (MkEbState _onset BodyAcquired{}) -> pure (outstanding, [arrived fetchArrivalExtra])
       Just (MkEbState onset NoBody) -> do
         let
           jobPool =
@@ -457,14 +517,22 @@ settleBody ctx peer point eb heldOffs = do
           atomically $
             lfcNotify $
               AcquiredEbTxs point
+        let started =
+              acquireEbBody
+                point
+                jobPool
+                outstanding{closureCoverage = Map.alter (const initial) point (closureCoverage outstanding)}
+            (updated, summaries)
+              | Jobs.nullJobPool jobPool = finishPointCoverage point False started
+              | otherwise = (started, [])
         pure
-          ( acquireEbBody point jobPool outstanding
-          , \now ->
-              arrived fetchArrivalGood
-                : TraceLeiosFetchClientBlockAcquired point (ageAt now onset)
-                : [ TraceLeiosFetchClientBlockTxsAcquired point (ageAt now onset)
-                  | Jobs.nullJobPool jobPool
-                  ]
+          ( updated
+          , arrived fetchArrivalGood
+              : TraceLeiosFetchClientBlockAcquired point (ageAt received onset)
+              : [ TraceLeiosFetchClientBlockTxsAcquired point (ageAt received onset)
+                | Jobs.nullJobPool jobPool
+                ]
+              ++ summaries
           )
   -- The write of these txs has landed at this point: record them, as fill
   -- sources for later endorser blocks referencing the same txs.
@@ -477,16 +545,12 @@ settleBody ctx peer point eb heldOffs = do
       , let (txHash, size) = refs IntMap.! off
       ]
   atomically $ W.notifyReadiness (R.runtimeReady (lfcRuntime ctx))
-  -- Read after emitting, so that the acquisitions' ages run until then.
-  now <- systemTimeCurrent lfcSystemTime
-  mapM_ (traceWith lfcTracer) (traces now)
+  mapM_ (emitAcquisition ctx) traces
  where
   MkLeiosFetchClientContext
     { lfcOutstanding
     , lfcTxCache
     , lfcNotify
-    , lfcSystemTime
-    , lfcTracer
     } = ctx
   refs = IntMap.fromList (zip [0 ..] (endorserBlockReferences eb))
   arrived bucket =
@@ -516,13 +580,14 @@ settleBody ctx peer point eb heldOffs = do
 -- taking the body in, if it did.
 writeBodyWithLocalTxs ::
   IOLike m =>
+  WriteTrace m ->
   LeiosFetchClientContext m peer ->
   LeiosPoint ->
   EndorserBlock ->
   LocalFills ->
   Maybe LeiosTxCacheInsertBodySummary ->
   m (Set TxOffset)
-writeBodyWithLocalTxs ctx point eb localFills summary = do
+writeBodyWithLocalTxs writes ctx point eb localFills summary = do
   MkLeiosMempoolTxs inMempool protVer <- lfcMempoolTxs (Set.fromList (map fst refs))
   let fromMempool =
         [ (off, txHash, bytes)
@@ -540,14 +605,15 @@ writeBodyWithLocalTxs ctx point eb localFills summary = do
         , btsRemaining = length refs - length fills - length fromMempool
         }
       summary
-  heldOffs <-
-    await
-      =<< writeEbBody
-        lfcWriter
-        point
-        eb
-        fills
-        (Map.fromList [(off, bytes) | (off, _txHash, bytes) <- fromMempool])
+  written <-
+    writeEbBody
+      lfcWriter
+      point
+      eb
+      fills
+      (Map.fromList [(off, bytes) | (off, _txHash, bytes) <- fromMempool])
+  writerAccepted writes (Just (encodeEndorserBlockSize eb))
+  heldOffs <- await written
   -- After the write, so that the LeiosTxCache holds a tx only once the LeiosDB
   -- holds it (even though that's not fundamentally required). 'settleBody'
   -- lands the rest of what the point holds.
@@ -590,10 +656,11 @@ acquireForgedEb ::
   ForgedEndorserBlock ->
   m ()
 acquireForgedEb ctx elId forged = do
+  received <- systemTimeCurrent lfcSystemTime
   _ <- insertBody lfcTxCache point eb
   written <-
     writeEbBody lfcWriter point eb mempty (Map.fromList (zip [0 ..] (toList (forgedEbTxs forged))))
-  _ <- await written
+  held <- await written
   -- The write of these txs has landed at this point: record them, as fill
   -- sources for later endorser blocks referencing the same txs.
   _ <-
@@ -604,18 +671,27 @@ acquireForgedEb ctx elId forged = do
       | (off, (txHash, size)) <- zip [0 ..] refs
       ]
   -- Mask notification and state installation together, as in 'settleBody'.
-  (onset, acquired) <- modifyMVarMasked lfcOutstanding $ \outstanding -> do
+  (onset, acquired, summaries) <- modifyMVarMasked lfcOutstanding $ \outstanding -> do
     let (outstanding', acquired) = holdForgedEb elId ebHash (encodeEndorserBlockSize eb) outstanding
+        finished = any (\case AcquiredEbTxs{} -> True; _ -> False) acquired
+        start = Coverage.beginForgedCoverage (lebTxsSize (leiosEbByteSizes eb))
+        tracked =
+          outstanding'
+            { closureCoverage = Map.insertWith (\_ old -> old) point start (closureCoverage outstanding')
+            }
+        (final, summaries)
+          | not finished = (outstanding', [])
+          | Set.size held == length refs = finishPointCoverage point True tracked
+          | otherwise = (outstanding'{closureCoverage = Map.delete point (closureCoverage outstanding')}, [])
     atomically $ mapM_ lfcNotify acquired
     pure
-      (outstanding', (maybe SNothing ebStateOnset (Map.lookup point (ebState outstanding)), acquired))
+      (final, (maybe SNothing ebStateOnset (Map.lookup point (ebState outstanding)), acquired, summaries))
   atomically $ W.notifyReadiness (R.runtimeReady (lfcRuntime ctx))
-  -- Read after emitting, so that the acquisitions' ages run until then.
-  now <- systemTimeCurrent lfcSystemTime
   for_ acquired $
     traceWith lfcTracer . \case
-      AcquiredEb{} -> TraceLeiosFetchClientBlockAcquired point (ageAt now onset)
-      AcquiredEbTxs{} -> TraceLeiosFetchClientBlockTxsAcquired point (ageAt now onset)
+      AcquiredEb{} -> TraceLeiosFetchClientBlockAcquired point (ageAt received onset)
+      AcquiredEbTxs{} -> TraceLeiosFetchClientBlockTxsAcquired point (ageAt received onset)
+  mapM_ (emitAcquisition ctx) summaries
  where
   MkLeiosFetchClientContext
     { lfcTxCache
@@ -639,7 +715,19 @@ processLeiosBlockTxs ::
   LeiosBlockTxsRequest ->
   V.Vector LeiosTx ->
   m ()
-processLeiosBlockTxs ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeiosJob offsets expected commitment)) txs = do
+processLeiosBlockTxs = processLeiosBlockTxsWith noWriteTrace
+
+processLeiosBlockTxsWith ::
+  forall peer m.
+  (Ord peer, IOLike m) =>
+  WriteTrace m ->
+  LeiosFetchClientContext m peer ->
+  peer ->
+  LeiosBlockTxsRequest ->
+  V.Vector LeiosTx ->
+  m ()
+processLeiosBlockTxsWith writes ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeiosJob offsets expected commitment)) txs = do
+  received <- systemTimeCurrent (lfcSystemTime ctx)
   -- Charge the peer for a wrong count or size even when another copy
   -- already won. Only hash and write replies to jobs that remain pending.
   when (V.length txs /= count) $
@@ -649,12 +737,13 @@ processLeiosBlockTxs ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeio
     invalidReply $
       ExnLeiosBlockTxsJobMismatch point jid JobBytesSizeMismatch
   outstanding <- readMVar (lfcOutstanding ctx)
-  arrival <- case Map.lookup point (ebState outstanding) of
+  (arrival, confirmed) <- case Map.lookup point (ebState outstanding) of
     Just (MkEbState _ (BodyAcquired pool))
       | Just _ <- Jobs.lookupJob jid pool -> ingest
-      | otherwise -> pure (fetchArrivalExtra bytes)
-    _ -> pure (fetchArrivalEvicted bytes)
-  settleTxs ctx peer req arrival
+      | otherwise -> pure (fetchArrivalExtra bytes, Nothing)
+    _ -> pure (fetchArrivalEvicted bytes, Nothing)
+  settleTxs received ctx peer req arrival confirmed
+  for_ confirmed (const (receiptSettled writes))
  where
   count = IntSet.size offsets
   bytes = fromIntegral $ V.sum (V.map (BS.length . leiosTxBytes) txs)
@@ -674,14 +763,19 @@ processLeiosBlockTxs ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeio
     -- Keep the reply on the client's FIFO through enqueue and settlement.
     -- A disconnect releases the pick even if the DB accepted the bytes.
     -- Concurrent copies can both reach this point and write identical bytes.
-    await
-      =<< writeTxs (lfcWriter ctx) point (Map.fromDistinctAscList [(off, raw) | (off, _, raw) <- landed])
-    insertLandedTxs
-      (lfcTxCache ctx)
-      point
-      [ MkLandedTx off h (fromIntegral (BS.length raw)) (TxInserted ())
-      | (off, h, raw) <- landed
-      ]
+    written <-
+      writeTxs (lfcWriter ctx) point (Map.fromDistinctAscList [(off, raw) | (off, _, raw) <- landed])
+    writerAccepted writes Nothing
+    await written
+    arrival <-
+      insertLandedTxs
+        (lfcTxCache ctx)
+        point
+        [ MkLandedTx off h (fromIntegral (BS.length raw)) (TxInserted ())
+        | (off, h, raw) <- landed
+        ]
+
+    pure (arrival, Just (fromIntegral count))
 
   invalidReply :: ExnLeiosFetchInvalidReply -> m a
   invalidReply exn = do
@@ -695,40 +789,71 @@ processLeiosBlockTxs ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeio
 -- See 'settleBody' on the LeiosDB's GC overtaking the fetch state's pruning.
 settleTxs ::
   (Ord peer, IOLike m) =>
+  RelativeTime ->
   LeiosFetchClientContext m peer ->
   peer ->
   LeiosBlockTxsRequest ->
-  -- | the reply's bytes, classified when it arrived
+  -- | The reply's bytes, classified against the cache when the write landed.
   FetchArrivalBytes ->
+  -- | Transaction count if this handler wrote and awaited the job.
+  Maybe Word32 ->
   m ()
-settleTxs ctx peer req@(MkLeiosBlockTxsRequest point _ _) arrival = do
+settleTxs received ctx peer req@(MkLeiosBlockTxsRequest point jid (Jobs.MkLeiosJob _ bytes _)) arrival confirmed = do
   -- Mask notification and state installation together, as in 'settleBody'.
   traces <- modifyMVarMasked lfcOutstanding $ \outstanding -> do
     let outstanding' = completeTxRequest peer req outstanding
     case (Map.lookup point (ebState outstanding), Map.lookup point (ebState outstanding')) of
-      -- This reply's write completed the closure.
       ( Just (MkEbState _ (BodyAcquired before))
         , Just (MkEbState onset (BodyAcquired after))
-        )
-          | not (Jobs.nullJobPool before)
-          , Jobs.nullJobPool after -> do
+        ) -> do
+          -- Two copies can write concurrently. Only the one that finds
+          -- this job still present under the lock contributes its bytes.
+          let tracked
+                | Just count <- confirmed
+                , Just _ <- Jobs.lookupJob jid before =
+                    outstanding'
+                      { closureCoverage = Map.update (Coverage.confirmJob bytes count) point (closureCoverage outstanding')
+                      }
+                | otherwise = outstanding'
+          if not (Jobs.nullJobPool before) && Jobs.nullJobPool after
+            then do
               atomically $ lfcNotify $ AcquiredEbTxs point
-              pure
-                ( outstanding'
-                , \now -> [TraceLeiosFetchClientBlockTxsAcquired point (ageAt now onset)]
-                )
-      _ -> pure (outstanding', const [])
+              let (final, summaries) = finishPointCoverage point False tracked
+              pure (final, TraceLeiosFetchClientBlockTxsAcquired point (ageAt received onset) : summaries)
+            else pure (tracked, [])
+      _ -> pure (outstanding', [])
   atomically $ W.notifyReadiness (R.runtimeReady (lfcRuntime ctx))
-  -- Read after emitting, so that the acquisition's age runs until then.
-  now <- systemTimeCurrent lfcSystemTime
-  mapM_ (traceWith lfcTracer) (TraceLeiosFetchClientTxsArrived peer point arrival : traces now)
+  mapM_ (emitAcquisition ctx) (TraceLeiosFetchClientTxsArrived peer point arrival : traces)
  where
-  MkLeiosFetchClientContext
-    { lfcOutstanding
-    , lfcNotify
-    , lfcSystemTime
-    , lfcTracer
-    } = ctx
+  MkLeiosFetchClientContext{lfcOutstanding, lfcNotify} = ctx
+
+-- Only the operation that completes the closure can publish its origins.
+finishPointCoverage ::
+  LeiosPoint ->
+  -- | The forge supplied the remaining transactions.
+  Bool ->
+  LeiosOutstanding peer ->
+  (LeiosOutstanding peer, [TraceLeiosFetchClientEvent peer])
+finishPointCoverage point forged out =
+  let (progress, remaining) = Map.updateLookupWithKey (\_ _ -> Nothing) point (closureCoverage out)
+      summary = progress >>= Coverage.finishCoverage forged
+   in ( out{closureCoverage = remaining}
+      , [TraceLeiosFetchClientClosureSummary point value | Just value <- [summary]]
+      )
+
+-- A successful write of a validated job at a live point covers exactly
+-- its requested offsets. Once promotion has passed the point, the writer
+-- can drop writes silently. Omit the summary in that race. Never use the
+-- trace check to decide acquisition or whether to ask for the job again.
+emitAcquisition ::
+  IOLike m => LeiosFetchClientContext m peer -> TraceLeiosFetchClientEvent peer -> m ()
+emitAcquisition ctx event = case event of
+  TraceLeiosFetchClientClosureSummary point _ -> do
+    promoted <- writerPromotedSlot (lfcWriter ctx)
+    when (pointSlotNo point >= promoted) emit
+  _ -> emit
+ where
+  emit = traceWith (lfcTracer ctx) event
 
 -- | How long after this onset @now@ is, if there is an onset.
 ageAt :: RelativeTime -> StrictMaybe RelativeTime -> Maybe NominalDiffTime

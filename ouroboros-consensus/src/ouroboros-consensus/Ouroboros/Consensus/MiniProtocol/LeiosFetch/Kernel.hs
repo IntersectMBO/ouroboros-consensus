@@ -90,7 +90,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , OfferedHalves (..)
   , PeerOffer (..)
   , PeerOffers
-  , assignRequests
+  , assignRequestsObserved
   , emptyPeerOffers
   , focusCertifiedEb
   , focusElectionIfUnfocused
@@ -103,6 +103,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , workStillNeeded
   )
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( AnnouncingHeader (..)
@@ -266,12 +267,15 @@ withLeiosFetchPeer kernel peer isBig k = bracket register unregister (uncurry k)
 
   -- Registration removal and assignment share the outstanding-state lock.
   -- Once we release these picks, no new work can go to this registration.
-  unregister (lifetimeId, _) =
-    modifyMVarMasked (lfcOutstanding lfkContext) $ \outstanding -> do
-      atomically $ do
+  unregister (lifetimeId, _) = do
+    reports <- modifyMVarMasked (lfcOutstanding lfkContext) $ \outstanding -> do
+      captured <- atomically $ do
+        events <- A.registrationRemoved (lfcRuntime lfkContext) lifetimeId
         modifyTVar lfkPeers (Map.delete lifetimeId)
         R.closePeer (lfcRuntime lfkContext) lifetimeId
-      pure (removePeerFromOutstanding lifetimeId outstanding, ())
+        pure events
+      pure (removePeerFromOutstanding lifetimeId outstanding, captured)
+    A.emitObservations (lfcTracer lfkContext) (lfcDetailTracer lfkContext) reports
 
 -- | Merge an offer with the peer's previous offers for this point.
 -- Wake the decision loop only on a change. Ignore offers older than the
@@ -524,13 +528,13 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
   iterationStart <- getMonotonicTime
   -- Keep the picks in step with reservations published to the clients.
   -- The STM actions in this pass do not wait for the network or storage.
-  modifyMVarMasked lfcOutstanding $ \outstanding -> do
+  reports <- modifyMVarMasked lfcOutstanding $ \outstanding -> do
     now <- getMonotonicTime
-    (offerings, currentSlot, immLedger) <- atomically $ do
+    (offerings, expired, currentSlot, immLedger) <- atomically $ do
       peers <- readTVar lfkPeers
       offerings <- traverse (readTVar . lfpOfferings) peers
-      modifyTVar (R.runtimeFacts lfcRuntime) (R.expireHeads now (`workStillNeeded` outstanding))
-      (,,) offerings <$> getCurrentSlot btime <*> ChainDB.getImmutableLedger chainDB
+      expired <- A.expireHeads lfcRuntime now (`workStillNeeded` outstanding)
+      (,,,) offerings expired <$> getCurrentSlot btime <*> ChainDB.getImmutableLedger chainDB
     let
       -- One forecast anchor for the whole pass: the immutable tip, which is
       -- also what the announcement validation a LeiosNotify offer rides on
@@ -563,13 +567,15 @@ leiosFetchDecisionLoop cfg chainDB btime kernel = forever $ do
               SlotNo window =
                 minCertificationSlot slotLength llvAnnouncementPeriod llvVotePeriod llvDiffusionPeriod 0
           pure (slot, window)
-    outstanding' <- assignRequests lfcRuntime now forecastEbBounds mbHorizon offerings outstanding
-    pure (outstanding', ())
+    (outstanding', admitted) <-
+      assignRequestsObserved lfcRuntime now forecastEbBounds mbHorizon offerings outstanding
+    pure (outstanding', expired ++ admitted)
+  A.emitObservations lfcTracer lfcDetailTracer reports
   iterationEnd <- getMonotonicTime
   threadDelay $ max 0 (loopInterval - (iterationEnd `diffTime` iterationStart))
  where
   MkLeiosFetchKernel{lfkContext, lfkPeers} = kernel
-  MkLeiosFetchClientContext{lfcOutstanding, lfcRuntime} = lfkContext
+  MkLeiosFetchClientContext{lfcOutstanding, lfcRuntime, lfcTracer, lfcDetailTracer} = lfkContext
 
   loopInterval :: DiffTime
   loopInterval = 0.02

@@ -18,6 +18,8 @@ import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait as W
 import Ouroboros.Consensus.Util.IOLike
 import System.Random (mkStdGen)
@@ -248,6 +250,52 @@ tests =
         IntSet.fromList jobs @?= IntSet.fromList [0, 1]
         st <- readTVarIO (R.runtimeFacts rt)
         L.usage 0 (R.ledger st) @?= L.Usage 43000 1 3
+    , testCase "one TX penalty, two different hedge causes, one recovery" $ do
+        rt <- new
+        a <- open rt 0
+        _ <- open rt 1
+        let os = offers [(0, Time 0), (1, Time 1)] [1, 2]
+            assign at = assignRequestsObserved rt at (const (Right maxBound)) Nothing os
+            send = atomically $ do
+              cmd <- R.takeRequest a
+              ok <- R.commitRequest a cmd True
+              if ok then pure () else throwSTM (userError "unexpected discard")
+              A.observeSend a (Time 1)
+            expire = atomically $ A.expireHeads rt (Time 3) (const True)
+        (out, admissions) <- assign (Time 1) (closure 1 [1000] (closure 2 [1000] (missing [1, 2])))
+        let chosen = SJust (FetchSelection (Time 1) P.zeroScore (SJust (Time 0)))
+        [ (p, fetchOrdinal req, fetchTxBytes used, selected)
+          | A.Detail (L.AttemptKey p _ _) (FetchAdmitted req _ _ used selected) <- admissions
+          ]
+          @?= [(0, 0, 1000, chosen), (0, 1, 2000, chosen)]
+        sent <- (++) <$> send <*> send
+        [fetchOrdinal req | A.Detail _ (FetchHeadActivated req _ _ _) <- sent] @?= [0]
+        expired <- expire
+        [fetchOrdinal req | A.Routine _ (FetchPenaltyCharged req _ _ _ _) <- expired] @?= [0]
+        [fetchOrdinal req | A.Detail _ (FetchTransition req FetchSoftExpired _ _) <- expired] @?= [0]
+        expire >>= (@?= 0) . length
+        (_, hedges) <- assign (Time 3) out
+        [(p, cause) | A.Routine (L.AttemptKey p _ _) (FetchHedgeOpened _ cause) <- hedges]
+          @?= [(1, FetchOwnHeadExpiry), (1, FetchBlockedFollower)]
+        recovered <- atomically $ A.completeWire a False (Time 4) (Time 4)
+        [b | A.Routine _ (FetchUpstreamChanged b) <- expired ++ recovered] @?= [True, False]
+    , testCase "trace pressure changes once per pass and retain usage across demotion" $ do
+        rt <- R.newRuntime C.defaultLeiosFetchStaticEnv{C.maxBodiesPerPeer = 1}
+        a <- open rt 0
+        let pressure offersForPass = do
+              (_, events) <-
+                assignRequestsObserved rt (Time 0) (const (Right maxBound)) Nothing offersForPass (missing [1, 2])
+              pure [limits | A.Detail _ (FetchPressureChanged limits _) <- events]
+            os = offers [(0, Time 0)] [1, 2]
+        pressure os >>= (@?= [[FetchBodyCount]])
+        pressure os >>= (@?= [])
+        pressure Map.empty >>= (@?= [[]])
+        atomically (R.closeClient a) >>= (@?= True)
+        _ <- open rt 0
+        closed <- atomically (A.invocationClosed a False)
+        [ (i, fetchBodies used) | A.Routine (L.AttemptKey _ i _) (FetchInvocationClosed used False) <- closed
+          ]
+          @?= [(R.clientInvocation a, 1)]
     , testCase "after a stall, use a second source, then a third only if both stall" $ do
         rt <- new
         a <- open rt 0

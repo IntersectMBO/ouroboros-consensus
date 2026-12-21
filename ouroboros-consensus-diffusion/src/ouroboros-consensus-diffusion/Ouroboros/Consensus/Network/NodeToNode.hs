@@ -1518,16 +1518,18 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
           let sample = case reader of
                 Nothing -> pure Nothing
                 Just r -> fmap (\x -> FT.RttObservation (rttDuration x) (rttCompletedAt x)) <$> readKeepAliveRtt r
-              runtime = lfcRuntime (lfkContext (getLeiosFetchKernel kernel))
+              context = lfkContext (getLeiosFetchKernel kernel)
+              runtime = lfcRuntime context
           client <-
             atomically $ R.openClient runtime lifetimeId (lfpIsBigLedgerPeer peerVars == IsBigLedgerPeer) sample
           runLeiosFetchClient
             (TraceLabelPeer them `contramap` tLeiosFetchTracer)
             (cLeiosFetchCodec (mkCodecs version))
             blLeiosFetch
+            context
             client
-            channel
             (hLeiosFetchClient version controlMessageSTM client)
+            channel
       return (NoInitiatorResult, trailing)
 
   aLeiosFetchServer ::

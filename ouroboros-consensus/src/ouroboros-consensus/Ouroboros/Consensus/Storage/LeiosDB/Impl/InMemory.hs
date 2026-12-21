@@ -195,6 +195,7 @@ openInMemoryWriter stateVar =
   pure
     LeiosDbWriter
       { closeWriter = pure ()
+      , writerPromotedSlot = imPromotedSlot <$> atomically (readTVar stateVar)
       , writeEbBody = \point eb fills held ->
           resolved ("WriteEbBody " <> show point) (imInsertEbBody stateVar point eb fills held)
       , writeTxs = \point txs ->

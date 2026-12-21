@@ -235,6 +235,7 @@ library
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
+    Ouroboros.Consensus.MiniProtocol.LeiosFetch.Coverage
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
@@ -245,6 +246,7 @@ library
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
+    Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
     Ouroboros.Consensus.MiniProtocol.LeiosFetch.Wait
     Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client
@@ -535,6 +537,7 @@ library tracing
     cardano-strict-containers,
     containers,
     deepseq,
+    io-classes:si-timers,
     kes-agent,
     ouroboros-consensus:{cardano, diffusion, lsm, ouroboros-consensus, protocol},
     ouroboros-network:{api, orphan-instances, ouroboros-network},
@@ -554,6 +557,7 @@ test-suite tracing-test
   other-modules:
     Test.Consensus.Tracing.Dijkstra
     Test.Consensus.Tracing.Golden
+    Test.Consensus.Tracing.LeiosFetch
     Test.Consensus.Tracing.MetaTrace
 
   build-depends:
@@ -569,8 +573,11 @@ test-suite tracing-test
     cardano-ledger-mary,
     cardano-ledger-shelley,
     cardano-protocol-tpraos,
+    cardano-strict-containers,
     containers,
+    contra-tracer,
     filepath,
+    io-classes:si-timers,
     ouroboros-consensus:{cardano, diffusion, ouroboros-consensus, protocol, tracing, unstable-consensus-testlib},
     ouroboros-network:{api, ouroboros-network},
     tasty,
@@ -1627,6 +1634,7 @@ test-suite consensus-diffusion-test
     Test.Consensus.Leios.LeiosFetch.Assignment
     Test.Consensus.Leios.LeiosFetch.Client
     Test.Consensus.Leios.LeiosFetch.Codec
+    Test.Consensus.Leios.LeiosFetch.Coverage
     Test.Consensus.Leios.LeiosFetch.Decision
     Test.Consensus.Leios.LeiosFetch.Node
     Test.Consensus.Leios.LeiosFetch.PeerPenalty

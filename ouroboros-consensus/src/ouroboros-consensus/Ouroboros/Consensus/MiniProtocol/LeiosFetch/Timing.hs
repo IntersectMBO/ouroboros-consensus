@@ -7,6 +7,8 @@
 -- input extend the deadline.
 module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing
   ( RttObservation (..)
+  , RttSource (..)
+  , conservativeRttWithSource
   , conservativeRtt
   , initialRounds
   , Snapshot (..)
@@ -14,6 +16,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing
   , snapshot
   , sent
   , deadline
+  , headTiming
   ) where
 
 import Control.Monad.Class.MonadTime.SI (DiffTime, Time, addTime, diffTime)
@@ -29,14 +32,24 @@ data RttObservation = RttObservation
   }
   deriving (Eq, Show, Generic, NoThunks)
 
--- | Allow 50% headroom on the raw RTT, capped at 500 ms. A missing,
--- invalid or stale sample gets the full 500 ms.
+-- | Detached provenance for the allowance selected at admission.
+data RttSource = KeepAliveSample | MissingRtt | StaleRtt | InvalidRtt
+  deriving (Eq, Show, Generic, NoThunks)
+
+-- | Sparse samples get 50% headroom, capped at 500 ms. Invalid, future or
+-- older-than-30-second samples use the same bounded fallback.
+conservativeRttWithSource :: Time -> Maybe RttObservation -> (DiffTime, RttSource)
+conservativeRttWithSource now sample = case sample of
+  Nothing -> (0.5, MissingRtt)
+  Just RttObservation{rawRoundTripTime, measurementCompletedAt}
+    | rawRoundTripTime <= 0 || age < 0 -> (0.5, InvalidRtt)
+    | age > 30 -> (0.5, StaleRtt)
+    | otherwise -> (min 0.5 (1.5 * rawRoundTripTime), KeepAliveSample)
+   where
+    age = diffTime now measurementCompletedAt
+
 conservativeRtt :: Time -> Maybe RttObservation -> DiffTime
-conservativeRtt now (Just RttObservation{rawRoundTripTime, measurementCompletedAt})
-  | rawRoundTripTime > 0, age >= 0, age <= 30 = min 0.5 (1.5 * rawRoundTripTime)
- where
-  age = diffTime now measurementCompletedAt
-conservativeRtt _ _ = 0.5
+conservativeRtt now = fst . conservativeRttWithSource now
 
 -- | Smallest positive K for I*(2^K-1) >= B. Input sizes are bounded to
 -- Word32; widening the cumulative window to Word64 prevents overflow.
@@ -57,6 +70,8 @@ data Snapshot = Snapshot
   -- ^ Actual requested bytes / benchmark rate.
   , snapshotCold :: !DiffTime
   -- ^ Reference-window startup, capped at 500 ms.
+  , snapshotRttSource :: !RttSource
+  -- ^ Reason for the RTT allowance at admission.
   }
   deriving (Eq, Show, Generic, NoThunks)
 
@@ -64,22 +79,23 @@ snapshot :: LeiosFetchStaticEnv -> Time -> Maybe RttObservation -> Word32 -> Eit
 snapshot cfg now sample bytes = do
   if minimumServiceRate cfg == 0 then Left "zero service rate" else pure ()
   rounds <- initialRounds 14600 bytes
-  let rtt = conservativeRtt now sample
+  let (rtt, source) = conservativeRttWithSource now sample
   pure
     ( Snapshot
         rtt
         (fromRational (8 * fromIntegral bytes / fromIntegral (minimumServiceRate cfg)))
         (min 0.5 (fromIntegral rounds * rtt))
+        source
     )
 
--- | End of the transit allowance and minimum service time. Evaluating both
--- fields here avoids retaining a closure over the sender's entire FIFO.
-data Clock = Clock !Time !DiffTime
+-- | End of the transit allowance, minimum service time and whether the
+-- pipeline was busy at send return. Strict fields avoid retaining the FIFO.
+data Clock = Clock !Time !DiffTime !Bool
   deriving (Eq, Show, Generic, NoThunks)
 
 sent :: Time -> Bool -> Snapshot -> Clock
 sent at continuous Snapshot{snapshotRtt, snapshotCold, snapshotTransfer} =
-  Clock (addTime snapshotRtt at) (max snapshotTransfer startup)
+  Clock (addTime snapshotRtt at) (max snapshotTransfer startup) continuous
  where
   startup = if continuous then snapshotRtt else snapshotCold
 
@@ -87,5 +103,10 @@ sent at continuous Snapshot{snapshotRtt, snapshotCold, snapshotTransfer} =
 -- return time thus covers both arrival and local processing. Time spent
 -- behind that reply also counts towards this request's transit allowance.
 deadline :: Maybe Time -> Clock -> Time
-deadline ready (Clock transit service) =
-  addTime service (maybe transit (max transit) ready)
+deadline ready clock = let (_, limit, _) = headTiming ready clock in limit
+
+-- | Activation time, deadline, and whether the pipeline was already busy.
+headTiming :: Maybe Time -> Clock -> (Time, Time, Bool)
+headTiming ready (Clock transit service continuous) =
+  let start = maybe transit (max transit) ready
+   in (start, addTime service start, continuous)

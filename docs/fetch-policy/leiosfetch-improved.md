@@ -8,7 +8,7 @@ If that source also stalls, another copy may be useful.
 ## Follow one request
 
 1. **Choose work** in [Decision.hs](../../ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/LeiosFetch/Decision.hs).
-   `assignRequests` keeps the existing certified, recent and old tiers.
+   `assignRequestsObserved` keeps the certified, recent and old tiers.
    It filters offers by the missing half and skips completed points.
    Within a closure, prefer untouched jobs, then jobs with the fewest
    copies. Break ties randomly. One request carries one job.
@@ -112,3 +112,37 @@ checks the settings at kernel startup.
 A transaction larger than the packing target occupies a job of its own.
 The shared request bound stays fixed at 150, including zero-byte jobs.
 The initiator mux limit remains 60,000,000 B before its safety margin.
+
+## Tracing
+
+`leiosFetchClientTracer` reports stalls and recoveries, penalties, hedge
+admissions, body write acceptance and closure summaries. Enable
+`leiosFetchDetailTracer` separately for request-level events. Match
+events by node, `invocation` and `ordinal`. Use their captured times
+because the client, coordinator and workers can log in different orders.
+
+* `HedgeOpened` counts an extra request **queued** for a stalled head
+  or a follower behind it. Look for `Transition` with phase
+  `FetchDispatchCommitted` or `FetchObsoleteSkipped` to distinguish a
+  dispatch from a request discarded before sending. Use mux or server
+  traces to measure actual egress.
+* `FetchReplyReceived` records the read containing the final byte.
+  `FetchHandlerStarted` can be later, even for two replies in one read.
+  `HeadActivated` reports the service start and deadline used for expiry.
+* `BodyWinner` and `FetchWriterAccepted` mark submission to the writer.
+  `FetchReceiptSettled` follows the write and local bookkeeping.
+  `FetchResourceSettled` marks credit release. A TX handler waits for
+  its write. A body handler can return credit as soon as a worker or
+  its queue accepts the body.
+* `BlockAcquired` and `BlockTxsAcquired` are emitted at settlement.
+  Their `age` uses the slot-relative time at intake of the winning
+  reply or forged block, before local storage work.
+* `TxsArrived` classifies duplicates against the cache when the write
+  lands. A late reply for a completed job counts as extra immediately.
+* `ClosureSummary` counts each acquired TX offset once. Local bytes
+  include fills, mempool hits and transactions supplied by our forge.
+  Only validated TX jobs count towards network bytes. Omit the summary
+  if database promotion has passed the point, since writes there can
+  finish without storing anything. This check only affects tracing.
+  Jobs partition the missing offsets, so only the reply removing each
+  job contributes. Completion and pruning both drop the counters.

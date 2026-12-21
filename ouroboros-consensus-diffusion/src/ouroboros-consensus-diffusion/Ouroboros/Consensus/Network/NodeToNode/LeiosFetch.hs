@@ -15,6 +15,7 @@ module Ouroboros.Consensus.Network.NodeToNode.LeiosFetch
 
 import Cardano.Network.NodeToNode (addSafetyMargin)
 import Cardano.Network.PeerSelection (PeerTrustable)
+import qualified Control.Concurrent.Class.MonadSTM.Strict as S
 import Control.DeepSeq (NFData)
 import Control.Monad.Class.MonadTimer.SI (MonadTimer)
 import Control.Tracer (Tracer, mkTracer, traceWith)
@@ -40,7 +41,9 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
   , toLeiosFetchClientPeerPipelined
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
-  ( awaitTerminate
+  ( LeiosFetchClientContext
+  , awaitTerminate
+  , emitContextObservations
   , nextLeiosFetchJob
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
@@ -55,6 +58,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
   , leiosFetchServerPeer
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (TraceLeiosFetchServerEvent (..))
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace.Policy as A
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   ( LeiosFetch
   , Message (..)
@@ -75,6 +79,7 @@ import Ouroboros.Consensus.Util.IOLike
   , MonadThrow (..)
   , atomically
   , getMonotonicTime
+  , onException
   )
 import Ouroboros.Network.Channel (Channel)
 import Ouroboros.Network.ControlMessage (ControlMessageSTM)
@@ -117,29 +122,50 @@ runLeiosFetchClient ::
   Tracer m (TraceSendRecv (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx)) ->
   Codec (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) failure m bytes ->
   ProtocolSizeLimits (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) bytes ->
+  LeiosFetchClientContext m peer ->
   R.Client m peer ->
-  Channel m bytes ->
   LeiosFetchClientPeerPipelined LeiosPoint (Serialised EndorserBlock) LeiosTx m () ->
+  Channel m bytes ->
   m ((), Maybe bytes)
-runLeiosFetchClient tracer codec sizes client channel peer =
-  withTimeoutSerial $ \timeoutFn ->
-    let driver =
-          driverWithLimitsAndObservations tracer observer timeoutFn codec sizes timeLimitsLeiosFetch channel
-     in runPipelinedPeerWithDriver driver peer
- where
-  observer ::
-    Tracer m (DriverObservation (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) bytes)
-  observer = mkTracer $ \case
-    RecvStarting{} -> atomically $ R.decoding client True
-    RecvAwaiting -> atomically $ R.decoding client False
-    RecvChunk{} -> atomically $ R.decoding client True
-    RecvComplete trailing -> atomically $ R.completeWire client (maybe False ((> 0) . dataSize sizes) trailing)
-    RecvFailed{} -> pure () -- The registration bracket releases the FIFO.
-    SendReturned (AnyMessage msg) -> case msg of
-      MsgLeiosBlockRequest{} -> sent
-      MsgLeiosBlockTxsRequest{} -> sent
-      _ -> pure ()
-  sent = getMonotonicTime >>= atomically . R.observeSend client
+runLeiosFetchClient tracer codec sizes ctx client peer channel = do
+  -- A chunk can contain the end of one reply and all of the next.
+  -- Remember the read time until the decoder consumes its last byte.
+  lastChunk <- atomically (S.newTVar Nothing)
+  let emit = emitContextObservations ctx
+      close failed = atomically (A.invocationClosed client failed) >>= emit
+      sent = do
+        at <- getMonotonicTime
+        atomically (A.observeSend client at) >>= emit
+      observer ::
+        Tracer m (DriverObservation (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx) bytes)
+      observer = mkTracer $ \case
+        RecvStarting{} -> atomically $ R.decoding client True
+        RecvAwaiting -> atomically $ R.decoding client False
+        RecvChunk chunk -> do
+          at <- getMonotonicTime
+          atomically $ do
+            R.decoding client True
+            if dataSize sizes chunk > 0 then S.writeTVar lastChunk (Just at) else pure ()
+        RecvComplete trailing -> do
+          now <- getMonotonicTime
+          let buffered = maybe False ((> 0) . dataSize sizes) trailing
+          events <- atomically $ do
+            lastRead <- S.readTVar lastChunk
+            if buffered then pure () else S.writeTVar lastChunk Nothing
+            A.completeWire client buffered (maybe now id lastRead) now
+          emit events
+        RecvFailed{} -> pure () -- The registration bracket releases the FIFO.
+        SendReturned (AnyMessage msg) -> case msg of
+          MsgLeiosBlockRequest{} -> sent
+          MsgLeiosBlockTxsRequest{} -> sent
+          _ -> pure ()
+      action = withTimeoutSerial $ \timeoutFn ->
+        let driver =
+              driverWithLimitsAndObservations tracer observer timeoutFn codec sizes timeLimitsLeiosFetch channel
+         in runPipelinedPeerWithDriver driver peer
+  result <- action `onException` close True
+  close False
+  pure result
 
 -- | The node's LeiosFetch server, which serves endorser blocks and their
 -- transactions from the LeiosDB, through the connection's own reader.

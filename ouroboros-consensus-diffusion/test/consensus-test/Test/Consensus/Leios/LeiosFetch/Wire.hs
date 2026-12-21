@@ -9,11 +9,12 @@ import qualified Codec.CBOR.Read as CBOR
 import Control.Monad (unless, void, when)
 import qualified Control.Monad.Class.MonadTimer.SI as SI
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
-import Control.Tracer (nullTracer)
+import Control.Tracer (mkTracer, nullTracer)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
 import qualified Data.Vector.Strict as V
+import Data.Word (Word32)
 import qualified Network.TypedProtocol.Codec as Codec
 import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
@@ -21,6 +22,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.RequestState as L
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
 import Ouroboros.Consensus.Network.NodeToNode.LeiosFetch (runLeiosFetchClient)
 import Ouroboros.Consensus.Storage.LeiosDB.API (LeiosDbWriter (..))
@@ -63,6 +65,8 @@ tests =
         runSimOrThrow (decodePause True) @?= (False, False)
     , testCase "waiting for the rest of an incomplete reply restores the original deadline" $
         runSimOrThrow (decodePause False) @?= (False, True)
+    , testCase "an obsolete body is skipped before dispatch and returns its reservation" $
+        runSimOrThrow obsolete @?= [(FetchObsoleteSkipped, 0)]
     , testCase "a full TX write queue protects both the job and its follower" $
         runSimOrThrow (blockedWriter Silent) @?= (True, Nothing, Just (Time 10.5))
     , testCase "consume a trailing body from the same read after the TX write" $
@@ -98,15 +102,40 @@ runClientWith ::
   Channel (IOSim s) BL.ByteString ->
   IOSim s ()
 runClientWith control active ctx client channel =
-  void
-    $ runLeiosFetchClient
+  void $
+    runLeiosFetchClient
       nullTracer
       active
       (byteLimitsLeiosFetch (fromIntegral . BL.length))
+      ctx
       client
+      ( toLeiosFetchClientPeerPipelined $
+          leiosFetchClientPeerPipelined 150 (awaitTerminate client control) (nextLeiosFetchJob ctx client)
+      )
       channel
-    $ toLeiosFetchClientPeerPipelined
-    $ leiosFetchClientPeerPipelined 150 (awaitTerminate client control) (nextLeiosFetchJob ctx client)
+
+-- Exercise the real dispatch hook. Reading the job pool in the tracer
+-- also checks that the scheduler has released its lock before reporting.
+obsolete :: IOSim s [(FetchPhase, Word32)]
+obsolete = do
+  (base, _) <- newContext
+  let (p, eb, _) = fixture
+  client <- open base 0
+  queue client (LeiosBlockRequest (body p))
+  processLeiosBlock base 1 (body p) (serialiseEndorserBlock eb)
+  events <- uncheckedNewTVarM []
+  let observe event = do
+        _ <- readMVar (lfcOutstanding base)
+        atomically $ modifyTVar events (event :)
+      ctx = base{lfcDetailTracer = mkTracer observe}
+  MkSomeLeiosFetchJob actions _ _ <- atomically $ nextLeiosFetchJob ctx client
+  sent <- beforeDispatch actions
+  when sent (fail "sent an obsolete request")
+  details <- readTVarIO events
+  pure
+    [ (phase, fetchBodies usage)
+    | TraceLeiosFetchDetailEvent _ _ (FetchTransition _ phase _ usage) <- details
+    ]
 
 -- The governor can ask a hot client to stop long before its final
 -- response arrives. Replies during draining are ignored. Have a second
@@ -225,10 +254,12 @@ blockedWriter follower = do
   used <- uncheckedNewTVarM False
   writing <- uncheckedNewTVarM False
   release <- uncheckedNewTVarM False
+  events <- uncheckedNewTVarM []
   let writer = lfcWriter base
       ctx =
         base
-          { lfcWriter =
+          { lfcDetailTracer = mkTracer $ atomically . modifyTVar events . (:)
+          , lfcWriter =
               writer
                 { writeTxs = \pt fills -> do
                     atomically $ writeTVar writing True
@@ -281,5 +312,19 @@ blockedWriter follower = do
         out <- readMVar outstanding
         when (workStillNeeded job out) (fail "TX write failed to settle")
         when (follower == Buffered && workStillNeeded (L.Body q) out) (fail "buffered body was lost")
+        when (follower == Buffered) $ do
+          details <- reverse <$> readTVarIO events
+          let times phase =
+                [ (fetchOrdinal req, at)
+                | TraceLeiosFetchDetailEvent 0 _ (FetchTransition req actual at _) <- details
+                , actual == phase
+                ]
+          unless (times FetchReplyReceived == [(0, Time 0), (1, Time 0)]) $
+            fail "the trailing body lost its channel-read time"
+          unless (times FetchHandlerStarted == [(0, Time 0), (1, Time 10)]) $
+            fail "the second handler should start after the blocked write"
+          let settled = [(0, Time 10), (1, Time 10)]
+          unless (all ((== settled) . times) [FetchWriterAccepted, FetchReceiptSettled, FetchResourceSettled]) $
+            fail "wrong write, settlement or credit release time"
     after <- R.nextDeadline <$> snapshot
     pure (protected, R.nextDeadline during, after)

@@ -579,8 +579,12 @@ initNodeKernel
           , lfcNotify = emitLeiosAcquisition leiosAcquisitions
           , lfcSystemTime = systemTime
           , lfcMempoolTxs = leiosTxsInMempool mempool
-          , -- Each trace names the connection, not which of its registrations.
-            lfcTracer =
+          , -- Keep the invocation number in the event when projecting the connection.
+            lfcDetailTracer =
+              contramap
+                (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
+                (leiosFetchDetailTracer tracers)
+          , lfcTracer =
               contramap
                 (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
                 (leiosFetchClientTracer tracers)
