@@ -18,9 +18,11 @@ module Test.Ouroboros.Storage.PerasCertDB.StateMachine (tests) where
 
 import qualified Control.Concurrent as Concurrent
 import qualified Control.Exception as Exception
-import Control.Monad (join, when)
+import Control.Monad (join, void, when)
 import Control.Monad.State
 import Control.Tracer (nullTracer)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BSL
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -54,6 +56,7 @@ import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Consensus.Util.STM
 import System.FS.API (HasFS (..), SomeHasFS (..), mkFsPath)
+import System.FS.API.Lazy (AllowExisting (..), OpenMode (..), hGetAll, hPutAll, withFile)
 import qualified System.FS.Sim.MockFS as MockFS
 import System.FS.Sim.STM (simHasFS')
 import Test.Ouroboros.Storage.Orphans ()
@@ -102,6 +105,18 @@ tests =
     , testProperty "reopening restores persisted certificates in the model" $
         once $
           ioProperty prop_modelReopen
+    , testProperty "reopening ignores non-certificate filenames" $
+        once $
+          ioProperty prop_reopenIgnoresOtherFiles
+    , testProperty "reopening recovers the latest valid certificate after corruption" $
+        once $
+          ioProperty prop_reopenLatestValid
+    , testProperty "interrupted write is not exposed after reopening" $
+        once $
+          ioProperty prop_reopenInterruptedWrite
+    , testProperty "reopening keeps older certificates beyond the cache limit" $
+        once $
+          ioProperty prop_reopenCacheLimit
     , testProperty "diffusion continues past unreadable certificates" $
         once $
           ioProperty prop_boundedUnreadable
@@ -214,6 +229,117 @@ boundedTestDB = do
     PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS))
   mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1, 2, 3, 4]
   pure db
+
+-- Reopening ignores similarly named files, without losing a valid certificate.
+prop_reopenIgnoresOtherFiles :: IO Property
+prop_reopenIgnoresOtherFiles = do
+  hasFS <- simHasFS' MockFS.empty
+  let args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS)
+  db <- PerasCertDB.createDB args
+  _ <- join $ atomically $ PerasCertDB.addCert db (boundedTestCert 1)
+  original <- withFile hasFS (mkFsPath ["1.cert"]) ReadMode (hGetAll hasFS)
+  mapM_
+    ( \name -> withFile hasFS (mkFsPath [name]) (AppendMode AllowExisting) $ \h -> void $ hPutAll hasFS h original
+    )
+    ["01.cert", "2.cert.tmp"]
+  reopened <- PerasCertDB.createDB args
+  (ids, actions) <-
+    atomically $
+      (,)
+        <$> PerasCertDB.getCertIds reopened
+        <*> PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) maxBound
+  values <- traverse id actions
+  pure $
+    conjoin
+      [ counterexample "only the canonical certificate is indexed" $ ids === Set.singleton (PerasRoundNo 1)
+      , counterexample "the valid certificate remains readable" $
+          values === Map.singleton (PerasRoundNo 1) (Just (boundedTestCert 1))
+      ]
+
+-- A corrupt newest file does not hide the previous certificate on restart.
+prop_reopenLatestValid :: IO Property
+prop_reopenLatestValid = do
+  hasFS <- simHasFS' MockFS.empty
+  let args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS)
+      previous = (boundedTestCert 2){getArrivalTime = RelativeTime 42}
+  db <- PerasCertDB.createDB args
+  mapM_ (join . atomically . PerasCertDB.addCert db) [boundedTestCert 1, previous, boundedTestCert 3]
+  withFile hasFS (mkFsPath ["3.cert"]) (AppendMode AllowExisting) $ \h -> do
+    hTruncate hasFS h 0
+    void $ hPutAll hasFS h (BSL.pack [255])
+  reopened <- PerasCertDB.createDB args
+  (latest, actions) <-
+    atomically $
+      (,)
+        <$> PerasCertDB.getLatestCertSeen reopened
+        <*> PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) maxBound
+  values <- traverse id actions
+  pure $
+    conjoin
+      [ counterexample "the latest valid certificate retains its arrival time" $ latest === Just previous
+      , counterexample "the previous certificate remains queryable" $
+          Map.lookup (PerasRoundNo 2) values === Just (Just previous)
+      , counterexample "the corrupt newest certificate is skipped" $ Map.notMember (PerasRoundNo 3) values
+      ]
+
+-- A failed partial write remains in memory but must not survive as a valid file.
+prop_reopenInterruptedWrite :: IO Property
+prop_reopenInterruptedWrite = do
+  rawFS <- simHasFS' MockFS.empty
+  let args fs = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS fs)
+  db <- PerasCertDB.createDB (args rawFS)
+  _ <- join $ atomically $ PerasCertDB.addCert db (boundedTestCert 1)
+  let interruptedFS =
+        rawFS
+          { hPutSome = \h bytes -> do
+              _ <- hPutSome rawFS h (BS.take 1 bytes)
+              removeFile rawFS (mkFsPath ["injected-interrupted-write"])
+              pure 0
+          }
+  interrupted <- PerasCertDB.createDB (args interruptedFS)
+  result <- join $ atomically $ PerasCertDB.addCert interrupted (boundedTestCert 2)
+  pending <- atomically $ PerasCertDB.getCertsAfter interrupted (PerasRoundNo 1) 1
+  pendingValues <- traverse id pending
+  reopened <- PerasCertDB.createDB (args rawFS)
+  ids <- atomically $ PerasCertDB.getCertIds reopened
+  actions <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) maxBound
+  values <- traverse id actions
+  pure $
+    conjoin
+      [ counterexample "the accepted certificate remains readable in memory" $
+          result === AddedPerasCertToDB
+            .&&. pendingValues === Map.singleton (PerasRoundNo 2) (Just (boundedTestCert 2))
+      , counterexample "the incomplete file is not indexed on reopen" $ Set.notMember (PerasRoundNo 2) ids
+      , counterexample "the previous complete certificate remains readable" $
+          Map.lookup (PerasRoundNo 1) values === Just (Just (boundedTestCert 1))
+      , counterexample "the incomplete certificate is not queryable" $ Map.notMember (PerasRoundNo 2) values
+      ]
+
+-- Reopening caches only the newest certificates; older ones remain on disk.
+prop_reopenCacheLimit :: IO Property
+prop_reopenCacheLimit = do
+  hasFS <- simHasFS' MockFS.empty
+  let args = PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig (SomeHasFS hasFS)
+      newest = 1441
+  db <- PerasCertDB.createDB args
+  mapM_ (join . atomically . PerasCertDB.addCert db . boundedTestCert) [1 .. newest]
+  reopened <- PerasCertDB.createDB args
+  oldAction <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo 0) 1
+  newestAction <- atomically $ PerasCertDB.getCertsAfter reopened (PerasRoundNo (newest - 1)) 1
+  oldBefore <- traverse id oldAction
+  removeFile hasFS (mkFsPath ["1.cert"])
+  removeFile hasFS (mkFsPath [show newest <> ".cert"])
+  oldAfter <- traverse id oldAction
+  newestAfter <- traverse id newestAction
+  pure $
+    conjoin
+      [ counterexample "the oldest certificate is initially readable" $
+          oldBefore === Map.singleton (PerasRoundNo 1) (Just (boundedTestCert 1))
+      , counterexample "the oldest certificate is read from disk" $
+          oldAfter === Map.singleton (PerasRoundNo 1) Nothing
+      , counterexample "the newest certificate is read from cache" $
+          newestAfter === Map.singleton (PerasRoundNo newest) (Just (boundedTestCert newest))
+      ]
 
 -- Reopening restores persisted rounds even after their volatile copies are GC'd.
 prop_modelReopen :: IO Property
