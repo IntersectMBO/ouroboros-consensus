@@ -19,6 +19,7 @@ import Cardano.Crypto.KES (MockKES)
 import qualified Cardano.Crypto.KES as KES (Signable)
 import Cardano.Crypto.Util (SignableRepresentation)
 import Cardano.Crypto.VRF (MockVRF)
+import qualified Cardano.Crypto.VRF as VRF (Signable)
 import qualified Cardano.KESAgent.KES.Crypto as Agent
 import qualified Cardano.KESAgent.Processes.ServiceClient as Agent
 import qualified Cardano.KESAgent.Protocols.VersionedProtocol as Agent
@@ -75,6 +76,7 @@ type CanMock proto era =
   , SignableRepresentation Seed
   , SignableRepresentation (SL.BHBody (ProtoCrypto proto))
   , KES.Signable (KES (ProtoCrypto proto)) ~ SignableRepresentation
+  , VRF.Signable (VRF (ProtoCrypto proto)) ~ SignableRepresentation
   , Eq (PredicateFailure (Core.EraRule "LEDGER" era))
   , Show (PredicateFailure (Core.EraRule "LEDGER" era))
   , Arbitrary (Core.TxAuxData era)

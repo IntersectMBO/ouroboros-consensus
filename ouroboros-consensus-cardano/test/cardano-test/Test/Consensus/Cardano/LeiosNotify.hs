@@ -82,10 +82,9 @@ prop_nodeCodecMatchesCDDL =
       , pure $ AnyMessage MsgLeiosNotificationRequestNext
       , -- The golden tests check these headers against the CDDL.
         --
-        -- TODO Generate the headers instead, Dijkstra's among them, once
-        -- TODO(dijkstra_serialisation) is resolved and the Shelley header
-        -- generators choose a major protocol version the era admits, as the
-        -- ledger's @genEraProtVer@ does.
+        -- TODO Generate the headers instead, Dijkstra's among them, once the
+        -- Shelley header generators choose a major protocol version the era
+        -- admits, as the ledger's @genEraProtVer@ does.
         AnyMessage . MsgLeiosBlockAnnouncement
           <$> elements (map snd (exampleHeader Cardano.Examples.examples))
       , fmap AnyMessage $ MsgLeiosBlockOffer <$> genPoint <*> arbitrary

@@ -5,16 +5,22 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE MonoLocalBinds #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Test.Consensus.Shelley.Generators (SomeResult (..)) where
 
+import Cardano.Ledger.BaseTypes (ProtVer (..), StrictMaybe (..), getVersion, isSJust)
+import Cardano.Ledger.Block (BlockHeaderVersionInfo (..))
 import Cardano.Ledger.Core (TranslationContext)
+import Cardano.Ledger.Dijkstra.BlockBody (DijkstraEraBlockBody, leiosCertBlockBodyL)
 import qualified Cardano.Ledger.Shelley.API as SL
 import Cardano.Ledger.State (InstantStake)
 import Cardano.Protocol.Crypto (Crypto)
+import qualified Cardano.Protocol.Leios.BlockHeader as Leios
 import qualified Cardano.Protocol.Praos.BlockHeader as Praos
 import qualified Cardano.Protocol.TPraos.BlockHeader as SL
 import Cardano.Slotting.EpochInfo
@@ -24,6 +30,7 @@ import Data.Coerce (coerce)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Ratio ((%))
 import Data.Word (Word16)
+import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -31,6 +38,7 @@ import Ouroboros.Consensus.Ledger.Query
 import Ouroboros.Consensus.Ledger.SupportsMempool
 import Ouroboros.Consensus.Protocol.Praos (Praos)
 import qualified Ouroboros.Consensus.Protocol.Praos as Praos
+import Ouroboros.Consensus.Protocol.Praos2 (Praos2)
 import Ouroboros.Consensus.Protocol.TPraos (TPraos, TPraosState (..))
 import Ouroboros.Consensus.Shelley.Eras
 import Ouroboros.Consensus.Shelley.Ledger
@@ -95,6 +103,14 @@ instance
 instance
   (Praos.PraosCrypto crypto, CanMock (Praos crypto) era) =>
   Arbitrary (ShelleyBlock (Praos crypto) era)
+  where
+  arbitrary = mkShelleyBlock <$> blk
+   where
+    blk = SL.Block <$> arbitrary <*> arbitrary
+
+instance
+  (Praos.PraosCrypto crypto, CanMock (Praos2 crypto) era) =>
+  Arbitrary (ShelleyBlock (Praos2 crypto) era)
   where
   arbitrary = mkShelleyBlock <$> blk
    where
@@ -166,6 +182,50 @@ instance
   arbitrary = do
     hdr <- arbitrary
     pure $ ShelleyHeader hdr (ShelleyHash $ Praos.headerHash hdr)
+
+-- | Create a coherent Praos2 block, translating the header from TPraos as for
+-- Praos.
+instance
+  (CanMock (Praos2 crypto) era, DijkstraEraBlockBody era) =>
+  Arbitrary (Coherent (ShelleyBlock (Praos2 crypto) era))
+  where
+  arbitrary = do
+    allPoolKeys <-
+      replicateM (fromIntegral $ numCoreNodes defaultConstants) $
+        genIssuerKeys defaultConstants
+    SL.Block hdr bdy <- genCoherentBlock allPoolKeys
+    pure $ Coherent $ mkShelleyBlock $ SL.Block (translateHeader bdy hdr) bdy
+   where
+    translateHeader bdy (SL.BHeader bhBody bhSig) =
+      Leios.Header hBody (coerce bhSig)
+     where
+      hBody =
+        Leios.mkHeaderBody (Proxy @era) $
+          Leios.HeaderBodyRaw
+            { Leios.hbrBlockNo = SL.bheaderBlockNo bhBody
+            , Leios.hbrSlotNo = SL.bheaderSlotNo bhBody
+            , Leios.hbrPrev = SL.bheaderPrev bhBody
+            , Leios.hbrVk = SL.bheaderVk bhBody
+            , Leios.hbrVrfVk = SL.bheaderVrfVk bhBody
+            , Leios.hbrVrfRes = coerce $ SL.bheaderEta bhBody
+            , Leios.hbrBodySize = SL.bsize bhBody
+            , Leios.hbrBodyHash = SL.bhash bhBody
+            , Leios.hbrOCert = SL.bheaderOCert bhBody
+            , Leios.hbrVersionInfo =
+                BlockHeaderVersionInfo
+                  (getVersion $ pvMajor $ SL.bprotver bhBody)
+                  (pvMinor $ SL.bprotver bhBody)
+            , Leios.hbrBlockBodyContainsLeiosCert = isSJust $ bdy ^. leiosCertBlockBodyL
+            , Leios.hbrEbReferencesAnnouncement = SNothing
+            }
+
+instance
+  CanMock (Praos2 crypto) era =>
+  Arbitrary (Header (ShelleyBlock (Praos2 crypto) era))
+  where
+  arbitrary = do
+    hdr <- arbitrary
+    pure $ ShelleyHeader hdr (ShelleyHash $ Leios.headerHash hdr)
 
 instance Arbitrary ShelleyHash where
   arbitrary = ShelleyHash <$> arbitrary

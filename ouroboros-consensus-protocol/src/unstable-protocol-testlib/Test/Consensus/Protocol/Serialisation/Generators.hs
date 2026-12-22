@@ -7,19 +7,6 @@
 module Test.Consensus.Protocol.Serialisation.Generators () where
 
 import Cardano.Crypto.Hash (Hash (UnsafeHash))
-import Cardano.Crypto.KES (unsoundPureSignedKES)
-import Cardano.Crypto.VRF (evalCertified)
-import Cardano.Protocol.Praos.BlockHeader
-  ( Header (Header)
-  , HeaderBody (HeaderBody)
-  )
-import Cardano.Protocol.Praos.VRF (InputVRF, mkInputVRF)
-import Cardano.Protocol.TPraos.BlockHeader (HashHeader, PrevHash (..))
-import Cardano.Protocol.TPraos.OCert
-  ( KESPeriod (KESPeriod)
-  , OCert (OCert)
-  )
-import Cardano.Slotting.Block (BlockNo (BlockNo))
 import Cardano.Slotting.Slot
   ( SlotNo (SlotNo)
   , WithOrigin (At, Origin)
@@ -34,47 +21,9 @@ import Ouroboros.Consensus.Protocol.Praos
 import qualified Ouroboros.Consensus.Protocol.Praos as Praos
 import Ouroboros.Consensus.Protocol.Praos.Common (pureLeiosOnly)
 import Test.Cardano.Ledger.Shelley.Serialisation.EraIndepGenerators ()
-import Test.Crypto.KES ()
+import Test.Cardano.Protocol.Leios.BlockHeader.Arbitrary ()
+import Test.Cardano.Protocol.Praos.BlockHeader.Arbitrary ()
 import Test.QuickCheck (Arbitrary (..), Gen, choose, elements, oneof, vectorOf)
-
-instance Arbitrary InputVRF where
-  arbitrary = mkInputVRF <$> arbitrary <*> arbitrary
-
-instance Praos.PraosCrypto c => Arbitrary (HeaderBody c) where
-  arbitrary =
-    let ocert =
-          OCert
-            <$> arbitrary
-            <*> arbitrary
-            <*> (KESPeriod <$> arbitrary)
-            <*> arbitrary
-
-        certVrf =
-          evalCertified ()
-            <$> (arbitrary :: Gen InputVRF)
-            <*> arbitrary
-     in HeaderBody
-          <$> (BlockNo <$> choose (1, 10))
-          <*> (SlotNo <$> choose (1, 10))
-          <*> oneof
-            [ pure GenesisHash
-            , BlockHash <$> (arbitrary :: Gen HashHeader)
-            ]
-          <*> arbitrary
-          <*> arbitrary
-          <*> certVrf
-          <*> arbitrary
-          <*> arbitrary
-          <*> ocert
-          <*> arbitrary
-
-instance Praos.PraosCrypto c => Arbitrary (Header c) where
-  arbitrary = do
-    hBody <- arbitrary
-    period <- arbitrary
-    sKey <- arbitrary
-    let hSig = unsoundPureSignedKES () period hBody sKey
-    pure $ Header hBody hSig
 
 instance Arbitrary LeiosAnnouncement where
   arbitrary =
