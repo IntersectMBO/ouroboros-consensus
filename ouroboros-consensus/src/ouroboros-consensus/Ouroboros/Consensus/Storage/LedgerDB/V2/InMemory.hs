@@ -288,7 +288,7 @@ instance
   newtype Trace Mem = NoTrace Void
     deriving newtype Show
 
-  mkResources _ _ _ = pure . Resources
+  mkResources _ _ _ _ = pure . Resources
   releaseResources _ _ = pure ()
   createAndPopulateStateRefFromGenesis tracer (Resources shfs) values =
     StateRef (forgetLedgerTables values)

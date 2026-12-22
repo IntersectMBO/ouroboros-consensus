@@ -127,6 +127,16 @@ tests =
       testGroup
         "storage"
         [ metaTrace @(ChainDB.TraceEvent Blk) "ChainDB.TraceEvent"
+        , -- Each enclosing type decides the severity of the namespaces it nests,
+          -- so an enclosing level that does not ask the inner one silently
+          -- overrides it.
+          testCase "LSMManyExportedSnapshots is a warning" $
+            case [ ns
+                 | ns <- allNamespaces @(ChainDB.TraceEvent Blk)
+                 , last (nsGetComplete ns) == "LSMManyExportedSnapshots"
+                 ] of
+              [ns] -> severityFor ns Nothing @?= Just Warning
+              nss -> assertFailure ("expected one such namespace, got " <> show (map nsToText nss))
         ]
     , testGroup
         "peras"

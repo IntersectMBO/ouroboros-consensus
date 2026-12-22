@@ -563,6 +563,13 @@ Exported snapshots are produced either by `snapshot-converter lsm export`
 `LedgerDB.Backend.LSM.ExportPath` is set in its configuration), or by a `convert` run
 with `--lsm-export-to`.
 
+The node exports a snapshot named `N` to `<ExportPath>/N` and never deletes
+it, so that the operator has time to, for example, sign and upload it. Removing
+exported snapshots that are no longer needed is up to the operator: once the
+export directory holds at least twice as many entries as the configured
+`NumOfDiskSnapshots`, the node traces a warning (`LSMManyExportedSnapshots`)
+after every export.
+
 No bloom-filter salt ever needs to be provided: `lsm export` salts the
 exported snapshot with the database's own on-disk salt, and `lsm import`
 recovers the salt from the exported snapshot.
