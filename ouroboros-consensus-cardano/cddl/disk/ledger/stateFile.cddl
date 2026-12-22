@@ -1,7 +1,7 @@
 ledgerStateSnapshot =
-  [snapshotEncodingVersion2, extLedgerState]
+  [snapshotEncodingVersion, extLedgerState]
 
-snapshotEncodingVersion2 = 2
+snapshotEncodingVersion = 3
 
 extLedgerState = [ledgerState, headerState, perasState]
 

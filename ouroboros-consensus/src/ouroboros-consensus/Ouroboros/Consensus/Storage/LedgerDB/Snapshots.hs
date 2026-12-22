@@ -459,13 +459,15 @@ snapshotToStatePath = mkFsPath . (\x -> [x, "state"]) . snapshotToDirName
 -- encodes the ledger state @l@.
 --
 -- Version 2: unify all consensus version numbers into this one.
-snapshotEncodingVersion2 :: VersionNumber
-snapshotEncodingVersion2 = 2
+--
+-- Version 3: Trigger a replay for Mempack changes in node 12.0.
+snapshotEncodingVersion :: VersionNumber
+snapshotEncodingVersion = 3
 
 -- | Encoder to be used in combination with 'decodeL'.
 encodeL :: (l -> Encoding) -> l -> Encoding
 encodeL encodeLedger l =
-  encodeVersion snapshotEncodingVersion2 (encodeLedger l)
+  encodeVersion snapshotEncodingVersion (encodeLedger l)
 
 decodeL ::
   forall l.
@@ -473,7 +475,7 @@ decodeL ::
   forall s. Decoder s l
 decodeL decodeLedger =
   decodeVersion
-    [(snapshotEncodingVersion2, Decode decodeLedger)]
+    [(snapshotEncodingVersion, Decode decodeLedger)]
 
 {-------------------------------------------------------------------------------
   Policy
