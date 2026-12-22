@@ -8,7 +8,7 @@
 {-# LANGUAGE TypeApplications #-}
 
 -- | ThreadNet tests of Leios, the high throughput consensus overlay of Praos2.
-module Test.ThreadNet.Leios (tests) where
+module Test.ThreadNet.Leios (tests, infiniteRespendTxs) where
 
 import qualified Cardano.Chain.Common as CC.Common
 import qualified Cardano.Chain.Genesis as CC.Genesis
