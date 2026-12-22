@@ -216,8 +216,9 @@ lsmTestArguments secParam salt fp =
         LedgerDbBackendArgsV2 $
           SomeBackendArgs $
             LSM.LSMArgs
-              (mkFsPath $ FilePath.splitDirectories fp)
-              Nothing
+              (mkFsPath ["lsm"])
+              -- Export every snapshot, as a node with @ExportPath@ set does.
+              (Just $ mkFsPath ["lsm-export"])
               salt
               LSM.DiskCacheAll
               (LSM.stdMkBlockIOFS fp)

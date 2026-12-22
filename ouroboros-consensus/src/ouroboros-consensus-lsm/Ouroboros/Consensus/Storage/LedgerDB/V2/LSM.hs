@@ -129,7 +129,8 @@ instance NoThunks (Table m txin txout Void) where
 data LSMClosedExn = LSMClosedExn
   deriving (Show, Exception)
 
-type ExportSnapshot m = LSM.SnapshotName -> m ()
+-- | Export the snapshot with the given name out of the session.
+type ExportSnapshot m = String -> m ()
 
 {-------------------------------------------------------------------------------
   TxOuts
@@ -382,14 +383,14 @@ implReadAll t st =
 
 implTakeHandleSnapshot ::
   IOLike m =>
-  Tracer m LedgerDBV2Trace -> (LSM.SnapshotName -> m ()) -> UTxOTable m -> t -> String -> m (Maybe a)
+  Tracer m LedgerDBV2Trace -> ExportSnapshot m -> UTxOTable m -> t -> String -> m (Maybe a)
 implTakeHandleSnapshot tracer exportSnapshot t _ snapshotName = do
   encloseTimedWith (BackendTrace . SomeBackendTrace . LSMSnap >$< tracer) $
     LSM.saveSnapshot
       (fromString snapshotName)
       (LSM.SnapshotLabel $ Text.pack $ "UTxO table")
       t
-  exportSnapshot (fromString snapshotName)
+  exportSnapshot snapshotName
   pure Nothing
 
 {-------------------------------------------------------------------------------
@@ -716,9 +717,15 @@ instance
         )
         (\s -> LSM.closeSession s >> pure True)
         impossibleToNotTransfer
+    -- Each snapshot is exported to its own @<pathExp>/<name>@, which is where
+    -- @snapshot-converter@ looks for it. 'LSM.exportSnapshot' requires that
+    -- directory not to exist, so remove what an earlier export left there.
     let exportSnap = case pathExp of
           Nothing -> const (pure ())
-          Just p -> \snap -> LSM.exportSnapshot session snap p
+          Just p -> \snap -> do
+            let dest = p </> mkFsPath [snap]
+            whenM (doesDirectoryExist fs dest) $ removeDirectoryRecursive fs dest
+            LSM.exportSnapshot session (LSM.toSnapshotName snap) dest
     pure (LSMResources session exportSnap sblockio cachePolicy)
 
   releaseResources _ (LSMResources session _ (SomeHasFSAndBlockIO _ blockio) _) = do
