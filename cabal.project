@@ -42,10 +42,3 @@ if os (windows)
 
 constraints:
   , tasty <1.5.4
-
--- TODO Drop once cardano-config 5.0.0.0 is on CHaP.
-source-repository-package
-  type: git
-  location: https://github.com/IntersectMBO/cardano-config
-  tag: a0a47d43040c79d587846e0ff6a17d529e1245c8
-  --sha256: sha256-BmYh8RjnUTqjfE+kabl5mcoUJNzcsmt665tlcb8PmBg=
