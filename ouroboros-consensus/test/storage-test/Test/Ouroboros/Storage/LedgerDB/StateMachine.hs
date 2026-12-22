@@ -554,6 +554,7 @@ openLedgerDB flavArgs env cfg fs = do
             mkResources
               (Proxy @TestBlock)
               (LedgerDBFlavorImplEvent . FlavorImplSpecificTraceV2 >$< lgrTracer args)
+              (spaNum $ lgrSnapshotPolicyArgs args)
               bArgs
               (lgrHasFS args)
           let snapManager =

@@ -50,6 +50,8 @@ class NoThunks (Resources m backend) => Backend m backend blk where
   mkResources ::
     Proxy blk ->
     Tracer m LedgerDBV2Trace ->
+    -- | How many snapshots the LedgerDB keeps on disk, see 'onDiskNumSnapshots'.
+    NumOfDiskSnapshots ->
     Args m backend ->
     SomeHasFS m ->
     WithTempRegistry fState m (Resources m backend)

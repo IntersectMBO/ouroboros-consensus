@@ -92,6 +92,7 @@ openDB
           mkResources
             (Proxy @blk)
             (LedgerDBFlavorImplEvent . FlavorImplSpecificTraceV2 >$< lgrTracer args)
+            (spaNum $ lgrSnapshotPolicyArgs args)
             bArgs
             (lgrHasFS args)
         let snapManager =

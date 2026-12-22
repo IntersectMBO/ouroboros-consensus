@@ -44,6 +44,7 @@ import qualified Ouroboros.Consensus.Storage.LedgerDB as LedgerDB
 import Ouroboros.Consensus.Storage.LedgerDB.Forker (ResolveEndorserBlock)
 import Ouroboros.Consensus.Storage.LedgerDB.Snapshots
   ( DiskSnapshot (..)
+  , SnapshotPolicyArgs (..)
   , listSnapshots
   )
 import qualified Ouroboros.Consensus.Storage.LedgerDB.V2 as LedgerDB.V2
@@ -98,6 +99,7 @@ openLedgerDB args immutableDB resolveEndorserBlock replayGoal =
             LedgerDB.V2.mkResources
               (Proxy @blk)
               (LedgerDBFlavorImplEvent . LedgerDB.FlavorImplSpecificTraceV2 >$< LedgerDB.lgrTracer args)
+              (spaNum $ LedgerDB.lgrSnapshotPolicyArgs args)
               bArgs
               (LedgerDB.lgrHasFS args)
           let snapManager =

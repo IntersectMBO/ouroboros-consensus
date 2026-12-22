@@ -699,9 +699,15 @@ instance
     | LSMUpdate EnclosingTimed
     | LSMSnap EnclosingTimed
     | LSMOpenSession EnclosingTimed
+    | -- \| A warning: the export directory holds this many exported snapshots,
+      -- at least twice the number of snapshots the LedgerDB keeps on disk.
+      -- The node never deletes exported snapshots, so that the operator has
+      -- time to sign and upload them; the operator should remove those they
+      -- no longer need.
+      LSMManyExportedSnapshots FsPath Int
     deriving Show
 
-  mkResources _ trcr (LSMArgs pathDb pathExp salt cachePolicy mkFS) _ = do
+  mkResources _ trcr numSnapshots (LSMArgs pathDb pathExp salt cachePolicy mkFS) _ = do
     sblockio@(SomeHasFSAndBlockIO fs blockio) <- mkFS
     lift $ createDirectoryIfMissing fs True pathDb
     whenJust pathExp (lift . createDirectoryIfMissing fs True)
@@ -726,6 +732,12 @@ instance
             let dest = p </> mkFsPath [snap]
             whenM (doesDirectoryExist fs dest) $ removeDirectoryRecursive fs dest
             LSM.exportSnapshot session (LSM.toSnapshotName snap) dest
+            exported <- Set.size <$> listDirectory fs p
+            Monad.when (exported >= 2 * fromIntegral (getNumOfDiskSnapshots numSnapshots)) $
+              traceWith trcr $
+                BackendTrace $
+                  SomeBackendTrace $
+                    LSMManyExportedSnapshots p exported
     pure (LSMResources session exportSnap sblockio cachePolicy)
 
   releaseResources _ (LSMResources session _ (SomeHasFSAndBlockIO _ blockio) _) = do
