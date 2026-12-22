@@ -36,7 +36,7 @@ import qualified Cardano.Ledger.Api.Transition as SL
 import Cardano.Ledger.BaseTypes (Nonce (..), ProtVer (..))
 import Cardano.Slotting.Slot (EpochNo (..))
 import Control.Exception (Exception (..), handle, throwIO, try)
-import Data.Functor.Identity (Identity, runIdentity)
+import Data.Functor.Identity (Identity)
 import Data.Maybe (isJust, isNothing)
 import Data.Maybe.Strict (StrictMaybe (..), strictMaybeToMaybe)
 import Data.Word (Word64)
@@ -148,22 +148,11 @@ mkTransitionConfig nc =
     (Cfg.conwayGenesisConfig nc)
     (Cfg.dijkstraGenesisConfig nc)
 
--- | The greatest protocol version the tools forge in and validate.
---
--- As in cardano-node, @ExperimentalHardForksEnabled@ decides it: the flag admits
--- the experimental era, so with it off the version stops at the era before.
---
--- The eras are named rather than written as the 12 and 11 they currently are, so
--- that adding an era moves both.
+-- | The greatest protocol version the tools forge in and validate, which is
+-- Dijkstra's, as cardano-node advertises it whether or not
+-- @ExperimentalHardForksEnabled@ is set.
 mkProtocolVersion :: Cfg.NodeConfiguration -> ProtVer
-mkProtocolVersion nc
-  | experimentalErasEnabled nc = ProtVer (L.eraProtVerHigh @L.LatestKnownEra) 0
-  | otherwise = ProtVer (L.eraProtVerHigh @(L.PreviousEra L.LatestKnownEra)) 0
-
--- | Whether the configuration admits the experimental era.
-experimentalErasEnabled :: Cfg.NodeConfiguration -> Bool
-experimentalErasEnabled =
-  runIdentity . Cfg.experimentalHardForksEnabled . Cfg.testingConfiguration
+mkProtocolVersion _ = ProtVer (L.eraProtVerHigh @L.DijkstraEra) 0
 
 -- | Build the 'CardanoHardForkTriggers' from the @Testing@ section of the
 -- configuration: each era hard-forks at its configured epoch, or at the
