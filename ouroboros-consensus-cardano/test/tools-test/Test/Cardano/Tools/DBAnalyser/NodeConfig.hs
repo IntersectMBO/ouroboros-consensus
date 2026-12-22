@@ -20,7 +20,6 @@ import Cardano.Ledger.Dijkstra.Genesis (DijkstraGenesis (..))
 import Cardano.Ledger.Dijkstra.PParams (UpgradeDijkstraPParams (..))
 import Cardano.Tools.Config
   ( ConfigError (..)
-  , mkDijkstraGenesis
   , mkHardForkTriggers
   , mkInitialNonce
   , mkProtocolVersion
@@ -80,7 +79,9 @@ tests =
     , testCase "initial nonce hashes the Shelley genesis" test_initialNonce
     , testCase "protocol version stops before the experimental era" test_protocolVersion
     , testCase "protocol version covers the experimental era" test_protocolVersionExperimental
-    , testCase "Dijkstra genesis ignores the file when experimental is off" test_dijkstraGenesisDefault
+    , testCase
+        "Dijkstra genesis comes from the file when experimental is off"
+        test_dijkstraGenesisNotExperimental
     , testCase "Dijkstra genesis comes from the file when experimental is on" test_dijkstraGenesisFromFile
     , testCase "LedgerDB backend defaults to in-memory" test_ledgerDBBackendDefault
     , testCase "LedgerDB LSM backend" test_ledgerDBBackendLSM
@@ -179,11 +180,6 @@ lsmBackend options =
 -- file asks for. The configuration carries nothing db-analyser does not read,
 -- and is already in the current format, so neither that nor a migration warning
 -- should appear.
---
--- The configuration names a @DijkstraGenesisFile@ without enabling the
--- experimental era, which is what lets the two Dijkstra cases below tell the
--- fallback from the file. @cardano-config@ does not open the file then, and
--- does not warn about it either.
 test_resolvesWithExpectedWarnings :: Assertion
 test_resolvesWithExpectedWarnings = do
   (_nc, warns) <- resolveNodeConfiguration configFile
@@ -249,14 +245,12 @@ test_protocolVersion = do
   nc <- resolveNewFormat configFile
   mkProtocolVersion nc @?= ProtVer (L.eraProtVerHigh @(L.PreviousEra L.LatestKnownEra)) 0
 
--- | The fixture names a @DijkstraGenesisFile@ without enabling the experimental
--- era, so the fallback is used and not the file. Its file sets
--- @maxRefScriptSizePerTx@ to a value the fallback does not have, which is what
--- tells the two apart.
-test_dijkstraGenesisDefault :: Assertion
-test_dijkstraGenesisDefault = do
+-- | The fixture does not enable the experimental era, and its Dijkstra genesis
+-- file is used all the same.
+test_dijkstraGenesisNotExperimental :: Assertion
+test_dijkstraGenesisNotExperimental = do
   nc <- resolveNewFormat configFile
-  maxRefScriptSizePerTxOf (mkDijkstraGenesis nc) @?= 204800
+  maxRefScriptSizePerTxOf (Cfg.dijkstraGenesisConfig nc) @?= 123456
 
 -- | With the experimental era enabled, the file is what is used.
 test_dijkstraGenesisFromFile :: Assertion
@@ -264,9 +258,9 @@ test_dijkstraGenesisFromFile =
   withPatchedConfig testingSection [("ExperimentalHardForksEnabled", Just (Aeson.Bool True))] $
     \file -> do
       nc <- resolveNewFormat file
-      maxRefScriptSizePerTxOf (mkDijkstraGenesis nc) @?= 123456
+      maxRefScriptSizePerTxOf (Cfg.dijkstraGenesisConfig nc) @?= 123456
 
--- | The field that tells the fixture's file apart from the fallback.
+-- | The field the fixture's Dijkstra genesis file sets to a value of its own.
 maxRefScriptSizePerTxOf :: DijkstraGenesis -> Word32
 maxRefScriptSizePerTxOf = udppMaxRefScriptSizePerTx . dgUpgradePParams
 

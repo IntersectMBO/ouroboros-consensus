@@ -1,5 +1,4 @@
 {-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 
@@ -19,7 +18,6 @@ module Cardano.Tools.Config
 
     -- * Interpreting the node configuration
   , mkHardForkTriggers
-  , mkDijkstraGenesis
   , mkInitialNonce
   , mkProtocolVersion
   , mkTransitionConfig
@@ -35,30 +33,13 @@ import qualified Cardano.Configuration.CliArgs as CLI
 import qualified Cardano.Crypto.Hash.Class as CryptoClass
 import qualified Cardano.Ledger.Api.Era as L
 import qualified Cardano.Ledger.Api.Transition as SL
-import Cardano.Ledger.BaseTypes
-  ( Milliseconds32 (..)
-  , Nonce (..)
-  , ProtVer (..)
-  , boundRational
-  , unsafeNonZero
-  )
-import Cardano.Ledger.Coin (CoinPerByte (..), CompactForm (..))
-import Cardano.Ledger.Core (MaxPledgeLeverage (..))
-import Cardano.Ledger.Dijkstra.PParams
-import Cardano.Ledger.Plutus
-  ( ExUnits (..)
-  , Language (..)
-  , OrdExUnits (..)
-  , costModelInitParamCount
-  , mkCostModel
-  )
-import Cardano.Slotting.Slot (EpochNo (..), SlotInterval (..))
+import Cardano.Ledger.BaseTypes (Nonce (..), ProtVer (..))
+import Cardano.Slotting.Slot (EpochNo (..))
 import Control.Exception (Exception (..), handle, throwIO, try)
-import Data.Either (fromRight)
 import Data.Functor.Identity (Identity, runIdentity)
-import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Maybe.Strict (StrictMaybe (..), strictMaybe, strictMaybeToMaybe)
-import Data.Word (Word16, Word64)
+import Data.Maybe (isJust, isNothing)
+import Data.Maybe.Strict (StrictMaybe (..), strictMaybeToMaybe)
+import Data.Word (Word64)
 import Ouroboros.Consensus.Cardano.Node
   ( CardanoHardForkTrigger (..)
   , CardanoHardForkTriggers (..)
@@ -165,7 +146,7 @@ mkTransitionConfig nc =
     (Cfg.shelleyGenesisConfig nc)
     (Cfg.alonzoGenesisConfig nc)
     (Cfg.conwayGenesisConfig nc)
-    (mkDijkstraGenesis nc)
+    (Cfg.dijkstraGenesisConfig nc)
 
 -- | The greatest protocol version the tools forge in and validate.
 --
@@ -179,65 +160,10 @@ mkProtocolVersion nc
   | experimentalErasEnabled nc = ProtVer (L.eraProtVerHigh @L.LatestKnownEra) 0
   | otherwise = ProtVer (L.eraProtVerHigh @(L.PreviousEra L.LatestKnownEra)) 0
 
--- | The Dijkstra genesis to build the transition configuration from.
---
--- A transition configuration needs one for every Shelley-based era, including
--- eras a chain never reaches, but a configuration need not name a
--- @DijkstraGenesisFile@. @cardano-config@ reports what the file says without
--- inventing values, so the fallback is ours.
---
--- Whether the file applies at all is decided upstream: @cardano-config@ gates it
--- on @ExperimentalHardForksEnabled@ as cardano-node does, reporting 'SNothing'
--- with the flag off without opening the file. Gating again here would put the
--- rule in two places.
-mkDijkstraGenesis :: Cfg.NodeConfiguration -> SL.DijkstraGenesis
-mkDijkstraGenesis =
-  strictMaybe defaultDijkstraGenesis id . Cfg.experimentalGenesisConfig
-
 -- | Whether the configuration admits the experimental era.
 experimentalErasEnabled :: Cfg.NodeConfiguration -> Bool
 experimentalErasEnabled =
   runIdentity . Cfg.experimentalHardForksEnabled . Cfg.testingConfiguration
-
--- | Inherited from cardano-node's @Cardano.Node.Protocol.Dijkstra@, by way of
--- the copy of that module these tools used to vendor. The fields that
--- @cardano-ledger@ added later, which cardano-node does not set, take the values
--- of the ledger's example Dijkstra genesis (@Test.Cardano.Ledger.Dijkstra.Examples@),
--- which the Leios fields below already match.
-defaultDijkstraGenesis :: SL.DijkstraGenesis
-defaultDijkstraGenesis =
-  let upgradePParamsDef =
-        UpgradeDijkstraPParams
-          { udppMaxRefScriptSizePerBlock = 1048576
-          , udppMaxRefScriptSizePerTx = 204800
-          , udppRefScriptCostStride = unsafeNonZero 25600
-          , udppRefScriptCostMultiplier = fromMaybe (error "impossible") $ boundRational 1.2
-          , udppMaxPledgeLeverage = MaxPledgeLeverage SNothing
-          , udppMinPoolMargin = fromMaybe (error "impossible") $ boundRational 0.015
-          , udppPlutusV4CostModel =
-              fromRight (error "impossible") $
-                mkCostModel PlutusV4 (replicate (costModelInitParamCount PlutusV4) 0)
-          , udppLeiosAnnouncementPeriodLength = Milliseconds32 1_000
-          , udppLeiosVotePeriodLength = Milliseconds32 4_000
-          , udppLeiosDiffusionPeriodLength = Milliseconds32 7_000
-          , udppLeiosCommitteeSize = 900 :: Word16
-          , udppLeiosQuorumStakeThreshold = fromMaybe (error "impossible") $ boundRational 0.75
-          , udppMaxEndorserBlockReferencesSize = 512 * 1024
-          , udppMaxEndorserBlockTxsSize = 12 * 1024 * 1024
-          , udppMaxEndorserBlockExUnits = OrdExUnits $ ExUnits 7_000_000_000 2_000_000_000_000
-          , udppMaxRefScriptSizePerEndorserBlock = 12 * 1024 * 1024
-          , udppPerasMinCandidateBlockAge = SlotInterval 90
-          , udppPerasHealingFactor = fromMaybe (error "impossible") $ boundRational 0.5
-          , udppPerasCertBoost = 15
-          , udppPerasTargetCommitteeSize = 800
-          , udppPerasBootstrapRound = SJust 0
-          , udppPerasQuorumThresholdSafetyMargin = fromMaybe (error "impossible") $ boundRational 0.05
-          , -- No pricing logic uses these yet; a later intra-era hard fork within
-            -- the Dijkstra era enables them.
-            udppRefInputsCostPerMultiAssetByte = CoinPerByte (CompactCoin 0)
-          , udppRefInputsCostPerDatumByte = CoinPerByte (CompactCoin 0)
-          }
-   in SL.DijkstraGenesis{SL.dgUpgradePParams = upgradePParamsDef}
 
 -- | Build the 'CardanoHardForkTriggers' from the @Testing@ section of the
 -- configuration: each era hard-forks at its configured epoch, or at the
