@@ -144,7 +144,7 @@ toTxOutBytes st txout =
 
 fromTxOutBytes :: IndexedMemPack l blk (TxOut blk) => l blk EmptyMK -> TxOutBytes -> TxOut blk
 fromTxOutBytes st (TxOutBytes (LSM.RawBytes vec)) =
-  case indexedUnpackEither st vec of
+  case indexedUnpack st vec of
     Left err ->
       error $
         unlines
@@ -173,7 +173,7 @@ toTxInBytes _ txin =
 
 fromTxInBytes :: MemPack (TxIn blk) => Proxy blk -> TxInBytes -> TxIn blk
 fromTxInBytes _ (TxInBytes (LSM.RawBytes vec)) =
-  case unpackEither vec of
+  case unpack vec of
     Left err ->
       error $
         unlines
