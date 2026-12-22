@@ -297,7 +297,7 @@ instance TxLimits TestBlock where
   txMeasurePhase2 _ _ _ = pure TrivialTxMeasurePhase2
   blockCapacityTxMeasure _ _ = Measure.zero
   txEbMeasure _ _ = Measure.zero
-  ebCapacityTxMeasure _ _ = Measure.zero
+  ebCapacityTxMeasure _ _ _ = Measure.zero
   mempoolEbReservation _ _ = Measure.zero
 
 data instance CodecConfig TestBlock = TestBlockCodecConfig

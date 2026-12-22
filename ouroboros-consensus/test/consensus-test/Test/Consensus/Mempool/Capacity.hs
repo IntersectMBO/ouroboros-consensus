@@ -17,7 +17,7 @@
 -- capacities pins the formula to a number.
 module Test.Consensus.Mempool.Capacity (tests) where
 
-import Cardano.Ledger.BaseTypes (knownNonZeroBounded)
+import Cardano.Ledger.BaseTypes (knownNonZeroBounded, unboundRational)
 import qualified Cardano.Slotting.Time as Time
 import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
@@ -120,10 +120,14 @@ instance Ledger.TxLimits TestBlock where
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st =
+  ebCapacityTxMeasure factor _cfg _st =
     Ledger.TxMeasure
-      (Ledger.IgnoringOverflow ebCapacity)
+      ( Ledger.IgnoringOverflow . Ledger.ByteSize32 $
+          floor (unboundRational factor * fromIntegral bytes)
+      )
       Ledger.TrivialTxMeasurePhase2
+   where
+    Ledger.ByteSize32 bytes = ebCapacity
 
   mempoolEbReservation _ = id
 

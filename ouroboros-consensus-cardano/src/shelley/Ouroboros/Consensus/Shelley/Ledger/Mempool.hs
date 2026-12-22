@@ -611,7 +611,7 @@ instance ShelleyCompatible p ShelleyEra => TxLimits (ShelleyBlock p ShelleyEra) 
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 instance ShelleyCompatible p AllegraEra => TxLimits (ShelleyBlock p AllegraEra) where
@@ -626,7 +626,7 @@ instance ShelleyCompatible p AllegraEra => TxLimits (ShelleyBlock p AllegraEra) 
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 instance ShelleyCompatible p MaryEra => TxLimits (ShelleyBlock p MaryEra) where
@@ -641,7 +641,7 @@ instance ShelleyCompatible p MaryEra => TxLimits (ShelleyBlock p MaryEra) where
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 -----
@@ -780,7 +780,7 @@ instance
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 -----
@@ -908,22 +908,23 @@ leiosQuorumPossible st =
   committee = nes ^. nesEsL . esSnapshotsL . ssStakeSetL . ssLeiosCommitteeL
 
 -- | What one Leios endorser block may hold, from the Dijkstra endorser-block
--- protocol parameters.
+-- protocol parameters, multiplied by the supplied factor and rounded down.
 leiosEndorserBlockCapacity ::
   forall proto mk.
+  L.UnitInterval ->
   TickedLedgerState (ShelleyBlock proto DijkstraEra) mk ->
   DijkstraEbMeasure
-leiosEndorserBlockCapacity st =
+leiosEndorserBlockCapacity factor st =
   DijkstraEbMeasure
     { ebClosureMeasure =
         TxMeasure
           AlonzoMeasure
-            { byteSize = IgnoringOverflow $ ByteSize32 $ pparams ^. ppMaxEndorserBlockTxsSizeL
-            , exUnits = fromExUnits $ unOrdExUnits $ pparams ^. ppMaxEndorserBlockExUnitsL
+            { byteSize = IgnoringOverflow $ ByteSize32 $ scale (pparams ^. ppMaxEndorserBlockTxsSizeL)
+            , exUnits = fmap scale $ fromExUnits $ unOrdExUnits $ pparams ^. ppMaxEndorserBlockExUnitsL
             }
           ( RefScriptSize $
               IgnoringOverflow $
-                ByteSize32 (pparams ^. ppMaxRefScriptSizePerEndorserBlockL)
+                ByteSize32 (scale (pparams ^. ppMaxRefScriptSizePerEndorserBlockL))
           )
     , -- Transactions are charged 'Leios.sizeEndorserBlockReference' for their
       -- reference and nothing else, so the framing 'Leios.encodeEndorserBlock' writes
@@ -932,11 +933,13 @@ leiosEndorserBlockCapacity st =
       -- Nothing checks that an endorser block of this size fits one LeiosFetch
       -- message. That check must come with the LeiosFetch protocol.
       txReferencesSize =
-        IgnoringOverflow . ByteSize32 . Leios.referencesCapacity $
+        IgnoringOverflow . ByteSize32 . scale . Leios.referencesCapacity $
           pparams ^. ppMaxEndorserBlockReferencesSizeL
     }
  where
   pparams = getPParams $ tickedShelleyLedgerState st
+  scale :: Integral a => a -> a
+  scale n = floor (L.unboundRational factor * fromIntegral n)
 
 -- | We anachronistically use 'ConwayMeasure' in Babbage.
 instance
@@ -954,7 +957,7 @@ instance
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 instance
@@ -972,7 +975,7 @@ instance
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = zero
+  ebCapacityTxMeasure _scale _cfg _st = zero
   mempoolEbReservation _ = id
 
 instance
@@ -990,8 +993,8 @@ instance
 
   txEbMeasure _ = txEbMeasureDijkstra
 
-  ebCapacityTxMeasure _cfg st
-    | leiosQuorumPossible st = leiosEndorserBlockCapacity st
+  ebCapacityTxMeasure factor _cfg st
+    | leiosQuorumPossible st = leiosEndorserBlockCapacity factor st
     | otherwise = zero
   mempoolEbReservation _ DijkstraEbMeasure{ebClosureMeasure = TxMeasure alonzo refScripts} =
     TxMeasure alonzo refScripts

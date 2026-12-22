@@ -117,6 +117,7 @@ basePraosSharedBlockForging
     } =
     BlockForging
       { forgeLabel = label <> "_" <> T.pack (L.eraName @era)
+      , forgeEbCapacityScale = maxBound
       , canBeLeader = canBeLeader
       , updateForgeState = \_ curSlot _ ->
           forgeStateUpdateInfoFromUpdateInfo
