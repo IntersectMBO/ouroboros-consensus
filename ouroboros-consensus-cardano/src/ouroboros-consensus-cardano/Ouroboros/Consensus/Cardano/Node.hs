@@ -325,6 +325,15 @@ instance
   CardanoHardForkConstraints c =>
   SupportedNetworkProtocolVersion (CardanoBlock c)
   where
+  -- The @cardano-node@ release that first offered each version without
+  -- experimental protocols, i.e. as 'latestReleasedNodeVersion'. That is what
+  -- determines when it can be dropped: a peer running an older @cardano-node@
+  -- offers nothing newer than that release's maximum.
+  --
+  -- > NodeToNodeV_14   10.1.1
+  -- > NodeToNodeV_15   10.6.0
+  -- > NodeToNodeV_16   12.0.0
+  -- > NodeToNodeV_17   experimental
   supportedNodeToNodeVersions _ =
     Map.fromList $
       [ (NodeToNodeV_14, CardanoNodeToNodeVersion2)
@@ -333,9 +342,10 @@ instance
       , (NodeToNodeV_17, CardanoNodeToNodeVersion2)
       ]
 
-  -- \| The @cardano-node@ release that first shipped each version, which is what
+  -- The @cardano-node@ release that first offered each version without
+  -- experimental protocols, i.e. as 'latestReleasedNodeVersion'. That is what
   -- determines when it can be dropped: a client built against an older
-  -- @cardano-node@ can offer nothing newer than that release's maximum.
+  -- @cardano-node@ offers nothing newer than that release's maximum.
   --
   -- > NodeToClientV_16   9.0.0
   -- > NodeToClientV_17   9.2.0
@@ -345,16 +355,14 @@ instance
   -- > NodeToClientV_21   10.6.0
   -- > NodeToClientV_22   10.6.0
   -- > NodeToClientV_23   10.7.0
-  --
-  -- Note that 11.x introduced no new version: 10.7.1 and 11.0.1 both use
-  -- @ouroboros-consensus-3.0.1.0@ and so offer the very same set.
+  -- > NodeToClientV_24   12.0.0
   supportedNodeToClientVersions _ =
     Map.fromList $
       [ (NodeToClientV_23, CardanoNodeToClientVersion19)
       , (NodeToClientV_24, CardanoNodeToClientVersion20)
       ]
 
-  latestReleasedNodeVersion _prx = (Just NodeToNodeV_15, Just NodeToClientV_23)
+  latestReleasedNodeVersion _prx = (Just NodeToNodeV_16, Just NodeToClientV_24)
 
 {-------------------------------------------------------------------------------
   ProtocolInfo
