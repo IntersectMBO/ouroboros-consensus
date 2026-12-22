@@ -36,9 +36,9 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs
   ) where
 
 import qualified Cardano.Crypto.Hash as Hash
-import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BSB
+import Data.ByteString.Short (ShortByteString)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.IntSet (IntSet)
@@ -66,13 +66,16 @@ import System.Random (StdGen, uniformR)
 -- would only guard against a suboptimal adversary, which could send a tx with
 -- the wrong txhash instead of with the wrong size and have wasted the same
 -- resources.
-newtype JobCommitment = MkJobCommitment ByteString
+--
+-- Keep these small, long-lived values in movable storage so pending jobs do
+-- not retain pinned allocation blocks containing dead temporary buffers.
+newtype JobCommitment = MkJobCommitment ShortByteString
   deriving (Eq, Show)
 
 jobCommitmentOfTxs :: [(TxHash, Word32)] -> JobCommitment
 jobCommitmentOfTxs =
   MkJobCommitment
-    . Hash.hashToBytes
+    . Hash.hashToBytesShort
     . Hash.hashWith @Hash.Blake2b_256 id
     . BS.toStrict
     . BSB.toLazyByteString
