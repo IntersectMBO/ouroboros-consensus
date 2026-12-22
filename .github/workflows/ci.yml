@@ -199,7 +199,7 @@ jobs:
     - name: Install cddl tools
       run: |
         gem install cddlc
-        cabal install cuddle-1.8.0.0 --allow-newer="cborg:base" --ignore-project
+        cabal install cuddle-1.8.1.0 --ignore-project
 
     - name: Test
       if: matrix.test-set == 'all'
