@@ -471,6 +471,7 @@ instance Functor m => Isomorphic (BlockForging m) where
   project BlockForging{..} =
     BlockForging
       { forgeLabel = forgeLabel
+      , forgeEbCapacityScale = forgeEbCapacityScale
       , canBeLeader = project' (Proxy @(WrapCanBeLeader blk)) canBeLeader
       , finalize = finalize
       , updateForgeState = \cfg sno tickedChainDepSt ->
@@ -543,6 +544,7 @@ instance Functor m => Isomorphic (BlockForging m) where
   inject BlockForging{..} =
     BlockForging
       { forgeLabel = forgeLabel
+      , forgeEbCapacityScale = forgeEbCapacityScale
       , canBeLeader = inject' (Proxy @(WrapCanBeLeader blk)) canBeLeader
       , finalize = finalize
       , updateForgeState = \cfg sno tickedChainDepSt ->

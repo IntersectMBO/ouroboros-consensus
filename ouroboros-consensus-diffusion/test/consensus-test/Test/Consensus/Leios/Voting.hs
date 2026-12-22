@@ -345,6 +345,7 @@ votingOnly :: [LeiosSigningKey] -> BlockForging (IOSim s) Blk
 votingOnly keys =
   BlockForging
     { forgeLabel = "voting"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader = keys
     , updateForgeState = \_ _ _ -> pure (ForgeStateUpdated ())
     , checkCanForge = \_ _ _ _ _ -> Right ()

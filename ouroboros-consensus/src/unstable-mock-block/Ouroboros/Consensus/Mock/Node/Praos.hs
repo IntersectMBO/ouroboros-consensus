@@ -132,6 +132,7 @@ praosBlockForging cid initHotKey = do
   return $
     BlockForging
       { forgeLabel = "praosBlockForging"
+      , forgeEbCapacityScale = maxBound
       , canBeLeader = cid
       , updateForgeState = \_ sno _ ->
           modifyMVar varHotKey $

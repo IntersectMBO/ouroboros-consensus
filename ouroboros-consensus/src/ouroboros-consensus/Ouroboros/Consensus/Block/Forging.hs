@@ -33,6 +33,7 @@ module Ouroboros.Consensus.Block.Forging
   ) where
 
 import Cardano.Crypto.Leios (LeiosCert)
+import Cardano.Ledger.BaseTypes (UnitInterval)
 import Control.Tracer (Tracer, traceWith)
 import Data.Kind (Type)
 import Data.Text (Text)
@@ -97,6 +98,9 @@ data BlockForging m blk = BlockForging
   -- 'BlockForging' record.
   --
   -- Useful when the node is running with multiple sets of credentials.
+  , forgeEbCapacityScale :: UnitInterval
+  -- ^ Local multiplier for every endorser-block capacity dimension. Use
+  -- @maxBound@ for the full protocol limits.
   , canBeLeader :: CanBeLeader (BlockProtocol blk)
   -- ^ Proof that the node can be a leader
   --

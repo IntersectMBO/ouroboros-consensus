@@ -60,6 +60,7 @@ dualByronBlockForging ::
 dualByronBlockForging creds =
   BlockForging
     { forgeLabel = forgeLabel
+    , forgeEbCapacityScale = forgeEbCapacityScale
     , canBeLeader = canBeLeader
     , updateForgeState = \cfg ->
         fmap castForgeStateUpdateInfo .: updateForgeState (dualTopLevelConfigMain cfg)
