@@ -32,7 +32,7 @@ golden_ledger :: FlatTerm
 golden_ledger =
   [ TkListLen 2
   , -- VersionNumber
-    TkInt 2
+    TkInt 3
   , -- ledger: Int
     TkInt 100
   ]
