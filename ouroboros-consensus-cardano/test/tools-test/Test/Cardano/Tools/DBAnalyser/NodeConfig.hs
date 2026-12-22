@@ -77,8 +77,8 @@ tests =
     , testCase "hard-fork triggers" test_hardForkTriggers
     , testCase "hard-fork triggers reject a gap" test_hardForkTriggersGap
     , testCase "initial nonce hashes the Shelley genesis" test_initialNonce
-    , testCase "protocol version stops before the experimental era" test_protocolVersion
-    , testCase "protocol version covers the experimental era" test_protocolVersionExperimental
+    , testCase "protocol version is Dijkstra's with experimental off" test_protocolVersion
+    , testCase "protocol version is Dijkstra's with experimental on" test_protocolVersionExperimental
     , testCase
         "Dijkstra genesis comes from the file when experimental is off"
         test_dijkstraGenesisNotExperimental
@@ -238,12 +238,11 @@ test_initialNonce = do
   mkInitialNonce nc @?= expected
 
 -- | The configuration does not set @ExperimentalHardForksEnabled@, so it takes
--- @cardano-config@'s default of @false@ and the version stops at the era before
--- the experimental one.
+-- @cardano-config@'s default of @false@, and the version still reaches Dijkstra.
 test_protocolVersion :: Assertion
 test_protocolVersion = do
   nc <- resolveNewFormat configFile
-  mkProtocolVersion nc @?= ProtVer (L.eraProtVerHigh @(L.PreviousEra L.LatestKnownEra)) 0
+  mkProtocolVersion nc @?= ProtVer (L.eraProtVerHigh @L.DijkstraEra) 0
 
 -- | The fixture does not enable the experimental era, and its Dijkstra genesis
 -- file is used all the same.
@@ -264,13 +263,13 @@ test_dijkstraGenesisFromFile =
 maxRefScriptSizePerTxOf :: DijkstraGenesis -> Word32
 maxRefScriptSizePerTxOf = udppMaxRefScriptSizePerTx . dgUpgradePParams
 
--- | With the experimental era enabled, the protocol version reaches it.
+-- | Enabling the experimental era does not change the protocol version.
 test_protocolVersionExperimental :: Assertion
 test_protocolVersionExperimental =
   withPatchedConfig testingSection [("ExperimentalHardForksEnabled", Just (Aeson.Bool True))] $
     \file -> do
       nc <- resolveNewFormat file
-      mkProtocolVersion nc @?= ProtVer (L.eraProtVerHigh @L.LatestKnownEra) 0
+      mkProtocolVersion nc @?= ProtVer (L.eraProtVerHigh @L.DijkstraEra) 0
 
 -- | This configuration has no @LedgerDB@ section, and @cardano-config@ defaults
 -- the backend to the in-memory one, so that is what db-analyser uses when the
