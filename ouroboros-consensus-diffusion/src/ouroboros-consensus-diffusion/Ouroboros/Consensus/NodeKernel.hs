@@ -26,7 +26,7 @@ module Ouroboros.Consensus.NodeKernel
   ) where
 
 import Cardano.Base.Bytes (byteArrayToByteString)
-import Cardano.Base.FeatureFlags (CardanoFeatureFlag)
+import Cardano.Base.FeatureFlags (CardanoFeatureFlag (..))
 import Cardano.Crypto.Leios (LeiosCert, LeiosSigningKey)
 import Cardano.Network.ConsensusMode (ConsensusMode (..))
 import Cardano.Network.LedgerStateJudgement (LedgerStateJudgement (..))
@@ -71,6 +71,9 @@ import Ouroboros.Consensus.Block hiding (blockMatchesHeader)
 import Ouroboros.Consensus.BlockchainTime
 import Ouroboros.Consensus.Config
 import Ouroboros.Consensus.Genesis.Governor (gddWatcher)
+import Ouroboros.Consensus.HardFork.Abstract (HasHardForkHistory)
+import qualified Ouroboros.Consensus.HardFork.History.EraParams as HF
+import Ouroboros.Consensus.HardFork.History.Qry (slotToPerasRoundNo')
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
 import Ouroboros.Consensus.Ledger.Extended
@@ -164,6 +167,8 @@ import Ouroboros.Consensus.Node.Genesis
 import Ouroboros.Consensus.Node.Run
 import Ouroboros.Consensus.Node.Tracers
 import Ouroboros.Consensus.NodeKernel.Forge (PreparationLeadSlots (..), runForge)
+import Ouroboros.Consensus.Peras.Cert.Inclusion (PerasCertInclusionRulesDecision (..))
+import Ouroboros.Consensus.Peras.Context (runQueryWithContextHandle)
 import Ouroboros.Consensus.Protocol.Abstract
 import Ouroboros.Consensus.Storage.ChainDB.API
   ( ChainDB
@@ -759,6 +764,7 @@ data InternalState m addrNTN addrNTC blk = IS
   , varGsmState :: StrictTVar m GSM.GsmState
   , mempool :: Mempool m blk
   , peerSharingRegistry :: PeerSharingRegistry addrNTN m
+  , featureFlags :: Set CardanoFeatureFlag
   }
 
 initInternalState ::
@@ -786,6 +792,7 @@ initInternalState
     , getUseBootstrapPeers
     , getDiffusionPipeliningSupport
     , genesisArgs
+    , featureFlags
     } = do
     varGsmState <- do
       let GsmNodeKernelArgs{..} = gsmArgs
@@ -886,6 +893,7 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
         preparedForgingLeadSlots
         (getLeiosCert voteState)
         onForgedEb
+        includePerasCert
  where
   label :: String
   label = "NodeKernel.blockForging"
@@ -895,6 +903,17 @@ forkBlockForging IS{..} systemTime preparedForgingLeadSlots onForgedEb voteState
     labelThisThread $ Text.unpack $ forgeLabel bf
     atomically $ modifyTVar votingKeys (getLeiosKeys (Proxy @(BlockProtocol blk)) (canBeLeader bf) :)
     pure bf
+
+  -- Decide if we need to include a Peras certificate in the block we are about
+  -- to forge. This is a no-op unless the Peras feature flag is enabled.
+  includePerasCert =
+    fmap join
+      . ensurePerasFlagEnabled
+        featureFlags
+        (traceWith (perasCertInclusionTracer tracers) TracePerasCertInclusionPerasNotEnabledByNode)
+      . perasCertInclusionCheck
+        (perasCertInclusionTracer tracers)
+        chainDB
 
 -- | The certificate of the endorser block that the block at this point
 -- announced, if the node aggregated one.
@@ -1104,3 +1123,66 @@ getImmTipSlot ::
 getImmTipSlot kernel =
   getTipSlot
     <$> ChainDB.getImmutableLedger (getChainDB kernel)
+
+{-------------------------------------------------------------------------------
+  Peras
+-------------------------------------------------------------------------------}
+
+-- | Execute the first action `m ()` if the Peras feature flag is disabled,
+-- otherwise executes the second action `m a` instead.
+ensurePerasFlagEnabled ::
+  IOLike m =>
+  Set CardanoFeatureFlag ->
+  m () ->
+  m a ->
+  m (Maybe a)
+ensurePerasFlagEnabled featureFlags actionIfDisabled actionIfEnabled =
+  if PerasFlag `Set.member` featureFlags
+    then Just <$> actionIfEnabled
+    else do
+      actionIfDisabled
+      pure Nothing
+
+-- | Decide if we need to include a Peras certificate in the block we are
+-- forging in the current slot.
+perasCertInclusionCheck ::
+  forall m blk.
+  ( IOLike m
+  , HasHardForkHistory blk
+  ) =>
+  Tracer m (TracePerasCertInclusionEvent blk) ->
+  ChainDB m blk ->
+  SlotNo ->
+  m (Maybe (PerasCert blk))
+perasCertInclusionCheck certInclusionTracer chainDB currentSlot = do
+  (mbPerasCert, traceEvent) <-
+    atomically $ do
+      mbRoundInfo <-
+        runQueryWithContextHandle
+          (ChainDB.getTimeResolutionContextHandle chainDB)
+          (slotToPerasRoundNo' currentSlot)
+      case mbRoundInfo of
+        Left pastHorizon -> do
+          pure (Nothing, TracePerasCertInclusionPastHorizonException currentSlot (show pastHorizon))
+        Right HF.NoPerasEnabled -> do
+          pure (Nothing, TracePerasCertInclusionPerasNotEnabledInEraAtSlot currentSlot)
+        Right (HF.PerasEnabled (currentRoundNo, _slotsInRound)) -> do
+          certInclusionDecision <-
+            ChainDB.needCertWithHandle
+              (ChainDB.getPerasCertInclusionViewHandle chainDB)
+              currentRoundNo
+          case certInclusionDecision of
+            Left err -> do
+              pure (Nothing, TracePerasCertInclusionError currentSlot err)
+            Right Nothing -> do
+              pure (Nothing, TracePerasCertInclusionNoCertToInclude currentSlot)
+            Right (Just decision) -> do
+              let tr = TracePerasCertInclusionRulesDecision currentSlot currentRoundNo decision
+              case decision of
+                DoNotIncludeCert _evidence ->
+                  pure (Nothing, tr)
+                IncludeCert _evidence cert ->
+                  pure (Just (vpcCert (forgetArrivalTime cert)), tr)
+
+  traceWith certInclusionTracer traceEvent
+  pure mbPerasCert
