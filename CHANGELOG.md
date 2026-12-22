@@ -6,6 +6,78 @@ sections.
 
 # Changelog entries
 
+<a id='changelog-6.1.0.0'></a>
+## 6.1.0.0 -- 2026-12-23
+
+### Breaking
+
+- Remove `unpackEither` for `Data.MemPack.unpack`.
+- Rename `indexedUnpackEither` to `indexedUnpack`, following `mempack` API.
+
+- `Backend.mkResources` takes the number of snapshots the LedgerDB keeps on
+  disk (`NumOfDiskSnapshots`).
+- New LSM backend trace `LSMManyExportedSnapshots`, a warning emitted after
+  exporting a snapshot when the export directory holds at least twice
+  `NumOfDiskSnapshots` entries. Exported snapshots are never deleted by the
+  node, so operators should remove those they no longer need. It is traced at
+  `Warning` severity under the `...BackendTrace.LSM.LSMManyExportedSnapshots`
+  namespace; the severity of the LedgerDB V2 backend traces is now decided by
+  each backend's `MetaTrace` instance rather than fixed to `Debug`.
+
+- `ProtocolCardano` includes the Dijkstra era.
+
+### Non-Breaking
+
+- Mark `NodeToNodeV_16` and `NodeToClientV_24` as the latest released versions
+  of `CardanoBlock`, so a node offers them without experimental protocols.
+  - Node-to-node connections on `NodeToNodeV_16` run the `LeiosNotify` and
+    `LeiosFetch` mini-protocols and the V2 tx-submission outbound side.
+  - Clients on `NodeToClientV_24` can use the `GetStakePoolState` and
+    `GetLeiosCommittee` queries.
+  - The experimental `NodeToNodeV_16` of `ouroboros-consensus` 4.x and 5.x is
+    incompatible, as it carried the Peras flag that moved to `NodeToNodeV_17`.
+
+- Build against `cardano-config` 5, which makes the Dijkstra genesis mandatory.
+
+- Build against `cardano-ledger-core` 1.25 and extract Peras voting keys from
+  the ledger's `BlsKeyState` wrapper.
+
+- db-analyser and db-synthesizer validate and forge up to protocol version 12
+  whether or not `ExperimentalHardForksEnabled` is set, as cardano-node does.
+
+### Patch
+
+- `diff` takes a value that is the same object before and after as unchanged,
+  without comparing it.
+
+- Evaluate the block configuration before installing the ImmutableDB
+  completeness check, so the check does not retain the ChainDB arguments and
+  initial genesis.
+
+- Document that the minor version of `cardanoProtocolVersion` is the node's
+  self-reported software tag of
+  [CIP-0203](https://cips.cardano.org/cip/CIP-0203), which every forged header
+  carries unchanged.
+
+- Bump Mempack to 0.2.2.1.
+
+- Bump snapshot encoding version to trigger a replay in node 12.0.
+
+- When the LSM backend is given an export path, export each snapshot `N` into
+  `<export path>/N` (where `snapshot-converter` expects it), replacing any
+  directory already there. Previously every export targeted the export path
+  itself, which always exists, so taking a snapshot failed with
+  `SnapshotExportDirExistsError` and crashed the node (issue #2614).
+
+- The mempool rejects a Dijkstra transaction that exceeds `mempoolTimeoutSoft`,
+  as it does a Conway one, instead of adding it.
+
+- `estimateBlockSize` counts the 4 bytes of a Dijkstra header that the Leios
+  header size leaves out, so BlockFetch no longer underestimates Dijkstra
+  blocks.
+- `estimateBlockSize` is documented as an upper bound for canonically encoded
+  blocks: non-minimal CBOR length prefixes can make a block a few bytes larger.
+
 <a id='changelog-6.0.0.0'></a>
 ## 6.0.0.0 -- 2026-12-18
 
