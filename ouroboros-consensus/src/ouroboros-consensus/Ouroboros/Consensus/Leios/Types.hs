@@ -73,6 +73,7 @@ module Ouroboros.Consensus.Leios.Types
   , idLeiosEbByteSizesLimit
   , referencesCapacity
   , maxEndorserBlockBytesSize
+  , maxEndorserBlockTxsBytesSize
   , maxTxsPerEndorserBlock
 
     -- * Header checks
@@ -511,6 +512,17 @@ referencesCapacity paramLimit = capped - min capped maxFramingSize
 -- parameter within it. Make it the constitution's guardrail on that parameter.
 maxEndorserBlockBytesSize :: BytesSize
 maxEndorserBlockBytesSize = 600 * 1000
+
+-- | The design ceiling on an endorser block's transaction closure: the most
+-- bytes of referenced transactions 'maxEndorserBlockTxsSize' may ever admit,
+-- CIP-0164's @S_EB-tx@.
+--
+-- 'Ouroboros.Consensus.Network.LeiosFetch.maxLeiosFetchIngressBytes' sizes the
+-- LeiosFetch client's mux ingress budget on this: several whole closures of
+-- this size at once. A @maxEndorserBlockTxsSize@ above it would let an honest
+-- peer's closure overrun that budget and have its connection torn down.
+maxEndorserBlockTxsBytesSize :: BytesSize
+maxEndorserBlockTxsBytesSize = 12 * 1000 * 1000
 
 -- | The most transactions an endorser block may name, given
 -- 'maxEndorserBlockBytesSize'. Each reference takes at least as many bytes as
