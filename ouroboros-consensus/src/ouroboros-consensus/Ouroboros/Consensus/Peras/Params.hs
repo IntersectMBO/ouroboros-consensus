@@ -17,6 +17,7 @@ module Ouroboros.Consensus.Peras.Params
   ( -- * Protocol parameters
     PerasIgnoranceRounds (..)
   , PerasCooldownRounds (..)
+  , PerasBlockMaxSlots (..)
   , PerasBlockMinSlots (..)
   , PerasCertMaxRounds (..)
   , PerasCertArrivalThreshold (..)
@@ -36,6 +37,9 @@ module Ouroboros.Consensus.Peras.Params
   , dijkstraPerasRoundLength
   , dijkstraPerasMaxCertSize
 
+    -- * Fixed values
+  , mkPerasBlockMaxSlots
+
     -- * 'PerasEnabled' wrapper
   , PerasEnabled
   , pattern PerasEnabled
@@ -48,6 +52,7 @@ module Ouroboros.Consensus.Peras.Params
   , Committee.TargetCommitteeSize (..)
 
     -- * For testing and debugging purposes only
+  , defaultPerasBlockMaxSlots
   , defaultPerasParams
   )
 where
@@ -107,6 +112,14 @@ newtype PerasCooldownRounds
 newtype PerasBlockMinSlots
   = PerasBlockMinSlots {unPerasBlockMinSlots :: Word64}
   deriving Show via Quiet PerasBlockMinSlots
+  deriving stock Generic
+  deriving newtype (Enum, Eq, Ord, NoThunks, Condense, FromCBOR, ToCBOR)
+
+-- | Maximum age in slots of a block after which it can no longer be voted for
+-- in order to get a boost.
+newtype PerasBlockMaxSlots
+  = PerasBlockMaxSlots {unPerasBlockMaxSlots :: Word64}
+  deriving Show via Quiet PerasBlockMaxSlots
   deriving stock Generic
   deriving newtype (Enum, Eq, Ord, NoThunks, Condense, FromCBOR, ToCBOR)
 
@@ -363,6 +376,30 @@ dijkstraPerasRoundLength = PerasRoundLength 90
 -- size if we have around 800 non-persistent seats in the voting committee.
 dijkstraPerasMaxCertSize :: PerasCertSize
 dijkstraPerasMaxCertSize = PerasCertSize 40_000
+
+-- * Fixed values
+
+-- | There is no reason for a user to want to give `perasBlockMaxSlots` a value that
+-- would be different from k/f.
+-- It only exists for correctness reasons, as an implementation detail. In practice,
+-- blocks should be produced often enough that a node should never have to cast a vote
+-- for a block that is older than k/f.
+-- Thus the correct value of `perasBlockMaxSlots` can be determined as soon as we have
+-- a value for k and f. In particular, it's not dependent from a ledger state.
+mkPerasBlockMaxSlots :: SecurityParam -> ActiveSlotCoeff -> PerasBlockMaxSlots
+mkPerasBlockMaxSlots securityParam activeSlotCoeff =
+  PerasBlockMaxSlots $ ceiling $ toRational k / unboundRational f
+ where
+  k = unNonZero (maxRollbacks securityParam)
+  f = activeSlotVal activeSlotCoeff
+
+-- | Default perasBlockMaxSlots
+--
+-- NOTE: this is only useful for testing and debugging purposes. In production,
+-- it is derived from the security parameter and active slot coefficient from
+-- the ledger config.
+defaultPerasBlockMaxSlots :: PerasBlockMaxSlots
+defaultPerasBlockMaxSlots = PerasBlockMaxSlots $ 2160 * 20
 
 -- * 'PerasEnabled' wrapper
 
