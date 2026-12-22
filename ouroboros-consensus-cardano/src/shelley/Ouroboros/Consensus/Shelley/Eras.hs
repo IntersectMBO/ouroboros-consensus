@@ -319,10 +319,8 @@ instance ShelleyBasedEra DijkstraEra where
 
   getLeiosEraDict _ = Just LeiosEraDict
 
-  -- TODO we'll need to change the mini protocol (backwards-incompatibly?) to
-  -- use MempoolFailure type family instead of just PredicateFailure type
-  -- family
-  mkEraMkMempoolApplyTxError _prx = Nothing
+  mkEraMkMempoolApplyTxError _prx =
+    Just $ \txt -> DijkstraApplyTxError (NE.singleton (Dijkstra.MempoolFailure txt))
 
   getShelleyEraPerasRoundLength _ = dijkstraPerasRoundLength
 
