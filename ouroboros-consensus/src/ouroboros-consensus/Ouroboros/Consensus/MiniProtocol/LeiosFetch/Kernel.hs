@@ -454,10 +454,14 @@ enqueueLeiosAnnouncement kernel = writeTQueue (lfkAnnouncements kernel)
 -- shutting down. Then the transaction that accepts an announcement need only
 -- include an enqueue, which this thread will definitely eventually handle.
 --
--- The queue doesn't need an explicit bound, because it's only written to
--- after dedup and age checks, and only for an election's first announcement,
--- so it can't have more entries than there are volatile elections (at most
--- ~10000).
+-- The queue is unbounded so ChainSync and LeiosNotify never wait for space
+-- in it. We expect the focuser to keep up because it receives at most one
+-- announcement per election and does no disk I/O.
+--
+-- Pruning leaves queued announcements in place, so the number of volatile
+-- elections does not bound the backlog. As the queue drains,
+-- 'onNewLeiosAnnouncement' discards announcements whose slots are strictly
+-- older than 'outstandingPrunedSlot'.
 leiosFetchAnnouncementFocuser ::
   IOLike m =>
   LeiosFetchKernel m peer blk ->
