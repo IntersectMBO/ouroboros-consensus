@@ -2827,7 +2827,10 @@ instance MetaTrace V2.LedgerDBV2Trace where
   severityFor (Namespace _ ["LedgerTablesHandleDuplicate"]) _ = Just Debug
   severityFor (Namespace _ ["LedgerTablesHandleCreateFirst"]) _ = Just Debug
   severityFor (Namespace _ ["LedgerTablesHandlePush"]) _ = Just Debug
-  severityFor (Namespace _ ("BackendTrace" : _)) _ = Just Debug
+  severityFor (Namespace out ("BackendTrace" : tl)) (Just (V2.BackendTrace ev)) =
+    severityFor (Namespace out tl :: Namespace V2.SomeBackendTrace) (Just ev)
+  severityFor (Namespace out ("BackendTrace" : tl)) _ =
+    severityFor (Namespace out tl :: Namespace V2.SomeBackendTrace) Nothing
   severityFor _ _ = Nothing
 
   documentFor (Namespace _ ["LedgerTablesHandleCreate"]) =
@@ -2865,7 +2868,9 @@ instance MetaTrace V2.SomeBackendTrace where
   namespaceFor (V2.SomeBackendTrace ev) =
     unwrapV2Trace (nsPrependInner "LSM" . namespaceFor) ev
 
-  severityFor (Namespace _ ("LSM" : _)) _ = Just Debug
+  -- The 'V2.Trace LSM.LSM' severities depend only on the namespace.
+  severityFor (Namespace out ("LSM" : tl)) _ =
+    severityFor @(V2.Trace LSM.LSM) (Namespace out tl) Nothing
   severityFor _ _ = Nothing
 
   documentFor (Namespace out ("LSM" : tl)) = documentFor @(V2.Trace LSM.LSM) (Namespace out tl)
@@ -2880,12 +2885,24 @@ instance LogFormatting (V2.Trace LSM.LSM) where
   forMachine dtal (LSM.LSMUpdate enc) = mconcat ["kind" .= String "LSMUpdate", "enclosing" .= forMachine dtal enc]
   forMachine dtal (LSM.LSMSnap enc) = mconcat ["kind" .= String "LSMSnap", "enclosing" .= forMachine dtal enc]
   forMachine dtal (LSM.LSMOpenSession enc) = mconcat ["kind" .= String "LSMOpenSession", "enclosing" .= forMachine dtal enc]
+  forMachine _dtal (LSM.LSMManyExportedSnapshots dir n) =
+    mconcat
+      [ "kind" .= String "LSMManyExportedSnapshots"
+      , "exportDir" .= showT dir
+      , "exportedSnapshots" .= n
+      ]
 
   forHuman (LSM.LSMTreeTrace ev) = showT ev
   forHuman (LSM.LSMLookup enc) = "Looking up in LSM database: " <> forHuman enc
   forHuman (LSM.LSMUpdate enc) = "Updating the LSM database: " <> forHuman enc
   forHuman (LSM.LSMSnap enc) = "Snapshotting the LSM database: " <> forHuman enc
   forHuman (LSM.LSMOpenSession enc) = "Opening the LSM session: " <> forHuman enc
+  forHuman (LSM.LSMManyExportedSnapshots dir n) =
+    "There are "
+      <> showT n
+      <> " exported LSM snapshots in "
+      <> showT dir
+      <> ". The node never deletes them: remove those that are no longer needed."
 
 instance MetaTrace (V2.Trace LSM.LSM) where
   namespaceFor LSM.LSMTreeTrace{} = Namespace [] ["LSMTrace"]
@@ -2893,7 +2910,9 @@ instance MetaTrace (V2.Trace LSM.LSM) where
   namespaceFor LSM.LSMUpdate{} = Namespace [] ["LSMUpdate"]
   namespaceFor LSM.LSMSnap{} = Namespace [] ["LSMSnap"]
   namespaceFor LSM.LSMOpenSession{} = Namespace [] ["LSMOpenSession"]
+  namespaceFor LSM.LSMManyExportedSnapshots{} = Namespace [] ["LSMManyExportedSnapshots"]
 
+  severityFor (Namespace _ ["LSMManyExportedSnapshots"]) _ = Just Warning
   severityFor (Namespace _ ["LSMTrace"]) _ = Just Debug
   severityFor (Namespace _ ["LSMLookup"]) _ = Just Debug
   severityFor (Namespace _ ["LSMUpdate"]) _ = Just Debug
@@ -2911,6 +2930,14 @@ instance MetaTrace (V2.Trace LSM.LSM) where
     Just "Snapshotting the LSM-trees backend"
   documentFor (Namespace _ ["LSMOpenSession"]) =
     Just "Opening the LSM-trees backend session"
+  documentFor (Namespace _ ["LSMManyExportedSnapshots"]) =
+    Just $
+      mconcat
+        [ "The export directory holds at least twice as many exported snapshots"
+        , " as the LedgerDB keeps on disk. The node never deletes exported"
+        , " snapshots, so that the operator has time to sign and upload them;"
+        , " the operator should remove those that are no longer needed."
+        ]
   documentFor _ = Nothing
 
   allNamespaces =
@@ -2919,6 +2946,7 @@ instance MetaTrace (V2.Trace LSM.LSM) where
     , Namespace [] ["LSMUpdate"]
     , Namespace [] ["LSMSnap"]
     , Namespace [] ["LSMOpenSession"]
+    , Namespace [] ["LSMManyExportedSnapshots"]
     ]
 
 unwrapV2Trace ::
