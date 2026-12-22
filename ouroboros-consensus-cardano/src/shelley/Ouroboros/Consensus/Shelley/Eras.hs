@@ -85,6 +85,7 @@ import Ouroboros.Consensus.Peras.Params
   , PerasRoundLength
   , dijkstraPerasRoundLength
   , pattern NoPerasEnabled
+  , pattern PerasEnabled
   )
 import Ouroboros.Consensus.Protocol.TPraos (StandardCrypto)
 
@@ -322,7 +323,7 @@ instance ShelleyBasedEra DijkstraEra where
   mkEraMkMempoolApplyTxError _prx =
     Just $ \txt -> DijkstraApplyTxError (NE.singleton (Dijkstra.MempoolFailure txt))
 
-  getShelleyEraPerasRoundLength _ = dijkstraPerasRoundLength
+  getShelleyEraPerasRoundLength _ = PerasEnabled dijkstraPerasRoundLength
 
 applyAlonzoBasedTx ::
   forall era.

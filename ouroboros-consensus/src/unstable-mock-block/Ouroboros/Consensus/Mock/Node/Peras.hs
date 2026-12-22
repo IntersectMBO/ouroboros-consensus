@@ -12,7 +12,6 @@
 module Ouroboros.Consensus.Mock.Node.Peras () where
 
 import Data.Typeable (Typeable)
-import Ouroboros.Consensus.Block (BlockProtocol)
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
   , VoidPerasCert
@@ -27,25 +26,23 @@ import Ouroboros.Consensus.Block.SupportsPeras
   )
 import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
 import Ouroboros.Consensus.Mock.Ledger.Block (SimpleBlock, SimpleCrypto)
-import Ouroboros.Consensus.Peras.Context (StateSupportsPerasEpochContext (..))
-import Ouroboros.Consensus.Protocol.Abstract
-  ( ChainDepState
-  , ChainDepStateSupportsPeras
+import Ouroboros.Consensus.Peras.Context
+  ( StateSupportsPerasEpochContext (..)
   )
-import Ouroboros.Consensus.Ticked (Ticked)
 
 instance
   ( SimpleCrypto c
   , Typeable ext
-  , ChainDepStateSupportsPeras (ChainDepState (BlockProtocol (SimpleBlock c ext)))
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState (BlockProtocol (SimpleBlock c ext))))
   ) =>
   StateSupportsPerasEpochContext (SimpleBlock c ext)
   where
   type MaybeEraIndexedEpochToPerasRoundInfo (SimpleBlock c ext) = EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: SimpleBlock does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "SimpleBlock does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "SimpleBlock does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "SimpleBlock does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "SimpleBlock does not support Peras"
 
 instance
   ( SimpleCrypto c

@@ -1,7 +1,10 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
@@ -15,12 +18,22 @@ module Ouroboros.Consensus.Shelley.Node.Peras () where
 
 import Cardano.Binary (serialize)
 import Cardano.Ledger.Api
+import Cardano.Ledger.BaseTypes (Nonce)
+import qualified Cardano.Ledger.Dijkstra.Forecast as Dijkstra
+import qualified Cardano.Ledger.Shelley.API as SL
+import qualified Cardano.Ledger.Shelley.LedgerState as SL
+import Cardano.Ledger.State (PoolDistr)
 import Control.Monad (when)
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LazyByteString
 import qualified Data.Measure as Measure
+import Data.Proxy (Proxy (..))
 import Data.Typeable (Typeable)
+import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block.SupportsPeras
   ( BlockSupportsPeras (..)
+  , IsPerasError (..)
+  , PerasEpochContext (..)
   , ValidatedPerasCert (..)
   , VoidPerasCert
   , VoidPerasCrypto
@@ -32,8 +45,15 @@ import Ouroboros.Consensus.Block.SupportsPeras
   , defaultVerifyPerasCert
   , defaultVerifyPerasVote
   )
+import Ouroboros.Consensus.Committee.Class (CryptoSupportsVotingCommittee (..))
+import Ouroboros.Consensus.Config.SecurityParam (SecurityParam (..))
 import Ouroboros.Consensus.HardFork.Combinator.AcrossEras (OneEraPerasCert)
-import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo, forgetEraIndex)
+import Ouroboros.Consensus.HardFork.History (EpochToPerasRoundInfo (..), forgetEraIndex)
+import Ouroboros.Consensus.HeaderValidation
+  ( HeaderState (..)
+  , Ticked (..)
+  )
+import Ouroboros.Consensus.Ledger.Abstract (LedgerConfig)
 import Ouroboros.Consensus.Ledger.SupportsMempool
   ( ByteSize32 (..)
   , HasSizeForBlockBodyInclusion (..)
@@ -42,32 +62,40 @@ import Ouroboros.Consensus.Ledger.SupportsMempool
   )
 import qualified Ouroboros.Consensus.Peras.Cert.V1 as V1
 import Ouroboros.Consensus.Peras.Context
-  ( StateSupportsPerasEpochContext (..)
-  , mkBoundedPerasEpochContextWith
+  ( BoundedPerasEpochContext (..)
+  , StateSupportsPerasEpochContext (..)
   )
 import qualified Ouroboros.Consensus.Peras.Crypto.BLS as BLS
 import qualified Ouroboros.Consensus.Peras.Error.V1 as V1
-import Ouroboros.Consensus.Peras.Params (dijkstraPerasMaxCertSize)
+import Ouroboros.Consensus.Peras.Params
+  ( PerasParams
+  , dijkstraPerasMaxCertSize
+  , mkPerasParams
+  , perasTargetCommitteeSize
+  )
+import Ouroboros.Consensus.Peras.Protocol (PerasProtocol (..))
 import qualified Ouroboros.Consensus.Peras.Vote.V1 as V1
 import qualified Ouroboros.Consensus.Peras.Voting.V1 as V1
-import Ouroboros.Consensus.Protocol.Abstract
-  ( ChainDepStateSupportsPeras
-  , ConsensusProtocol (..)
+import Ouroboros.Consensus.Protocol.PolyPraos
+  ( PolyPraosState (praosStateEpochNonce)
   )
+import qualified Ouroboros.Consensus.Protocol.PolyPraos as PolyPraos
+import qualified Ouroboros.Consensus.Protocol.Praos.Views as Praos
+import Ouroboros.Consensus.Protocol.Praos2 (LeiosCrypto, Praos2)
 import Ouroboros.Consensus.Shelley.Ledger.Block (ShelleyBlock (..))
-import Ouroboros.Consensus.Shelley.Ledger.Ledger ()
+import Ouroboros.Consensus.Shelley.Ledger.Ledger
+  ( LedgerState (..)
+  , Ticked (..)
+  , shelleyLedgerGenesis
+  )
 import Ouroboros.Consensus.Shelley.Ledger.Mempool (AlonzoMeasure (..))
-import Ouroboros.Consensus.Ticked (Ticked)
 
 {-------------------------------------------------------------------------------
   StateSupportsPerasEpochContext
 -------------------------------------------------------------------------------}
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto ShelleyEra)
   where
   type
@@ -75,13 +103,13 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: ShelleyEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "ShelleyEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ShelleyEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "ShelleyEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "ShelleyEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto AllegraEra)
   where
   type
@@ -89,13 +117,13 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: AllegraEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "AllegraEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "AllegraEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "AllegraEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "AllegraEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto MaryEra)
   where
   type
@@ -103,13 +131,13 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: MaryEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "MaryEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "MaryEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "MaryEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "MaryEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto AlonzoEra)
   where
   type
@@ -117,13 +145,13 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: AlonzoEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "AlonzoEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "AlonzoEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "AlonzoEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "AlonzoEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto BabbageEra)
   where
   type
@@ -131,13 +159,13 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: BabbageEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "BabbageEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "BabbageEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "BabbageEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "BabbageEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
-  ) =>
+  Typeable proto =>
   StateSupportsPerasEpochContext (ShelleyBlock proto ConwayEra)
   where
   type
@@ -145,21 +173,107 @@ instance
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = error "mkBoundedPerasEpochContext: ConwayEra does not support Peras"
+  mkBoundedPerasEpochContextFromTickedState _ _ _ _ = Left "ConwayEra does not support Peras"
+  mkBoundedPerasEpochContextFromUntickedState _ _ _ _ = Left "ConwayEra does not support Peras"
+  mkPerasParamsFromLedger _ _ = Left "ConwayEra does not support Peras"
+  mkPerasParamsFromTickedLedger _ _ = Left "ConwayEra does not support Peras"
 
 instance
-  ( Typeable proto
-  , ChainDepStateSupportsPeras (ChainDepState proto)
-  , ChainDepStateSupportsPeras (Ticked (ChainDepState proto))
+  ( Typeable (Praos2 c)
+  , LeiosCrypto c
+  , Dijkstra.DijkstraEraForecast DijkstraEra
+  , SL.EraForecast DijkstraEra
   ) =>
-  StateSupportsPerasEpochContext (ShelleyBlock proto DijkstraEra)
+  StateSupportsPerasEpochContext (ShelleyBlock (Praos2 c) DijkstraEra)
   where
   type
-    MaybeEraIndexedEpochToPerasRoundInfo (ShelleyBlock proto DijkstraEra) =
+    MaybeEraIndexedEpochToPerasRoundInfo (ShelleyBlock (Praos2 c) DijkstraEra) =
       EpochToPerasRoundInfo
   toMaybeEraIndexedEpochToPerasRoundInfo _ = forgetEraIndex
   fromMaybeEraIndexedEpochToPerasRoundInfo _ = id
-  mkBoundedPerasEpochContext = mkBoundedPerasEpochContextWith V1.mkPerasVotingCommitteeInput
+
+  mkBoundedPerasEpochContextFromTickedState
+    epochToPerasRoundInfo
+    params
+    TickedShelleyLedgerState{tickedShelleyLedgerState = newEpochStateDijkstra}
+    TickedHeaderState{tickedHeaderStateChainDep} =
+      mkBoundedPerasEpochContextDijkstra
+        epochToPerasRoundInfo
+        params
+        (newEpochStateDijkstra ^. SL.nesStakePoolDistrG)
+        ( praosStateEpochNonce
+            (PolyPraos.tickedPraosStateChainDepState tickedHeaderStateChainDep)
+        )
+
+  mkBoundedPerasEpochContextFromUntickedState
+    epochToPerasRoundInfo
+    params
+    ShelleyLedgerState{shelleyLedgerState = newEpochStateDijkstra}
+    HeaderState{headerStateChainDep} =
+      mkBoundedPerasEpochContextDijkstra
+        epochToPerasRoundInfo
+        params
+        (newEpochStateDijkstra ^. SL.nesStakePoolDistrG)
+        (praosStateEpochNonce headerStateChainDep)
+
+  mkPerasParamsFromLedger cfg ShelleyLedgerState{shelleyLedgerState = newEpochStateDijkstra} =
+    mkPerasParamsDijkstra cfg newEpochStateDijkstra
+
+  mkPerasParamsFromTickedLedger cfg TickedShelleyLedgerState{tickedShelleyLedgerState = newEpochStateDijkstra} =
+    mkPerasParamsDijkstra cfg newEpochStateDijkstra
+
+-- | Common implementation of 'mkBoundedPerasEpochContextFromTickedState' and
+-- 'mkBoundedPerasEpochContextFromUntickedState' for DijkstraEra, once the
+-- stake distribution and epoch nonce have been extracted from the states.
+mkBoundedPerasEpochContextDijkstra ::
+  forall c.
+  EpochToPerasRoundInfo ->
+  PerasParams (ShelleyBlock (Praos2 c) DijkstraEra) ->
+  PoolDistr ->
+  Nonce ->
+  Either String (BoundedPerasEpochContext (ShelleyBlock (Praos2 c) DijkstraEra))
+mkBoundedPerasEpochContextDijkstra epochToRoundInfo params poolDistr epochNonce = first show $ do
+  committeeInput <-
+    V1.mkPerasVotingCommitteeInput @(ShelleyBlock (Praos2 c) DijkstraEra)
+      poolDistr
+      epochNonce
+      (perasTargetCommitteeSize params)
+  committee <-
+    first injectVotingCommitteeError $
+      mkVotingCommittee committeeInput
+  pure
+    BoundedPerasEpochContext
+      { startPerasRoundNo = etpriEpochStartPerasRound epochToRoundInfo
+      , endPerasRoundNo = etpriEpochEndPerasRound epochToRoundInfo
+      , epochContext =
+          PerasEpochContext
+            { pecParams = params
+            , pecCommittee = committee
+            }
+      }
+
+-- | Common implementation of 'mkPerasParamsFromLedger' and
+-- 'mkPerasParamsFromTickedLedger' for DijkstraEra.
+mkPerasParamsDijkstra ::
+  forall c.
+  LeiosCrypto c =>
+  LedgerConfig (ShelleyBlock (Praos2 c) DijkstraEra) ->
+  SL.NewEpochState DijkstraEra ->
+  Either String (PerasParams (ShelleyBlock (Praos2 c) DijkstraEra))
+mkPerasParamsDijkstra cfg nes =
+  case ( getPerasLedgerView (Proxy @(Praos2 c)) $
+           Praos.forecastToPolyPraosLedgerView $
+             SL.currentForecast nes
+       ) of
+    Nothing ->
+      Left
+        "Dijkstra protocol ledger view does not contain Peras parameters"
+    Just perasLedgerView ->
+      Right $
+        mkPerasParams
+          (SecurityParam (SL.sgSecurityParam (shelleyLedgerGenesis cfg)))
+          (SL.sgActiveSlotCoeff (shelleyLedgerGenesis cfg))
+          perasLedgerView
 
 {-------------------------------------------------------------------------------
   HasSizeForBlockBodyInclusion
