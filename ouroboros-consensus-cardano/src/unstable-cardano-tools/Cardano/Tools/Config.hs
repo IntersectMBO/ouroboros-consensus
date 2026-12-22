@@ -18,7 +18,6 @@ module Cardano.Tools.Config
 
     -- * Interpreting the node configuration
   , mkHardForkTriggers
-  , mkDijkstraGenesis
   , mkInitialNonce
   , mkProtocolVersion
   , mkTransitionConfig
@@ -147,7 +146,7 @@ mkTransitionConfig nc =
     (Cfg.shelleyGenesisConfig nc)
     (Cfg.alonzoGenesisConfig nc)
     (Cfg.conwayGenesisConfig nc)
-    (mkDijkstraGenesis nc)
+    (Cfg.dijkstraGenesisConfig nc)
 
 -- | The greatest protocol version the tools forge in and validate.
 --
@@ -160,11 +159,6 @@ mkProtocolVersion :: Cfg.NodeConfiguration -> ProtVer
 mkProtocolVersion nc
   | experimentalErasEnabled nc = ProtVer (L.eraProtVerHigh @L.LatestKnownEra) 0
   | otherwise = ProtVer (L.eraProtVerHigh @(L.PreviousEra L.LatestKnownEra)) 0
-
--- | The Dijkstra genesis to build the transition configuration from, which
--- every configuration names.
-mkDijkstraGenesis :: Cfg.NodeConfiguration -> SL.DijkstraGenesis
-mkDijkstraGenesis = Cfg.dijkstraGenesisConfig
 
 -- | Whether the configuration admits the experimental era.
 experimentalErasEnabled :: Cfg.NodeConfiguration -> Bool

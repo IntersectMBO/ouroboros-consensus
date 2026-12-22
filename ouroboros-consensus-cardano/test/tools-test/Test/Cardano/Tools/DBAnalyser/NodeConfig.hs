@@ -20,7 +20,6 @@ import Cardano.Ledger.Dijkstra.Genesis (DijkstraGenesis (..))
 import Cardano.Ledger.Dijkstra.PParams (UpgradeDijkstraPParams (..))
 import Cardano.Tools.Config
   ( ConfigError (..)
-  , mkDijkstraGenesis
   , mkHardForkTriggers
   , mkInitialNonce
   , mkProtocolVersion
@@ -251,7 +250,7 @@ test_protocolVersion = do
 test_dijkstraGenesisNotExperimental :: Assertion
 test_dijkstraGenesisNotExperimental = do
   nc <- resolveNewFormat configFile
-  maxRefScriptSizePerTxOf (mkDijkstraGenesis nc) @?= 123456
+  maxRefScriptSizePerTxOf (Cfg.dijkstraGenesisConfig nc) @?= 123456
 
 -- | With the experimental era enabled, the file is what is used.
 test_dijkstraGenesisFromFile :: Assertion
@@ -259,7 +258,7 @@ test_dijkstraGenesisFromFile =
   withPatchedConfig testingSection [("ExperimentalHardForksEnabled", Just (Aeson.Bool True))] $
     \file -> do
       nc <- resolveNewFormat file
-      maxRefScriptSizePerTxOf (mkDijkstraGenesis nc) @?= 123456
+      maxRefScriptSizePerTxOf (Cfg.dijkstraGenesisConfig nc) @?= 123456
 
 -- | The field the fixture's Dijkstra genesis file sets to a value of its own.
 maxRefScriptSizePerTxOf :: DijkstraGenesis -> Word32
