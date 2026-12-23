@@ -1,10 +1,22 @@
 {-# LANGUAGE DeriveFunctor #-}
 
--- | What the node's LeiosFetch client and server trace.
+-- | LeiosFetch trace events. Detailed events can be suppressed independently
+-- of the lower-frequency client events.
 module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   ( TraceLeiosFetchClientEvent (..)
   , LeiosBlockTxSources (..)
   , LeiosTxCacheInsertBodySummary (..)
+  , ClosureSummary (..)
+  , TraceLeiosFetchDetailEvent (..)
+  , FetchRequest (..)
+  , FetchUsage (..)
+  , FetchBudget (..)
+  , FetchSelection (..)
+  , FetchHedgeCause (..)
+  , FetchRoutine (..)
+  , FetchLimit (..)
+  , FetchPhase (..)
+  , FetchDetail (..)
   , FetchArrivalBytes (..)
   , fetchArrivalInvalid
   , fetchArrivalEvicted
@@ -13,9 +25,16 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , TraceLeiosFetchServerEvent (..)
   ) where
 
+import Control.Monad.Class.MonadTime.SI (DiffTime, Time)
+import Data.Maybe.Strict (StrictMaybe)
 import Data.Time.Clock (NominalDiffTime)
+import Data.Word (Word32, Word64)
+import Numeric.Natural (Natural)
 import Ouroboros.Consensus.Leios.Types (BytesSize, LeiosPoint)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Coverage (ClosureSummary (..))
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.PeerPenalty as P
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server (ExnLeiosInvalidRequest)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing (RttSource)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (TxsBitmap)
 import Ouroboros.Consensus.Storage.LeiosDB.Exception (LeiosDbException)
 
@@ -24,9 +43,9 @@ import Ouroboros.Consensus.Storage.LeiosDB.Exception (LeiosDbException)
 data TraceLeiosFetchClientEvent peer
   = -- | An endorser block arrived from this peer. Its bytes are invalid if it
     -- failed its checks, evicted if its point was pruned before its write
-    -- settled, extra if another reply's write for the point settled first,
+    -- settled, extra if the node is already preparing or holding this body,
     -- and good otherwise. One the node writes is traced once its write settles.
-    TraceLeiosFetchClientBlockArrived peer LeiosPoint FetchArrivalBytes
+    TraceLeiosFetchClientBlockArrived !peer !LeiosPoint !FetchArrivalBytes
   | -- | Where the node takes the transactions of the endorser block at this
     -- point from, decided as it writes the body, and, if the LeiosTxCache took
     -- the body in, its summary of doing so.
@@ -42,12 +61,14 @@ data TraceLeiosFetchClientEvent peer
     -- write can make the LeiosTxCache hold a tx this point still needed, which
     -- then counts as extra. A reply is traced once its write, if any, lands.
     TraceLeiosFetchClientTxsArrived peer LeiosPoint FetchArrivalBytes
-  | -- | The node acquired the endorser block this long after its point's slot
-    -- began, if that is known.
+  | -- | Age since slot onset at intake of the body that won. Emitted
+    -- after settlement. The age is absent if the onset is unknown.
     TraceLeiosFetchClientBlockAcquired LeiosPoint (Maybe NominalDiffTime)
-  | -- | The node acquired all of the endorser block's transactions this long
-    -- after its point's slot began, if that is known.
+  | -- | As for the body, measured at intake of the reply or forged
+    -- block that completed the closure, before local storage work.
     TraceLeiosFetchClientBlockTxsAcquired LeiosPoint (Maybe NominalDiffTime)
+  | TraceLeiosFetchClientClosureSummary LeiosPoint ClosureSummary
+  | TraceLeiosFetchClientPolicy peer Natural FetchRoutine
   deriving (Show, Functor)
 
 -- | How many of an endorser block's transactions the node takes from each
@@ -92,7 +113,7 @@ data FetchArrivalBytes = MkFetchArrivalBytes
   , fabGood :: !BytesSize
   -- ^ Bytes the node needed.
   , fabExtra :: !BytesSize
-  -- ^ Bytes the node already had (redundant).
+  -- ^ Bytes the node already had or was preparing (redundant).
   }
   deriving (Eq, Show)
 
@@ -141,3 +162,82 @@ data TraceLeiosFetchServerEvent
     -- the client.
     TraceLeiosFetchServerOpenReaderDbFailure !LeiosDbException
   deriving Show
+
+-- | The single independently suppressible high-frequency policy tracer. The
+-- invocation is node-global within the fetch runtime and remains captured after
+-- its original registration disappears; the request ordinal lives in its detail.
+data TraceLeiosFetchDetailEvent peer = TraceLeiosFetchDetailEvent peer Natural FetchDetail
+  deriving (Show, Functor)
+
+-- | Detached fetch identity. The ordinal is local auditing metadata and is
+-- never added to the fetch wire format. A job is the immutable whole-TX batch.
+data FetchRequest = FetchRequest
+  { fetchOrdinal :: !Word64
+  -- ^ Nonwrapping local request number within the captured invocation.
+  , fetchPoint :: !LeiosPoint
+  -- ^ Original EB identity, retained after reassignment or disconnection.
+  , fetchJob :: !(StrictMaybe Word32)
+  -- ^ Stable job index; SNothing identifies a body request.
+  , fetchPayloadBytes :: !Word32
+  -- ^ Offered body size or actual immutable whole-TX job size.
+  }
+  deriving (Eq, Show)
+
+-- | Independent transaction credit and body count, across all EBs at one peer.
+-- These are logical outstanding requests, not preallocated buffers or DB space.
+data FetchUsage = FetchUsage
+  { fetchTxBytes :: !Word64
+  -- ^ Live queued/sent transaction payload credit.
+  , fetchBodies :: !Word32
+  -- ^ Live body attempts across EBs, independent of transaction credit.
+  , fetchTxLimit :: !Word32
+  -- ^ Applicable ordinary/BLP transaction limit for this connection.
+  , fetchBodyLimit :: !Word32
+  -- ^ Applicable body-count limit for this connection.
+  }
+  deriving (Eq, Show)
+
+-- | Frozen SI timing inputs; later samples and payload dribbles do not renew them.
+data FetchBudget = FetchBudget !Word32 !DiffTime !DiffTime !DiffTime !RttSource
+  deriving (Eq, Show)
+
+-- | Exact ranking evidence captured before request admission. Usage at
+-- admission is a separate snapshot, and delayed tracing does not refresh this.
+data FetchSelection = FetchSelection !Time !P.Score !(StrictMaybe Time)
+  deriving (Eq, Show)
+
+data FetchHedgeCause = FetchOwnHeadExpiry | FetchBlockedFollower
+  deriving (Eq, Show)
+
+data FetchRoutine
+  = FetchUpstreamChanged !Bool
+  | FetchHedgeOpened !FetchRequest !FetchHedgeCause
+  | FetchBodyWon !FetchRequest !Word32
+  | FetchPenaltyCharged !FetchRequest !Time !P.Snapshot !P.Score !P.Snapshot
+  | FetchInvocationClosed !FetchUsage !Bool
+  | FetchRegistrationRemoved !FetchUsage
+  deriving (Eq, Show)
+
+data FetchLimit = FetchBodyCount | FetchTransactionCredit | FetchCommandCount
+  deriving (Bounded, Enum, Eq, Ord, Show)
+
+-- | One compact transition per phase, never a packet/input-span trace.
+data FetchPhase
+  = FetchDispatchCommitted
+  | FetchSoftExpired
+  | FetchSendReturned
+  | FetchReplyReceived
+  | FetchHandlerStarted
+  | FetchReceiptSettled
+  | FetchWriterAccepted
+  | FetchHandlerFinished
+  | FetchResourceSettled
+  | FetchObsoleteSkipped
+  deriving (Bounded, Enum, Eq, Show)
+
+data FetchDetail
+  = FetchAdmitted !FetchRequest !FetchBudget !Time !FetchUsage !(StrictMaybe FetchSelection)
+  | FetchTransition !FetchRequest !FetchPhase !Time !FetchUsage
+  | FetchHeadActivated !FetchRequest !Time !Time !Bool
+  | FetchPressureChanged ![FetchLimit] !FetchUsage
+  deriving (Eq, Show)

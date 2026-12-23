@@ -102,6 +102,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   ( LeiosOutstanding (..)
   , OfferedHalves (..)
   , PeerOffer (..)
+  , PeerOffers (..)
   , isFocusedPoint
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
@@ -587,7 +588,7 @@ nodeIgnoresPrunedOffer = withNode $ \node -> do
   withLeiosFetchPeer kernel peer IsNotBigLedgerPeer $ \_lifetimeId peerVars -> do
     forM_ [SlotNo 4, SlotNo 5] $ \slot ->
       recordLeiosOffer kernel peerVars (MkLeiosPoint slot (endorserBlockHash fetchedEb)) offer
-    map pointSlotNo . Map.keys <$> IOLike.readTVarIO (lfpOfferings peerVars)
+    map pointSlotNo . Map.keys . closureOffers <$> IOLike.readTVarIO (lfpOfferings peerVars)
 
 -- | The peer rolls forward the header that certifies 'fetchedEb', rolls back,
 -- and rolls forward one that certifies 'otherEbHash'. The two endorser blocks
@@ -1369,7 +1370,7 @@ offersFetched node addr = IOLike.atomically $ do
   peers <- IOLike.readTVar (lfkPeers (getLeiosFetchKernel (nodeKernel node)))
   case [peer | (MkLeiosPeerLifetimeId connId _, peer) <- Map.toList peers, remoteAddress connId == addr] of
     [] -> pure False
-    peer : _ -> Map.member fetchedPoint <$> IOLike.readTVar (lfpOfferings peer)
+    peer : _ -> Map.member fetchedPoint . closureOffers <$> IOLike.readTVar (lfpOfferings peer)
 
 relayedOf ::
   Message (LeiosNotify LeiosPoint (Header LeiosTestBlock) LeiosVote) LN.StBusy LN.StIdle -> Relayed

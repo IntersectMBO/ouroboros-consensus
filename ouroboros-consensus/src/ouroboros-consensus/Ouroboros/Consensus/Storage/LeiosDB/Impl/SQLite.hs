@@ -132,7 +132,7 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
     LeiosDbHandle
       { closeLeiosDbHandle = close samplerThread promoterKey writeQueue
       , openReader = implOpenReader statsVar promotedSlotVar
-      , openWriter = implOpenWriter writeQueue
+      , openWriter = implOpenWriter promotedSlotVar writeQueue
       , garbageCollect = sqlGarbageCollect writeQueue
       , leiosDbPromoteToImmutable = sqlPromoteToImmutable tracer statsVar promoterVar promotedSlotVar
       , leiosDbTruncateImmutable = sqlTruncateImmutable tracer statsVar promoterVar promotedSlotVar
@@ -174,11 +174,12 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
         , isImmutable = sqlIsImmutable conn
         }
 
-  implOpenWriter writeQueue =
+  implOpenWriter promotedSlotVar writeQueue =
     pure
       LeiosDbWriter
         { -- Not a teardown -- the write connection outlives every writer.
           closeWriter = void . await =<< submitJob writeQueue Flush
+        , writerPromotedSlot = readTVarIO promotedSlotVar
         , writeEbBody = \point eb fills held -> submitJob writeQueue (WriteEbBody point eb fills held)
         , writeTxs = \point txs -> submitJob writeQueue (WriteTxs point txs)
         }
