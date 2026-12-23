@@ -256,8 +256,10 @@ dijkstraProtVer :: ProtVer
 dijkstraProtVer = ProtVer (eraProtVerLow @DijkstraEra) 0
 
 -- | Small enough for an epoch, @10 * k / f@ slots, to end well within a run.
+-- Large enough that a run hardly ever goes without a leader for the stability
+-- window, @3 * k / f@ slots, after which the chain halts.
 securityParam :: SecurityParam
-securityParam = SecurityParam $ knownNonZeroBounded @2
+securityParam = SecurityParam $ knownNonZeroBounded @3
 
 -- | The fewest blocks a run needs for its checks to mean something. At
 -- 'activeSlotCoeff', the 200 slots of a run hold about fifty.
