@@ -12,7 +12,7 @@ module Ouroboros.Consensus.Peras.Voting.V1
   , extractPerasStakeDistrAndPublicKeys
   ) where
 
-import Cardano.Ledger.State (IndividualPoolStake (..), PoolDistr (..))
+import Cardano.Ledger.State (BlsKeyState (..), IndividualPoolStake (..), PoolDistr (..))
 import Data.Bifunctor (Bifunctor (..))
 import Data.Data (Proxy (..))
 import Data.Map.Strict (Map)
@@ -62,7 +62,7 @@ extractPerasStakeDistrAndPublicKeys =
           , PerasPublicKey
               . BLS.coercePublicKey @Any
               . BLS.publicKeyFromLedgerBlsKey ledgerKeyScope
-              $ blsKey
+              $ bksKey blsKey
           )
 
 mkPerasVotingCommitteeInput ::
