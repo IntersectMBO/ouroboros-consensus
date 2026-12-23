@@ -12,10 +12,11 @@ import Cardano.Crypto.Leios
   , mkLeiosVerificationKey
   , unsafeProveLeiosVerificationKey
   )
+import Cardano.Ledger.BaseTypes (EpochNo (..))
 import Cardano.Ledger.Coin (Coin (..), compactCoinOrError, knownNonZeroCoin)
 import Cardano.Ledger.Hashes (StakePool)
 import Cardano.Ledger.Keys (KeyHash, toVRFVerKeyHash)
-import Cardano.Ledger.State (IndividualPoolStake (..), PoolDistr (..))
+import Cardano.Ledger.State (BlsKeyState (..), IndividualPoolStake (..), PoolDistr (..))
 import qualified Data.ByteString as BS
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
@@ -60,7 +61,7 @@ mkStake blsKey =
     { individualPoolStake = 1
     , individualTotalPoolStake = compactCoinOrError (Coin 1)
     , individualPoolStakeVrf = dummyVrf
-    , individualPoolStakeBls = blsKey
+    , individualPoolStakeBls = (\key -> BlsKeyState key (EpochNo 0)) <$> blsKey
     }
  where
   dummyVrf =
