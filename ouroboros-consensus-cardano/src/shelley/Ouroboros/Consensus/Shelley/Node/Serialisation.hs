@@ -187,13 +187,13 @@ instance
   where
   estimateBlockSize = estimateBlockSizeShelley
 
--- NOTE: Dijkstra needs a separate instance because it affects the block size.
--- This will implemented on a separate change.
+-- The Leios header size counts only the hashed bytes, 4 bytes short of the
+-- encoded header: its array length and the length of its signature.
 instance
   ShelleyCompatible proto DijkstraEra =>
   SerialiseNodeToNodeConstraints (ShelleyBlock proto DijkstraEra)
   where
-  estimateBlockSize = estimateBlockSizeShelley
+  estimateBlockSize hdr = estimateBlockSizeShelley hdr + 4
 
 -- | CBOR-in-CBOR for the annotation. This also makes it compatible with the
 -- wrapped ('Serialised') variant.
