@@ -182,7 +182,9 @@ maxBlockBodySize = 122_880
 maxTxSize = 32_768
 
 -- | Up to as many transactions as the size, as long as they fit a block body.
--- A transaction above 'maxTxSize' is generated again at half the size.
+-- The upstream transaction generators grow much faster than the size, so each
+-- transaction is generated at a fifth of it, and again at half that while it
+-- exceeds 'maxTxSize'.
 genTxsWithinLimits ::
   (Core.EraTx era, Arbitrary (Core.Tx Core.TopTx era)) => Gen [Core.Tx Core.TopTx era]
 genTxsWithinLimits = sized $ \n -> choose (0, n) >>= go 0
@@ -195,11 +197,13 @@ genTxsWithinLimits = sized $ \n -> choose (0, n) >>= go 0
       then pure []
       else (tx :) <$> go size' (k - 1)
 
-  genTx = do
+  genTx = scale (`div` 5) genTxWithinLimit
+
+  genTxWithinLimit = do
     tx <- arbitrary
     if tx ^. Core.sizeTxF <= maxTxSize
       then pure tx
-      else scale (`div` 2) genTx
+      else scale (`div` 2) genTxWithinLimit
 
 -- | A block body with 'genTxsWithinLimits', its other fields generated at size
 -- zero.
