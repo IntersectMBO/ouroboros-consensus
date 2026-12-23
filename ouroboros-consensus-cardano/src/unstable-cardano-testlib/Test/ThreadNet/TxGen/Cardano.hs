@@ -42,7 +42,7 @@ import Ouroboros.Consensus.Cardano
 import Ouroboros.Consensus.Cardano.Block
   ( CardanoEras
   , GenTx (..)
-  , LedgerState (LedgerStateConway, LedgerStateDijkstra)
+  , LedgerState (LedgerStateByron, LedgerStateConway, LedgerStateDijkstra, LedgerStateShelley)
   , ShelleyEra
   )
 import Ouroboros.Consensus.Cardano.Node (CardanoHardForkConstraints)
@@ -113,7 +113,12 @@ instance CardanoHardForkConstraints c => TxGen (CardanoBlock c) where
     LedgerState (CardanoBlock c) ValuesMK ->
     QC.Gen [GenTx (CardanoBlock c)]
   testGenTxs (CoreNodeId i) _ncn curSlot cfg extra ls = do
-    let migrateTxs = maybeToList $ migrateUTxO migrationInfo curSlot lcfg ls
+    -- Only a ledger state in Byron or Shelley ticks into Shelley, and ticking a
+    -- later one to a slot past its forecast range may throw.
+    let migrateTxs = case ls of
+          LedgerStateByron{} -> maybeToList $ migrateUTxO migrationInfo curSlot lcfg ls
+          LedgerStateShelley{} -> maybeToList $ migrateUTxO migrationInfo curSlot lcfg ls
+          _ -> []
     extraTxs <- case ls of
       LedgerStateConway st -> genFor GenTxConway st
       LedgerStateDijkstra st -> genFor GenTxDijkstra st

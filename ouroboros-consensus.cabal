@@ -1923,6 +1923,8 @@ test-suite byron-test
   type: exitcode-stdio-1.0
   hs-source-dirs: ouroboros-consensus-cardano/test/byron-test
   main-is: Main.hs
+  -- Tasty runs the tests in parallel on all cores.
+  ghc-options: -with-rtsopts=-N
   other-modules:
     Test.Consensus.Byron.Golden
     Test.Consensus.Byron.LedgerTables
@@ -2008,6 +2010,8 @@ test-suite shelley-test
   type: exitcode-stdio-1.0
   hs-source-dirs: ouroboros-consensus-cardano/test/shelley-test
   main-is: Main.hs
+  -- Tasty runs the tests in parallel on all cores.
+  ghc-options: -with-rtsopts=-N
   other-modules:
     Test.Consensus.Shelley.Coherence
     Test.Consensus.Shelley.EndorserBlock
@@ -2116,6 +2120,8 @@ test-suite cardano-test
   type: exitcode-stdio-1.0
   hs-source-dirs: ouroboros-consensus-cardano/test/cardano-test
   main-is: Main.hs
+  -- Tasty runs the tests in parallel on all cores.
+  ghc-options: -with-rtsopts=-N
   other-modules:
     Test.Consensus.Cardano.Capacity
     Test.Consensus.Cardano.DiffusionPipelining
@@ -2143,6 +2149,7 @@ test-suite cardano-test
 
   other-modules: Paths_ouroboros_consensus
   build-depends:
+    async,
     base,
     base16-bytestring,
     bytestring,
