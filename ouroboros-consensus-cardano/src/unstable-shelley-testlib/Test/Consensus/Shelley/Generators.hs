@@ -4,33 +4,41 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE MonoLocalBinds #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Test.Consensus.Shelley.Generators (SomeResult (..)) where
 
+import qualified Cardano.Crypto.KES as KES
+import Cardano.Crypto.Util (SignableRepresentation)
 import Cardano.Ledger.BaseTypes (ProtVer (..), StrictMaybe (..), getVersion, isSJust)
 import Cardano.Ledger.Block (BlockHeaderVersionInfo (..))
 import Cardano.Ledger.Core (TranslationContext)
+import qualified Cardano.Ledger.Core as Core
 import Cardano.Ledger.Dijkstra.BlockBody (DijkstraEraBlockBody, leiosCertBlockBodyL)
 import qualified Cardano.Ledger.Shelley.API as SL
 import Cardano.Ledger.State (InstantStake)
-import Cardano.Protocol.Crypto (Crypto)
+import Cardano.Protocol.Crypto (Crypto (KES))
 import qualified Cardano.Protocol.Leios.BlockHeader as Leios
 import qualified Cardano.Protocol.Praos.BlockHeader as Praos
+import qualified Cardano.Protocol.TPraos.API as SL
 import qualified Cardano.Protocol.TPraos.BlockHeader as SL
+import Cardano.Protocol.TPraos.OCert (KESPeriod (..))
 import Cardano.Slotting.EpochInfo
 import Control.Monad (replicateM)
 import qualified Data.ByteString.Short as SBS
 import Data.Coerce (coerce)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Ratio ((%))
-import Data.Word (Word16)
-import Lens.Micro ((^.))
+import qualified Data.Sequence.Strict as StrictSeq
+import Data.Word (Word16, Word32)
+import Lens.Micro ((&), (.~), (^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.HeaderValidation
 import Ouroboros.Consensus.Ledger.Abstract
@@ -66,11 +74,9 @@ import Test.Cardano.Ledger.Shelley.Constants
   )
 import Test.Cardano.Ledger.Shelley.Generator.Presets (genIssuerKeys)
 import Test.Cardano.Ledger.Shelley.Generator.ShelleyEraGen ()
-import Test.Cardano.Ledger.Shelley.Serialisation.EraIndepGenerators
-  ( genCoherentBlock
-  )
 import Test.Cardano.Ledger.Shelley.Serialisation.Generators ()
-import Test.Cardano.Protocol.TPraos.Arbitrary (genBlock)
+import Test.Cardano.Protocol.TPraos.Arbitrary (genBHeader)
+import Test.Cardano.Protocol.TPraos.Create (AllIssuerKeys, mkBlock, mkOCert)
 import Test.Consensus.Protocol.Serialisation.Generators ()
 import Test.Consensus.Shelley.MockCrypto (CanMock)
 import Test.QuickCheck hiding (Result)
@@ -98,7 +104,7 @@ instance
     allPoolKeys <-
       replicateM (fromIntegral $ numCoreNodes defaultConstants) $
         genIssuerKeys defaultConstants
-    mkShelleyBlock <$> genBlock allPoolKeys
+    mkShelleyBlock <$> (SL.Block <$> genBHeader allPoolKeys <*> genBlockBodyWithinLimits)
 
 instance
   (Praos.PraosCrypto crypto, CanMock (Praos crypto) era) =>
@@ -106,7 +112,7 @@ instance
   where
   arbitrary = mkShelleyBlock <$> blk
    where
-    blk = SL.Block <$> arbitrary <*> arbitrary
+    blk = SL.Block <$> arbitrary <*> genBlockBodyWithinLimits
 
 instance
   (Praos.PraosCrypto crypto, CanMock (Praos2 crypto) era) =>
@@ -114,7 +120,7 @@ instance
   where
   arbitrary = mkShelleyBlock <$> blk
    where
-    blk = SL.Block <$> arbitrary <*> arbitrary
+    blk = SL.Block <$> arbitrary <*> genBlockBodyWithinLimits
 
 -- | This uses a different upstream generator to ensure the header and block
 -- body relate as expected.
@@ -126,7 +132,7 @@ instance
     allPoolKeys <-
       replicateM (fromIntegral $ numCoreNodes defaultConstants) $
         genIssuerKeys defaultConstants
-    Coherent . mkShelleyBlock <$> genCoherentBlock allPoolKeys
+    Coherent . mkShelleyBlock <$> genCoherentBlockWithinLimits allPoolKeys
 
 -- | Create a coherent Praos block
 --
@@ -140,7 +146,7 @@ instance
     allPoolKeys <-
       replicateM (fromIntegral $ numCoreNodes defaultConstants) $
         genIssuerKeys defaultConstants
-    blk <- genCoherentBlock allPoolKeys
+    blk <- genCoherentBlockWithinLimits allPoolKeys
     Coherent . mkBlk <$> pure blk
    where
     mkBlk sleBlock =
@@ -169,6 +175,63 @@ instance
           }
       hSig = coerce bhSig
 
+-- | The constitutional guardrails limit a block body to 122,880 bytes (MBBS-01)
+-- and a transaction to 32,768 bytes (MTS-01).
+maxBlockBodySize, maxTxSize :: Word32
+maxBlockBodySize = 122_880
+maxTxSize = 32_768
+
+-- | Up to as many transactions as the size, as long as they fit a block body.
+-- A transaction above 'maxTxSize' is generated again at half the size.
+genTxsWithinLimits ::
+  (Core.EraTx era, Arbitrary (Core.Tx Core.TopTx era)) => Gen [Core.Tx Core.TopTx era]
+genTxsWithinLimits = sized $ \n -> choose (0, n) >>= go 0
+ where
+  go _ 0 = pure []
+  go size k = do
+    tx <- genTx
+    let size' = size + tx ^. Core.sizeTxF
+    if size' > maxBlockBodySize
+      then pure []
+      else (tx :) <$> go size' (k - 1)
+
+  genTx = do
+    tx <- arbitrary
+    if tx ^. Core.sizeTxF <= maxTxSize
+      then pure tx
+      else scale (`div` 2) genTx
+
+-- | A block body with 'genTxsWithinLimits', its other fields generated at size
+-- zero.
+genBlockBodyWithinLimits ::
+  (Core.EraBlockBody era, Arbitrary (Core.BlockBody era), Arbitrary (Core.Tx Core.TopTx era)) =>
+  Gen (Core.BlockBody era)
+genBlockBodyWithinLimits = do
+  body <- resize 0 arbitrary
+  txs <- genTxsWithinLimits
+  pure $ body & Core.txSeqBlockBodyL .~ StrictSeq.fromList txs
+
+-- | The upstream 'Test.Cardano.Protocol.TPraos.Arbitrary.genCoherentBlock',
+-- with 'genTxsWithinLimits'.
+genCoherentBlockWithinLimits ::
+  ( Core.EraBlockBody era
+  , Arbitrary (Core.Tx Core.TopTx era)
+  , KES.Signable (KES c) ~ SignableRepresentation
+  , SL.PraosCrypto c
+  ) =>
+  [AllIssuerKeys c r] ->
+  Gen (SL.Block (SL.BHeader c) era)
+genCoherentBlockWithinLimits aiks = do
+  prevHash <- arbitrary
+  allPoolKeys <- elements aiks
+  txs <- genTxsWithinLimits
+  slot <- SlotNo <$> choose (0, 10)
+  block <- BlockNo <$> choose (0, 100)
+  epochNonce <- arbitrary
+  pure $
+    mkBlock prevHash allPoolKeys txs slot block epochNonce 1 1 $
+      mkOCert allPoolKeys 1 (KESPeriod 1)
+
 instance
   CanMock (TPraos crypto) era =>
   Arbitrary (Header (ShelleyBlock (TPraos crypto) era))
@@ -193,7 +256,7 @@ instance
     allPoolKeys <-
       replicateM (fromIntegral $ numCoreNodes defaultConstants) $
         genIssuerKeys defaultConstants
-    SL.Block hdr bdy <- genCoherentBlock allPoolKeys
+    SL.Block hdr bdy <- genCoherentBlockWithinLimits allPoolKeys
     pure $ Coherent $ mkShelleyBlock $ SL.Block (translateHeader bdy hdr) bdy
    where
     translateHeader bdy (SL.BHeader bhBody bhSig) =
