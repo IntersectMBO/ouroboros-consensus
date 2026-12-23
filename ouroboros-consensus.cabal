@@ -2149,6 +2149,7 @@ test-suite cardano-test
 
   other-modules: Paths_ouroboros_consensus
   build-depends:
+    async,
     base,
     base16-bytestring,
     bytestring,
