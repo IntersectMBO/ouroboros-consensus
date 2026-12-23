@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -175,12 +176,13 @@ openDBInternal args launchBgTasks = runWithTempRegistry $ do
     ) <- lift $ do
     traceWith tracer $ TraceOpenEvent StartedOpeningDB
     traceWith tracer $ TraceOpenEvent StartedOpeningImmutableDB
+    let !immutableDbBlockConfig = configBlock (Args.cdbsTopLevelConfig cdbSpecificArgs)
     immutableDB <-
       withReader leiosDb $ \reader ->
         ImmutableDB.openDB
           argsImmutableDb
             { ImmutableDB.immCheckExternalCompleteness =
-                certifiesPromotedEb (configBlock (Args.cdbsTopLevelConfig cdbSpecificArgs)) reader
+                certifiesPromotedEb immutableDbBlockConfig reader
             }
     immutableDbTip <- atomically $ ImmutableDB.getTip immutableDB
     let immutableDbTipPoint = ImmutableDB.tipToPoint immutableDbTip
