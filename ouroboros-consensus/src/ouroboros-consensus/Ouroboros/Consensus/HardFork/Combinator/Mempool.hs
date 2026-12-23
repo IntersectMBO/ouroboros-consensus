@@ -463,6 +463,7 @@ instance CanHardFork xs => TxLimits (HardForkBlock xs) where
             tx'
 
   ebCapacityTxMeasure
+    scale
     HardForkLedgerConfig{..}
     (TickedHardForkLedgerState transition hardForkState) =
       hcollapse $
@@ -485,6 +486,7 @@ instance CanHardFork xs => TxLimits (HardForkBlock xs) where
         K $
           hardForkInjTxEbMeasure . injectNS idx . WrapTxEbMeasure $
             ebCapacityTxMeasure
+              scale
               (completeLedgerConfig' ei pcfg)
               (getFlipTickedLedgerState st')
 

@@ -364,6 +364,7 @@ blockForgingB :: Monad m => BlockForging m BlockB
 blockForgingB =
   BlockForging
     { forgeLabel = "BlockB"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader = ()
     , updateForgeState = \_ _ _ -> return $ ForgeStateUpdated ()
     , checkCanForge = \_ _ _ _ _ -> return ()
@@ -418,7 +419,7 @@ instance TxLimits BlockB where
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = Measure.zero
+  ebCapacityTxMeasure _scale _cfg _st = Measure.zero
   mempoolEbReservation _ = id
 
 data instance TxId (GenTx BlockB)

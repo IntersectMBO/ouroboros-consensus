@@ -49,6 +49,7 @@ module Ouroboros.Consensus.Ledger.SupportsMempool
   ) where
 
 import Cardano.Crypto.Hash (Hash)
+import Cardano.Ledger.BaseTypes (UnitInterval)
 import Cardano.Ledger.Binary.Version (MaxVersion, Version, getVersion64)
 import Cardano.Ledger.Hashes (EraIndependentTx, HASH)
 import Codec.Serialise (Serialise)
@@ -547,9 +548,13 @@ class
 
   -- | What is the allowed capacity for the txs in a Leios endorser block?
   --
+  -- Multiply each protocol limit by the supplied factor, rounding down. Use
+  -- @maxBound@ for the full protocol limits, including when sizing the mempool.
+  --
   -- Zero for blocks without endorser blocks: an endorser-block fill against a
   -- zero capacity takes no transactions, so none are forged.
   ebCapacityTxMeasure ::
+    UnitInterval ->
     LedgerConfig blk ->
     TickedLedgerState blk mk ->
     TxEbMeasure blk

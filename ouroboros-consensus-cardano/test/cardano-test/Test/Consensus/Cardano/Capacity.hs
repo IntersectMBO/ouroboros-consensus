@@ -9,7 +9,7 @@
 module Test.Consensus.Cardano.Capacity (tests) where
 
 import Cardano.Crypto.Leios (LeiosCommittee (..), LeiosSeat (..))
-import Cardano.Ledger.BaseTypes (StrictMaybe (SNothing))
+import Cardano.Ledger.BaseTypes (StrictMaybe (SNothing), boundRational)
 import qualified Cardano.Ledger.Core as Core
 import Cardano.Ledger.Dijkstra.PParams
   ( ppLeiosQuorumStakeThresholdL
@@ -27,6 +27,7 @@ import Cardano.Ledger.Shelley.Translation
   )
 import Cardano.Ledger.State (ssLeiosCommitteeL, ssStakeSetL)
 import Cardano.Slotting.EpochInfo (fixedEpochInfo)
+import Data.Maybe (fromJust)
 import qualified Data.Measure as Measure
 import Data.Proxy (Proxy (..))
 import Lens.Micro ((&), (.~))
@@ -41,6 +42,7 @@ import Ouroboros.Consensus.Byron.Ledger
 import Ouroboros.Consensus.Byron.Ledger.Ledger
   ( Ticked (TickedByronLedgerState)
   )
+import Ouroboros.Consensus.Cardano.CanHardFork ()
 import Ouroboros.Consensus.Ledger.Basics
   ( LedgerConfig
   , LedgerState
@@ -109,6 +111,8 @@ tests =
     , testProperty "Dijkstra" prop_dijkstra
     , testProperty "Dijkstra without a quorum" prop_dijkstraNoQuorum
     , testCase "Dijkstra transaction" test_dijkstraTxEbMeasure
+    , testProperty "scaling rounds every dimension down" prop_scaleCapacity
+    , testProperty "reference bytes bound the transaction count" prop_scaledReferenceCount
     ]
 
 -- | Both endorser-block measures are zero.
@@ -121,9 +125,9 @@ prop_capacityHasNoEndorserBlock ::
 prop_capacityHasNoEndorserBlock cfg st =
   conjoin
     [ counterexample "endorser-block capacity" $
-        ebCapacityTxMeasure cfg st === Measure.zero
+        ebCapacityTxMeasure maxBound cfg st === Measure.zero
     , counterexample "mempool reservation for an endorser block" $
-        mempoolEbReservation (Proxy @blk) (ebCapacityTxMeasure cfg st) === Measure.zero
+        mempoolEbReservation (Proxy @blk) (ebCapacityTxMeasure maxBound cfg st) === Measure.zero
     ]
 
 prop_byron :: Property
@@ -159,6 +163,7 @@ prop_dijkstra st =
     forAllBlind arbitrary $ \translationContext ->
       let capacity =
             ebCapacityTxMeasure
+              maxBound
               (fixedShelleyLedgerConfig translationContext)
               (withEndorserBlockParams (tickShelley st))
        in conjoin
@@ -179,21 +184,6 @@ prop_dijkstra st =
       , exUnits = fromExUnits (ExUnits 2002 3003)
       }
   closureRefScripts = RefScriptSize (IgnoringOverflow (ByteSize32 4004))
-
-  withEndorserBlockParams (TickedShelleyLedgerState tip transition nes ledgerTables) =
-    TickedShelleyLedgerState
-      tip
-      transition
-      ( nes
-          & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockTxsSizeL .~ 1001
-          & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockExUnitsL
-            .~ OrdExUnits (ExUnits 2002 3003)
-          & nesEsL . curPParamsEpochStateL . ppMaxRefScriptSizePerEndorserBlockL .~ 4004
-          & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockReferencesSizeL .~ 5005
-          -- Any committee reaches a zero threshold.
-          & nesEsL . curPParamsEpochStateL . ppLeiosQuorumStakeThresholdL .~ minBound
-      )
-      ledgerTables
 
 -- | All stake sits on a seat without a voting key, so no endorser block can
 -- certify and there is no capacity for one.
@@ -240,9 +230,111 @@ test_dijkstraTxEbMeasure =
       }
   refScripts = RefScriptSize (IgnoringOverflow (ByteSize32 10))
 
+-- | Distinct, non-divisible dimensions catch omissions and rounding up. Large
+-- execution budgets also check that scaling does not lose integer precision.
+prop_scaleCapacity ::
+  LedgerState (ShelleyBlock (Praos2 Crypto) DijkstraEra) EmptyMK ->
+  Property
+prop_scaleCapacity st =
+  withNumTests 10 $
+    forAllBlind arbitrary $ \translationContext ->
+      let TickedShelleyLedgerState tip transition nes ledgerTables =
+            withEndorserBlockParams (tickShelley st)
+          scaledState =
+            TickedShelleyLedgerState
+              tip
+              transition
+              ( nes
+                  & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockExUnitsL
+                    .~ OrdExUnits (ExUnits 2002 9007199254740999)
+                  & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockReferencesSizeL .~ 5010
+              )
+              ledgerTables
+          capacity factor =
+            ebCapacityTxMeasure factor (fixedShelleyLedgerConfig translationContext) scaledState
+       in conjoin
+            [ counterexample "full capacity" $ capacity maxBound === fullCapacity
+            , counterexample "zero capacity" $ capacity minBound === Measure.zero
+            , counterexample "positive factor rounds every dimension to zero" $
+                capacity (fromJust (boundRational (1 / 10 ^ (19 :: Int)))) === Measure.zero
+            , counterexample "each dimension rounds down without losing precision" $
+                capacity (fromJust (boundRational (1 / 10)))
+                  === DijkstraEbMeasure
+                    { ebClosureMeasure =
+                        TxMeasure
+                          (AlonzoMeasure (IgnoringOverflow (ByteSize32 100)) (fromExUnits (ExUnits 200 900719925474099)))
+                          (RefScriptSize (IgnoringOverflow (ByteSize32 400)))
+                    , txReferencesSize = IgnoringOverflow (ByteSize32 500)
+                    }
+            ]
+ where
+  fullCapacity =
+    DijkstraEbMeasure
+      { ebClosureMeasure =
+          TxMeasure
+            (AlonzoMeasure (IgnoringOverflow (ByteSize32 1001)) (fromExUnits (ExUnits 2002 9007199254740999)))
+            (RefScriptSize (IgnoringOverflow (ByteSize32 4004)))
+      , txReferencesSize = IgnoringOverflow (ByteSize32 5005)
+      }
+
+-- | Every transaction pays for a reference. The closure's byte and execution
+-- limits have room for eight transactions, but the scaled reference-byte limit
+-- holds only seven, so it also enforces the scaled transaction-count bound.
+prop_scaledReferenceCount ::
+  LedgerState (ShelleyBlock (Praos2 Crypto) DijkstraEra) EmptyMK ->
+  Property
+prop_scaledReferenceCount st =
+  withNumTests 10 $
+    forAllBlind arbitrary $ \translationContext ->
+      let TickedShelleyLedgerState tip transition nes ledgerTables =
+            withEndorserBlockParams (tickShelley st)
+          scaledState =
+            TickedShelleyLedgerState
+              tip
+              transition
+              (nes & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockReferencesSizeL .~ (15 * 35 + 5))
+              ledgerTables
+          capacity =
+            ebCapacityTxMeasure
+              (fromJust (boundRational (1 / 2)))
+              (fixedShelleyLedgerConfig translationContext)
+              scaledState
+       in conjoin
+            [ counterexample "seven references fit" (totalMeasure 7 Measure.<= capacity)
+            , counterexample "eight references exceed the scaled reference-byte limit" $
+                not (totalMeasure 8 Measure.<= capacity)
+            ]
+ where
+  transaction =
+    txEbMeasure
+      (Proxy @(ShelleyBlock (Praos2 Crypto) DijkstraEra))
+      ( TxMeasure
+          (AlonzoMeasure (IgnoringOverflow (ByteSize32 1)) (fromExUnits (ExUnits 1 1)))
+          (RefScriptSize (IgnoringOverflow (ByteSize32 1)))
+      )
+  totalMeasure n = foldr Measure.plus Measure.zero (replicate n transaction)
+
 {-------------------------------------------------------------------------------
   Fixtures
 -------------------------------------------------------------------------------}
+
+withEndorserBlockParams ::
+  TickedLedgerState (ShelleyBlock (Praos2 Crypto) DijkstraEra) mk ->
+  TickedLedgerState (ShelleyBlock (Praos2 Crypto) DijkstraEra) mk
+withEndorserBlockParams (TickedShelleyLedgerState tip transition nes ledgerTables) =
+  TickedShelleyLedgerState
+    tip
+    transition
+    ( nes
+        & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockTxsSizeL .~ 1001
+        & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockExUnitsL
+          .~ OrdExUnits (ExUnits 2002 3003)
+        & nesEsL . curPParamsEpochStateL . ppMaxRefScriptSizePerEndorserBlockL .~ 4004
+        & nesEsL . curPParamsEpochStateL . ppMaxEndorserBlockReferencesSizeL .~ 5005
+        -- Any committee reaches a zero threshold.
+        & nesEsL . curPParamsEpochStateL . ppLeiosQuorumStakeThresholdL .~ minBound
+    )
+    ledgerTables
 
 fixedShelleyLedgerConfig ::
   Core.TranslationContext era ->

@@ -673,7 +673,7 @@ instance TxLimits (SimpleBlock c ext) where
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = Measure.zero
+  ebCapacityTxMeasure _scale _cfg _st = Measure.zero
   mempoolEbReservation _ = id
 
 simpleBlockCapacity :: ByteSize32

@@ -338,7 +338,7 @@ instance Ledger.TxLimits TestBlock where
 
   txEbMeasure _ = id
 
-  ebCapacityTxMeasure _cfg _st = Measure.zero
+  ebCapacityTxMeasure _scale _cfg _st = Measure.zero
   mempoolEbReservation _ = id
 
 newtype instance Ledger.TxId (Ledger.GenTx TestBlock) = TestBlockTxId Tx

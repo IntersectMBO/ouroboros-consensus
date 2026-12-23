@@ -89,6 +89,7 @@ hardForkBlockForging labelF mkBlockForgings = MkBlockForging $ do
   pure
     BlockForging
       { forgeLabel = labelF blockForgings
+      , forgeEbCapacityScale = maxBound
       , canBeLeader = hardForkCanBeLeader blockForgings
       , updateForgeState = hardForkUpdateForgeState blockForgings
       , checkCanForge = hardForkCheckCanForge blockForgings

@@ -427,7 +427,7 @@ does not support Peras, we use the void Peras types and default implementations.
 >   txMeasurePhase2 _ _ _ = pure TrivialTxMeasurePhase2
 >   blockCapacityTxMeasure _ _ = Measure.zero
 >   txEbMeasure _ _ = Measure.zero
->   ebCapacityTxMeasure _ _ = Measure.zero
+>   ebCapacityTxMeasure _ _ _ = Measure.zero
 >   mempoolEbReservation _ _ = Measure.zero
 
 

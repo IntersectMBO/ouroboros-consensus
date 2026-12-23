@@ -15,6 +15,7 @@ module Test.Consensus.Leios.Forge (tests) where
 import Cardano.Crypto.DSIGN.Class (genKeyDSIGN)
 import Cardano.Crypto.Leios (LeiosCert)
 import Cardano.Crypto.Seed (mkSeedFromBytes)
+import Cardano.Ledger.BaseTypes (UnitInterval, boundRational)
 import Control.Monad (when)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.Monad.IOSim (IOSim, runSimOrThrow)
@@ -27,7 +28,8 @@ import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromJust, isJust)
+import Data.Word (Word64)
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.BlockchainTime (RelativeTime, SystemTime (..))
 import Ouroboros.Consensus.BlockchainTime.API (waitForSlot)
@@ -71,10 +73,14 @@ import Ouroboros.Consensus.Util.IOLike
   , StrictTVar
   , atomically
   , modifyTVar
+  , newTQueueIO
   , newTVarIO
   , orElse
+  , readTQueue
+  , readTVar
   , readTVarIO
   , uncheckedNewTVarM
+  , writeTQueue
   , writeTVar
   )
 import qualified Ouroboros.Network.AnchoredFragment as AF
@@ -100,6 +106,12 @@ tests =
     , testCase
         "preparing fills the block, and the endorser block with the transactions after the block's"
         unit_preparingFillsBlockThenEb
+    , testCase
+        "preparing scales endorser-block capacity and preserves ranking-block capacity"
+        unit_preparingScalesEb
+    , testCase
+        "replacing forging credentials reloads the capacity factor"
+        unit_preparingReloadsScale
     , testProperty
         "despite a slow tick, the node forges in each slot it leads that it has time for, and prepares when it can"
         prop_slowTick
@@ -301,19 +313,69 @@ forgingUpTo blockForging slowTick = do
 --   the block's, the second check fails.
 unit_preparingFillsBlockThenEb :: Assertion
 unit_preparingFillsBlockThenEb = do
-  let (blockTxs, ebTxs) = runSimOrThrow preparedFromFullMempool
+  let (blockTxs, ebTxs) = runSimOrThrow (preparedFromFullMempool maxBound)
   blockTxs @?= map LeiosTestTxId [1 .. 100]
   ebTxs @?= map LeiosTestTxId [101 .. 180]
 
+unit_preparingScalesEb :: Assertion
+unit_preparingScalesEb =
+  for_ [(0, 0), (1 / 10, 10), (1 / 2, 50), (1, 80)] $ \(factor, count) -> do
+    let (blockTxs, ebTxs) =
+          runSimOrThrow (preparedFromFullMempool (fromJust (boundRational factor)))
+    blockTxs @?= map LeiosTestTxId [1 .. 100]
+    ebTxs @?= map LeiosTestTxId [101 .. 100 + count]
+
+unit_preparingReloadsScale :: Assertion
+unit_preparingReloadsScale = do
+  let selected = runSimOrThrow $ withNode $ \node -> do
+        snapshots <- newTQueueIO
+        let kernel = nodeKernel node
+            install factor =
+              setBlockForging
+                kernel
+                [ MkBlockForging . pure $
+                    certForging
+                      { forgeEbCapacityScale = factor
+                      , forgeBlock = \args@ForgeBlockArgs{fbCurrentSlotNo, fbTxs, fbEbTxs} -> do
+                          atomically $ writeTQueue snapshots (fbCurrentSlotNo, (length fbTxs, length fbEbTxs))
+                          forgeBlock certForging args
+                      }
+                ]
+            nextAfter previous = do
+              (slot, counts) <- atomically $ readTQueue snapshots
+              if slot > previous then pure (slot, counts) else nextAfter previous
+        -- The recording forge emits empty blocks, leaving the same transactions
+        -- available after each replacement of the forging records.
+        _ <- addTxs (getMempool kernel) [LeiosTestGenTx n | n <- [1 .. 180]]
+        install maxBound
+        (fullSlot, full) <- nextAfter 0
+        install minBound
+        (disabledSlot, disabled) <- nextAfter fullSlot
+        install (fromJust (boundRational (1 / 2)))
+        (_, reduced) <- nextAfter disabledSlot
+        pure [full, disabled, reduced]
+  selected @?= [(100, 80), (100, 0), (100, 50)]
+
 -- | The transactions of the block and of the endorser block that 'forge' forges
 -- in slot 1 with what 'prepareBlock' prepared.
-preparedFromFullMempool :: IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
-preparedFromFullMempool = withNode $ \node -> do
+preparedFromFullMempool ::
+  UnitInterval -> IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
+preparedFromFullMempool capacityScale = withNode $ \node ->
+  preparedOn node capacityScale 1 [1 .. 180]
+
+preparedOn ::
+  NodeUnderTest (IOSim s) ->
+  UnitInterval ->
+  SlotNo ->
+  [Word64] ->
+  IOSim s ([TxId (GenTx Blk)], [TxId (GenTx Blk)])
+preparedOn node capacityScale slot txIds = do
   let kernel = nodeKernel node
       mempool = getMempool kernel
       cfg = nodeTopLevelConfig node
-  _ <- addTxs mempool [LeiosTestGenTx n | n <- [1 .. 180]]
+  _ <- addTxs mempool [LeiosTestGenTx n | n <- txIds]
   forged <- uncheckedNewTVarM Nothing
+  let blockForging = (txsForging forged){forgeEbCapacityScale = capacityScale}
   prepared <-
     prepareBlock
       nullTracer
@@ -322,11 +384,11 @@ preparedFromFullMempool = withNode $ \node -> do
       (nodeChainDB node)
       (getLeiosDB kernel)
       mempool
-      (txsForging forged)
+      blockForging
       (const $ pure Nothing)
-      1
-      (slotOnset 1)
-  _ <- atomically $ waitForSlot (getBlockchainTime kernel) 1
+      slot
+      (slotOnset slot)
+  _ <- atomically $ waitForSlot (getBlockchainTime kernel) slot
   withEarlyExit_ $
     forge
       nullTracer
@@ -334,9 +396,9 @@ preparedFromFullMempool = withNode $ \node -> do
       cfg
       (nodeChainDB node)
       mempool
-      (txsForging forged)
+      blockForging
       (\_ _ _ -> pure ())
-      1
+      slot
       ()
       prepared
   readTVarIO forged >>= maybe (error "forge forged no block") pure
@@ -566,6 +628,7 @@ certForging :: BlockForging (IOSim s) LeiosTestBlock
 certForging =
   BlockForging
     { forgeLabel = "certForging"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader = []
     , updateForgeState = \_ _ _ -> pure $ ForgeStateUpdated ()
     , checkCanForge = \_ _ _ _ _ -> Right ()
@@ -695,6 +758,7 @@ ebForging :: BlockForging (IOSim s) LeiosTestBlock
 ebForging =
   BlockForging
     { forgeLabel = "ebForging"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader = []
     , updateForgeState = \_ _ _ -> pure $ ForgeStateUpdated ()
     , checkCanForge = \_ _ _ _ _ -> Right ()

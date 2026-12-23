@@ -73,7 +73,7 @@ computeMempoolCapacity cfg st override =
  where
   oneUnit =
     blockCapacityTxMeasure cfg st
-      `Measure.plus` mempoolEbReservation (Proxy @blk) (ebCapacityTxMeasure cfg st)
+      `Measure.plus` mempoolEbReservation (Proxy @blk) (ebCapacityTxMeasure maxBound cfg st)
   ByteSize32 oneUnitBytes = txMeasureByteSize oneUnit
 
   unitCount = case override of

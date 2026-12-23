@@ -103,6 +103,7 @@ pbftBlockForging ::
 pbftBlockForging canBeLeader =
   BlockForging
     { forgeLabel = "pbftBlockForging"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader
     , updateForgeState = \_ _ _ -> return $ ForgeStateUpdated ()
     , checkCanForge = \cfg slot tickedPBftState _isLeader ->
