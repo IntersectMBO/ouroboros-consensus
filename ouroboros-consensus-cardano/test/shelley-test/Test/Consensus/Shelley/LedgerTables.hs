@@ -35,6 +35,7 @@ import Test.LedgerTables
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.QuickCheck
+import Test.Util.TestEnv (adjustQuickCheckTests)
 
 tests :: TestTree
 tests =
@@ -48,11 +49,14 @@ tests =
  where
   f :: forall blk. TestLedgerTables blk => Proxy blk -> TestTree
   f _ =
-    testGroup
-      (L.eraName @(ShelleyBlockLedgerEra blk))
-      [ testProperty "Stowable laws" (prop_stowable_laws @blk)
-      , testProperty "HasLedgerTables laws" (prop_hasledgertables_laws @blk)
-      ]
+    -- A Conway or Dijkstra ledger state takes a third of a second to generate,
+    -- whatever its size.
+    adjustQuickCheckTests (`div` 10) $
+      testGroup
+        (L.eraName @(ShelleyBlockLedgerEra blk))
+        [ testProperty "Stowable laws" (prop_stowable_laws @blk)
+        , testProperty "HasLedgerTables laws" (prop_hasledgertables_laws @blk)
+        ]
 
 class
   ( HasLedgerTables LedgerState blk
