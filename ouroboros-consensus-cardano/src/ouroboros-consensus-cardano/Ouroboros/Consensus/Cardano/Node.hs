@@ -45,6 +45,8 @@ import Cardano.Chain.Slotting (EpochSlots)
 import qualified Cardano.Ledger.Api.Era as L
 import qualified Cardano.Ledger.Api.Transition as L
 import qualified Cardano.Ledger.BaseTypes as SL
+import Cardano.Ledger.Dijkstra.Genesis (DijkstraGenesis (dgUpgradePParams))
+import Cardano.Ledger.Dijkstra.PParams (UpgradeDijkstraPParams (udppMaxEndorserBlockReferencesSize))
 import qualified Cardano.Ledger.Shelley.API as SL
 import Cardano.Prelude (cborError)
 import qualified Cardano.Protocol.TPraos.OCert as Absolute (KESPeriod (..))
@@ -63,7 +65,7 @@ import Data.SOP.Index
 import Data.SOP.OptNP (NonEmptyOptNP, OptNP (OptSkip))
 import qualified Data.SOP.OptNP as OptNP
 import Data.SOP.Strict
-import Data.Word (Word16, Word64)
+import Data.Word (Word16, Word32, Word64)
 import Lens.Micro ((^.))
 import Ouroboros.Consensus.Block
 import Ouroboros.Consensus.Byron.ByronHFC
@@ -85,6 +87,7 @@ import Ouroboros.Consensus.Ledger.Extended
 import Ouroboros.Consensus.Ledger.Peras (initPerasState)
 import Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import Ouroboros.Consensus.Ledger.Tables
+import qualified Ouroboros.Consensus.Leios.Types as Leios
 import Ouroboros.Consensus.Node.NetworkProtocolVersion
 import Ouroboros.Consensus.Node.ProtocolInfo
 import Ouroboros.Consensus.Node.Run
@@ -501,6 +504,13 @@ protocolInfoCardano (SomeHasFS hasFS) paramsCardano
   | SL.Mainnet <- SL.sgNetworkId genesisShelley
   , length credssShelleyBased > 1 =
       error "Multiple Shelley-based credentials not allowed for mainnet"
+  | maxEndorserBlockReferencesSizeGenesis > Leios.maxEndorserBlockBytesSize =
+      error $
+        "maxEndorserBlockReferencesSize ("
+          <> show maxEndorserBlockReferencesSizeGenesis
+          <> ") exceeds maxEndorserBlockBytesSize ("
+          <> show Leios.maxEndorserBlockBytesSize
+          <> ")"
   | otherwise = do
       initExtLedgerStateCardano <- mkInitExtLedgerStateCardano
       pure $
@@ -532,6 +542,13 @@ protocolInfoCardano (SomeHasFS hasFS) paramsCardano
     } = paramsCardano
 
   genesisShelley = cardanoLedgerTransitionConfig ^. L.tcShelleyGenesisL
+
+  -- The Dijkstra genesis's @maxEndorserBlockReferencesSize@ checked above
+  -- against the design ceiling value 'Leios.maxEndorserBlockBytesSize'.
+  maxEndorserBlockReferencesSizeGenesis :: Word32
+  maxEndorserBlockReferencesSizeGenesis =
+    udppMaxEndorserBlockReferencesSize . dgUpgradePParams $
+      transitionConfigDijkstra ^. L.tcTranslationContextL
 
   ProtocolParamsByron
     { byronGenesis = genesisByron
