@@ -21,6 +21,7 @@ import Ouroboros.Consensus.Cardano.Block
 import Ouroboros.Consensus.Cardano.Node
 import Ouroboros.Consensus.HardFork.Combinator
 import Ouroboros.Consensus.Protocol.Praos (Praos)
+import Ouroboros.Consensus.Protocol.Praos2 (Praos2)
 import Ouroboros.Consensus.Protocol.TPraos (TPraos)
 import Ouroboros.Consensus.Shelley.Ledger
 import Ouroboros.Consensus.Shelley.Node as X
@@ -45,4 +46,5 @@ type ProtocolCardano =
      , ShelleyBlock (TPraos StandardCrypto) AlonzoEra
      , ShelleyBlock (Praos StandardCrypto) BabbageEra
      , ShelleyBlock (Praos StandardCrypto) ConwayEra
+     , ShelleyBlock (Praos2 StandardCrypto) DijkstraEra
      ]

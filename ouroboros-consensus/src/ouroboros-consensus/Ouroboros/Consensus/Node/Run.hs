@@ -68,7 +68,9 @@ class
   SerialiseNodeToNodeConstraints blk
   where
   -- | An upper bound on the size in bytes of the block corresponding to the
-  -- header. This can be an overestimate, but not an underestimate.
+  -- header, as encoded canonically. This can be an overestimate, but not an
+  -- underestimate of that encoding. A block encoded with non-minimal CBOR
+  -- length prefixes can be a few bytes larger.
   --
   -- The block fetch client uses this to estimate how bytes will be in flight.
   -- This is also used to limit the number of bytes accepted when downloading

@@ -2,7 +2,7 @@ inputs: final: prev:
 
 let
   inherit (final) lib;
-  tool-index-state = "2026-06-18T04:19:00Z";
+  tool-index-state = "2026-12-16T02:57:40Z";
   tool = name: version: other:
     final.haskell-nix.tool "ghc914" name ({
       version = version;
@@ -30,7 +30,7 @@ in
 
   fourmolu = tool "fourmolu" "0.20.0.0" { };
 
-  cuddle = tool "cuddle" "1.8.0.0" {
+  cuddle = tool "cuddle" "1.8.1.0" {
     cabalProjectLocal = ''
       allow-newer: cborg:base
     '';

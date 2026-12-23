@@ -218,8 +218,6 @@ goldenTests testName examples enc goldenFolder mCDDL
         , let testName' = case mbLabel of
                 Nothing -> testName
                 Just label -> testName <> "_" <> label
-        , -- TODO(dijkstra_serialisation)
-        testName' `notElem` ["Block_Dijkstra", "SerialisedBlock_Dijkstra"]
         ]
  where
   labels :: [Maybe String]

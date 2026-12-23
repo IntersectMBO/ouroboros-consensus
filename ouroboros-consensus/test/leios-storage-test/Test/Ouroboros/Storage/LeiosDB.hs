@@ -83,6 +83,7 @@ import Test.QuickCheck
   , listOf
   , shrink
   , shrinkList
+  , shuffle
   , sublistOf
   , tabulate
   , vector
@@ -1191,13 +1192,14 @@ prop_implementationsAgree =
  where
   bucket n = if n >= 3 then "3+" else show n
 
--- | Three endorser blocks over a pool of eight transactions. Sometimes a
--- reference misstates its transaction's size.
+-- | Three endorser blocks over a pool of eight transactions, each listing a
+-- transaction at most once, as the ledger keeps one reference per transaction.
+-- Sometimes a reference misstates its transaction's size.
 genBodies :: Gen Bodies
 genBodies =
   fmap Map.fromList $
     forM [1 .. 3] $ \seed -> do
-      indices <- chooseInt (1, 4) >>= \n -> replicateM n (chooseInt (1, 8))
+      indices <- chooseInt (1, 4) >>= \n -> take n <$> shuffle [1 .. 8]
       refs <- forM indices $ \i -> do
         let size = fromIntegral (BS.length (poolTxBytes i))
         misstate <- frequency [(9, pure False), (1, pure True)]

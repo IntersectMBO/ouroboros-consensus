@@ -1373,12 +1373,12 @@ library unstable-protocol-testlib
     base16-bytestring,
     bytestring,
     cardano-binary,
-    cardano-crypto-class:{cardano-crypto-class, testlib},
-    cardano-crypto-praos:cardano-crypto-praos ^>=2.2,
+    cardano-crypto-class,
+    cardano-crypto-praos ^>=2.2,
     cardano-ledger-binary,
     cardano-ledger-core,
     cardano-ledger-shelley-test,
-    cardano-protocol,
+    cardano-protocol:{cardano-protocol, testlib},
     cardano-slotting,
     containers,
     ouroboros-consensus:{ouroboros-consensus, protocol},
@@ -2136,6 +2136,7 @@ test-suite cardano-test
     Test.Consensus.Cardano.TxId
     Test.ThreadNet.AllegraMary
     Test.ThreadNet.Cardano
+    Test.ThreadNet.ConwayDijkstra
     Test.ThreadNet.Leios
     Test.ThreadNet.MaryAlonzo
     Test.ThreadNet.ShelleyAllegra

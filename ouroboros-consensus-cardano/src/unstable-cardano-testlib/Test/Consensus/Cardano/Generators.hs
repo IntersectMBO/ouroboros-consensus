@@ -64,15 +64,6 @@ import Test.Util.Serialisation.Roundtrip
   , WithVersion (..)
   )
 
--- TODO(dijkstra_serialisation):
--- Dijkstra blocks are currently unstable in Ledger, and we were
--- advised by the Ledger team to not test their serialisation.
--- We will start generating them when they are stable again.
---
--- The following instances will need to be changed:
--- - Arbitrary (CardanoBlock StandardCrypto)
--- - Arbitrary (Coherent (CardanoBlock StandardCrypto))
-
 {-------------------------------------------------------------------------------
   Disk
 -------------------------------------------------------------------------------}
@@ -93,8 +84,7 @@ instance Arbitrary (CardanoBlock StandardCrypto) where
         :* mk BlockAlonzo
         :* mk BlockBabbage
         :* mk BlockConway
-        -- TODO(dijkstra_serialisation): re-enable generating Dijkstra blocks, see above
-        :* (K Nothing)
+        :* mk BlockDijkstra
         :* Nil
 
     mk ::
@@ -120,8 +110,7 @@ instance Arbitrary (Coherent (CardanoBlock StandardCrypto)) where
         :* mk BlockAlonzo
         :* mk BlockBabbage
         :* mk BlockConway
-        -- TODO(dijkstra_serialisation): re-enable generating Dijkstra blocks, see above
-        :* (K Nothing)
+        :* mk BlockDijkstra
         :* Nil
 
     mk ::
@@ -182,6 +171,7 @@ arbitraryNodeToNode ::
   , Arbitrary (WithVersion ShelleyNodeToNodeVersion alonzo)
   , Arbitrary (WithVersion ShelleyNodeToNodeVersion babbage)
   , Arbitrary (WithVersion ShelleyNodeToNodeVersion conway)
+  , Arbitrary (WithVersion ShelleyNodeToNodeVersion dijkstra)
   ) =>
   (byron -> cardano) ->
   (shelley -> cardano) ->
@@ -192,7 +182,7 @@ arbitraryNodeToNode ::
   (conway -> cardano) ->
   (dijkstra -> cardano) ->
   Gen (WithVersion (HardForkNodeToNodeVersion (CardanoEras c)) cardano)
-arbitraryNodeToNode injByron injShelley injAllegra injMary injAlonzo injBabbage injConway _injDijkstra =
+arbitraryNodeToNode injByron injShelley injAllegra injMary injAlonzo injBabbage injConway injDijkstra =
   oneof
     [ -- Byron before HFC
       ( \(WithVersion versionByron b) ->
@@ -343,27 +333,26 @@ arbitraryNodeToNode injByron injShelley injAllegra injMary injAlonzo injBabbage 
         <*> arbitrary
         <*> arbitrary
         <*> arbitrary
-        -- TODO(dijkstra_serialisation): un-comment the Dijkstra era case when Dijkstra is stable in Ledger
-        -- , ( \versionByron versionShelley versionAllegra versionMary versionAlonzo versionBabbage versionConway (WithVersion versionDijkstra x) ->
-        --       distrib
-        --         versionByron
-        --         versionShelley
-        --         versionAllegra
-        --         versionMary
-        --         versionAlonzo
-        --         versionBabbage
-        --         versionConway
-        --         versionDijkstra
-        --         (injDijkstra x)
-        --   )
-        --     <$> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
+    , ( \versionByron versionShelley versionAllegra versionMary versionAlonzo versionBabbage versionConway (WithVersion versionDijkstra x) ->
+          distrib
+            versionByron
+            versionShelley
+            versionAllegra
+            versionMary
+            versionAlonzo
+            versionBabbage
+            versionConway
+            versionDijkstra
+            (injDijkstra x)
+      )
+        <$> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
     ]
  where
   distrib
@@ -569,6 +558,7 @@ arbitraryNodeToClient ::
   , Arbitrary (WithVersion ShelleyNodeToClientVersion alonzo)
   , Arbitrary (WithVersion ShelleyNodeToClientVersion babbage)
   , Arbitrary (WithVersion ShelleyNodeToClientVersion conway)
+  , Arbitrary (WithVersion ShelleyNodeToClientVersion dijkstra)
   ) =>
   (byron -> cardano) ->
   (shelley -> cardano) ->
@@ -579,7 +569,7 @@ arbitraryNodeToClient ::
   (conway -> cardano) ->
   (dijkstra -> cardano) ->
   Gen (WithVersion (HardForkNodeToClientVersion (CardanoEras c)) cardano)
-arbitraryNodeToClient injByron injShelley injAllegra injMary injAlonzo injBabbage injConway _injDijkstra =
+arbitraryNodeToClient injByron injShelley injAllegra injMary injAlonzo injBabbage injConway injDijkstra =
   oneof
     -- Byron + HardFork disabled
     [ ( \(WithVersion versionByron b) ->
@@ -770,33 +760,32 @@ arbitraryNodeToClient injByron injShelley injAllegra injMary injAlonzo injBabbag
         <*> arbitrary
         <*> arbitrary
         <*> arbitrary
-        -- TODO(dijkstra_serialisation): un-comment the Dijkstra era case when Dijkstra is stable in Ledger
-        -- , -- Dijkstra + HardFork enabled
-        --   ( \versionByron versionShelley versionAllegra versionMary versionAlonzo versionBabbage versionConway (WithVersion versionDijkstra a) ->
-        --       WithVersion
-        --         ( HardForkNodeToClientEnabled
-        --             maxBound
-        --             ( EraNodeToClientEnabled versionByron
-        --                 :* EraNodeToClientEnabled versionShelley
-        --                 :* EraNodeToClientEnabled versionAllegra
-        --                 :* EraNodeToClientEnabled versionMary
-        --                 :* EraNodeToClientEnabled versionAlonzo
-        --                 :* EraNodeToClientEnabled versionBabbage
-        --                 :* EraNodeToClientEnabled versionConway
-        --                 :* EraNodeToClientEnabled versionDijkstra
-        --                 :* Nil
-        --             )
-        --         )
-        --         (injDijkstra a)
-        --   )
-        --     <$> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
-        --     <*> arbitrary
+    , -- Dijkstra + HardFork enabled
+      ( \versionByron versionShelley versionAllegra versionMary versionAlonzo versionBabbage versionConway (WithVersion versionDijkstra a) ->
+          WithVersion
+            ( HardForkNodeToClientEnabled
+                maxBound
+                ( EraNodeToClientEnabled versionByron
+                    :* EraNodeToClientEnabled versionShelley
+                    :* EraNodeToClientEnabled versionAllegra
+                    :* EraNodeToClientEnabled versionMary
+                    :* EraNodeToClientEnabled versionAlonzo
+                    :* EraNodeToClientEnabled versionBabbage
+                    :* EraNodeToClientEnabled versionConway
+                    :* EraNodeToClientEnabled versionDijkstra
+                    :* Nil
+                )
+            )
+            (injDijkstra a)
+      )
+        <$> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
+        <*> arbitrary
     ]
 
 instance
