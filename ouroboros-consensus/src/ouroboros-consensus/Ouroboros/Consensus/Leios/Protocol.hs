@@ -26,13 +26,24 @@ module Ouroboros.Consensus.Leios.Protocol
   , defaultLeiosAnnouncementToCertify
   , defaultValidateLeiosAnnouncement
   , defaultGetLeiosAnnouncement
+  , poolIdFromBlockIssuerVKey
+
+    -- * Convenience re-exports
+  , KeyHash
+  , KeyRole (..)
   ) where
 
 import Cardano.Binary (FromCBOR (..), ToCBOR (..))
 import Cardano.Crypto.Leios (LeiosSigningKey)
 import Cardano.Ledger.BaseTypes (Milliseconds32, UnitInterval)
 import Cardano.Ledger.Binary.Plain (decodeRecordNamed)
-import Cardano.Ledger.Keys (KeyHash, KeyRole (BlockIssuer))
+import Cardano.Ledger.Keys
+  ( KeyHash
+  , KeyRole (..)
+  , VKey
+  , coerceKeyRole
+  , hashKey
+  )
 import Cardano.Ledger.State (LeiosCommittee)
 import qualified Codec.CBOR.Decoding as CBOR
 import qualified Codec.CBOR.Encoding as CBOR
@@ -203,13 +214,16 @@ class ConsensusProtocol p => LeiosProtocol p where
   -- 'leiosAnnouncementToCertify'.
   getCertifiableLeiosAnnouncement :: proxy p -> ChainDepState p -> Maybe LeiosAnnouncement
 
-  -- | The BLS keys to vote with, of the node's credentials to lead.
+  -- | The BLS keys to vote with, of the node's credentials to lead, paired
+  -- with the pool identity they belong to when known.
   --
   -- A list, as in a key rotation the credentials hold the old and the new key:
   -- an epoch's committee comes from an earlier stake snapshot, so the node
   -- keeps voting with whichever key that committee holds. A bundle of several
   -- pools' keys works the same way.
-  getLeiosKeys :: proxy p -> CanBeLeader p -> [LeiosSigningKey]
+  -- 'Nothing' is reserved for a genuinely pool-less credential; consumers
+  -- needing a pool identity (such as Peras) ignore those entries.
+  getLeiosKeys :: proxy p -> CanBeLeader p -> [(Maybe (KeyHash StakePool), LeiosSigningKey)]
 
   -- | The protocol-level validation of a relayed announcement's header, done
   -- out of context: against the immutable tip's chain-dependent state ticked to
@@ -280,9 +294,14 @@ defaultLeiosAnnouncementToCertify ::
 defaultLeiosAnnouncementToCertify _cfg _slot _st = Left $ NoCertifiableAnnouncement NothingAnnounced
 
 -- | 'getLeiosKeys' for a protocol that has no Leios.
-defaultGetLeiosKeys :: proxy p -> CanBeLeader p -> [LeiosSigningKey]
+defaultGetLeiosKeys :: proxy p -> CanBeLeader p -> [(Maybe (KeyHash StakePool), LeiosSigningKey)]
 defaultGetLeiosKeys _proxy _canBeLeader = []
 
 -- | 'getLeiosLedgerView' for a protocol that has no Leios.
 defaultGetLeiosLedgerView :: proxy p -> LedgerView p -> Maybe LeiosLedgerView
 defaultGetLeiosLedgerView _proxy _view = Nothing
+
+-- | Derive the committee pool identity from the cold issuer verification key
+-- carried by Praos credentials.
+poolIdFromBlockIssuerVKey :: VKey BlockIssuer -> KeyHash StakePool
+poolIdFromBlockIssuerVKey = coerceKeyRole . hashKey

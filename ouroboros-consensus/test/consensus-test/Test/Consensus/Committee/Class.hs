@@ -14,6 +14,7 @@ import Data.Function (on)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.Proxy (Proxy (..))
+import qualified Data.Set as Set
 import GHC.Word (Word64)
 import Ouroboros.Consensus.Committee.Class
   ( UniqueVotesWithSameTargetError (..)
@@ -171,7 +172,7 @@ uniqueVoterIdsCount ::
   NE [TestVote] ->
   Int
 uniqueVoterIdsCount votes =
-  length (NonEmpty.nubBy ((==) `on` tvVoterId) votes)
+  Set.size (Set.fromList (tvVoterId <$> NonEmpty.toList votes))
 
 -- | Show the outcome of ensureSameTarget
 showOutcome ::

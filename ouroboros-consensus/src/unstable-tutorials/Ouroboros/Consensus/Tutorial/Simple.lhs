@@ -437,6 +437,7 @@ does not support Peras, we use the void Peras types and default implementations.
 >   type PerasError BlockC = VoidPerasError BlockC
 >   type PerasCrypto BlockC = VoidPerasCrypto BlockC
 >   type PerasVotingCommitteeScheme BlockC = VoidPerasVotingCommitteeScheme
+>   perasPrivateKeyFromLeiosSigningKey _ _ = ()
 >   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
 >   verifyPerasVote = defaultVerifyPerasVote
 >   forgePerasCert = defaultForgePerasCert

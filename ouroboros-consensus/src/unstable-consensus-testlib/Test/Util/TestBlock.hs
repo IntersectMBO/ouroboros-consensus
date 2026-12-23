@@ -773,6 +773,7 @@ instance
   type PerasVote (TestBlockWith ptype) = MockPerasVote (TestBlockWith ptype)
   type PerasCert (TestBlockWith ptype) = MockPerasCert (TestBlockWith ptype)
   type PerasError (TestBlockWith ptype) = MockPerasError (TestBlockWith ptype)
+  perasPrivateKeyFromLeiosSigningKey _ _ = ()
   forgePerasVoteIfEligible = defaultForgePerasVoteIfEligible
   verifyPerasVote = defaultVerifyPerasVote
   forgePerasCert = defaultForgePerasCert

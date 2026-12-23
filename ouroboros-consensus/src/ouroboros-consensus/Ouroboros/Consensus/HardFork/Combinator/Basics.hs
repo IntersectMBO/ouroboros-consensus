@@ -81,6 +81,7 @@ import Ouroboros.Consensus.Block.SupportsPeras
   , PerasRoundNo
   , PerasVoteCollection (..)
   , PerasVoteCollectionWithQuorum (..)
+  , PerasVoteForgeResult (..)
   , ValidatedPerasCert (..)
   , ValidatedPerasVote (..)
   , castPerasParams
@@ -504,6 +505,23 @@ injectHFCValidatedPerasVote =
               }
       )
 
+injectHFCPerasVoteForgeResult ::
+  All Top xs =>
+  NS (PerasVoteForgeResult :.: ValidatedPerasVote) xs ->
+  PerasVoteForgeResult (ValidatedPerasVote (HardForkBlock xs))
+injectHFCPerasVoteForgeResult =
+  hcollapse
+    . himap
+      ( \idx (Comp result) ->
+          K $
+            case result of
+              PerasVoteForgeNotEligible ->
+                PerasVoteForgeNotEligible
+              PerasVoteForgeForgedVote vote ->
+                PerasVoteForgeForgedVote $
+                  injectHFCValidatedPerasVote (injectNS idx vote)
+      )
+
 injectHFCValidatedPerasCert ::
   All Top xs =>
   NS ValidatedPerasCert xs ->
@@ -654,6 +672,14 @@ instance
   type PerasCrypto (HardForkBlock xs) = OneEraPerasCrypto xs
   type PerasVotingCommitteeScheme (HardForkBlock xs) = OneEraPerasVotingCommitteeScheme xs
 
+  perasPrivateKeyFromLeiosSigningKey _ key =
+    PerEraPerasPrivateKey $ hcpure proxySingle perEraPrivateKey
+   where
+    perEraPrivateKey :: forall blk. SingleEraBlock blk => WrapPerasPrivateKey blk
+    perEraPrivateKey =
+      WrapPerasPrivateKey $
+        perasPrivateKeyFromLeiosSigningKey (Proxy @blk) key
+
   forgePerasVoteIfEligible context poolId privKey roundNo point =
     let
       nsPrivKeyContext =
@@ -666,7 +692,7 @@ instance
         Dict ->
           bimap
             (HardForkPerasErrorOneEraPerasError . OneEraPerasError)
-            (fmap injectHFCValidatedPerasVote . hsequence')
+            injectHFCPerasVoteForgeResult
             . hdistribute
             . hcmap
               (Proxy @(SingleEraBlockWithHashSizeOfHead xs))
