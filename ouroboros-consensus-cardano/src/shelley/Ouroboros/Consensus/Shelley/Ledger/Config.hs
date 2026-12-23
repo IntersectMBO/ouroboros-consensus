@@ -45,8 +45,9 @@ import Ouroboros.Network.Magic (NetworkMagic (..))
 
 data instance BlockConfig (ShelleyBlock proto era) = ShelleyConfig
   { shelleyProtocolVersion :: !SL.ProtVer
-  -- ^ The highest protocol version this node supports. It will be stored
-  -- the headers of produced blocks.
+  -- ^ The highest major protocol version this node supports, with the node's
+  -- self-reported software tag as the minor version. Both are stored in the
+  -- headers of produced blocks.
   , shelleySystemStart :: !SystemStart
   , shelleyNetworkMagic :: !NetworkMagic
   , shelleyBlockIssuerVKeys ::
