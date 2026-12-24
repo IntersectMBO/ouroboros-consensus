@@ -1,5 +1,6 @@
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- | Tests of the node voting for endorser blocks, against the peers of
 -- "Test.Consensus.Leios.Relay": the node votes with the BLS keys of its block
@@ -17,7 +18,10 @@ import Control.Concurrent.Class.MonadSTM.Strict
   ( atomically
   , modifyTVar
   , newTVarIO
+  , readTVar
   , readTVarIO
+  , retry
+  , writeTVar
   )
 import Control.Monad.Class.MonadAsync (forConcurrently, withAsync)
 import Control.Monad.Class.MonadTime.SI (DiffTime, Time (..), getMonotonicTime)
@@ -28,9 +32,11 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.Foldable (for_)
 import qualified Data.IntMap.Strict as IntMap
+import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe.Strict (StrictMaybe (SJust))
+import Data.Maybe.Strict (StrictMaybe (..))
+import Data.Proxy (Proxy (..))
 import Data.Traversable (for)
 import Ouroboros.Consensus.Block
   ( SlotNo
@@ -38,6 +44,7 @@ import Ouroboros.Consensus.Block
   , ValidationSummary (..)
   , WithOrigin (..)
   , blockSlot
+  , getHeader
   )
 import Ouroboros.Consensus.Block.Forging
   ( BlockForging (..)
@@ -45,7 +52,9 @@ import Ouroboros.Consensus.Block.Forging
   , MkBlockForging (..)
   )
 import Ouroboros.Consensus.Ledger.SupportsMempool (VersionWord16)
-import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..), LeiosAcquisitions (..))
+import Ouroboros.Consensus.Leios.Acquisitions (LeiosAcquisition (..))
+import Ouroboros.Consensus.Leios.Cert (LeiosClaim (..))
+import Ouroboros.Consensus.Leios.Protocol (LeiosProtocol (..))
 import Ouroboros.Consensus.Leios.TxCache
   ( LandedTx (..)
   , LeiosTxCache (..)
@@ -61,7 +70,13 @@ import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.Leios.VoteState (getCertificate)
 import Ouroboros.Consensus.Leios.Voting (NotVotedReason (..), TraceLeiosVoting (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (acquireEbBody, recordReferencedPoint)
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
+  ( LeiosFetchKernel (..)
+  , leiosFetchCertificateFocuser
+  , pruneLeiosFetchToImmTip
+  )
 import Ouroboros.Consensus.Node.Tracers (Tracers' (..), nullTracers)
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import Ouroboros.Consensus.Storage.LeiosDB (newLeiosDBInMemory)
@@ -70,6 +85,7 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   , await
   , withWriter
   )
+import Ouroboros.Consensus.Util.IOLike (modifyMVarMasked_)
 import Test.Consensus.Leios.NodeUnderTest
   ( Blk
   , NodeUnderTest (..)
@@ -99,11 +115,13 @@ import Test.Consensus.Leios.TestBlock
   ( Header (..)
   , LeiosTestBlock (..)
   , LeiosTestInvalidEb (..)
+  , LeiosTestProtocol
   , LeiosTestTxRejected (..)
   , inapplicableEbTx
   , invalidEbTx
   , invalidEbTxError
   , setAnnouncement
+  , setSlot
   , successorLeiosBlock
   )
 import Test.Tasty (TestTree, testGroup)
@@ -121,6 +139,67 @@ tests =
     , testCase "the node validates an endorser block before the window opens" $ do
         let Outcome{down} = runVoting voting{validating = const 1.5}
         voteTimes down @?= [Time 4]
+    , testCase "the node waits to vote while a certified endorser block is missing" $ do
+        let Outcome{down, notVoted} = runVoting voting{certifications = [(3, nextAnnouncingBlock)]}
+        votes down @?= []
+        notVoted @?= [TooLate]
+    , testCase "the node votes when the last certified closure arrives within the voting window" $ do
+        let Outcome{down} =
+              runVoting
+                voting
+                  { certifications = [(3, nextAnnouncingBlock), (3, laterAnnouncingBlock)]
+                  , endorserBlocks =
+                      [ (2, someAnnouncingBlock, validTxs)
+                      , (5, nextAnnouncingBlock, validTxs)
+                      , (6, laterAnnouncingBlock, validTxs)
+                      ]
+                  }
+        votes down @?= [voteOf someAnnouncingBlock 0]
+        voteTimes down @?= [Time 6]
+    , testCase
+        "the node does not vote if the last certified closure arrives too late"
+        $ do
+          let Outcome{down} =
+                runVoting
+                  voting
+                    { certifications = [(3, nextAnnouncingBlock)]
+                    , endorserBlocks = [(2, someAnnouncingBlock, validTxs), (8.5, nextAnnouncingBlock, validTxs)]
+                    }
+          votes down @?= []
+    , testCase "pruning the last missing certified point releases a pending vote" $ do
+        let Outcome{down} =
+              runVoting
+                voting
+                  { certifications = [(3, nextAnnouncingBlock)]
+                  , prunings = [(5, 3)]
+                  }
+        votes down @?= [voteOf someAnnouncingBlock 0]
+        voteTimes down @?= [Time 5]
+    , testCase "a certificate consumed after its point was pruned does not suppress voting" $ do
+        let Outcome{down} =
+              runVoting
+                voting
+                  { certifications = [(3, setSlot 0 nextAnnouncingBlock)]
+                  , prunings = [(2.5, 1)]
+                  }
+        votes down @?= [voteOf someAnnouncingBlock 0]
+        voteTimes down @?= [Time 4]
+    , testCase "a certificate for an already acquired endorser block does not delay voting" $ do
+        let Outcome{down} = runVoting voting{certifications = [(3, someAnnouncingBlock)]}
+        votes down @?= [voteOf someAnnouncingBlock 0]
+        voteTimes down @?= [Time 4]
+    , testCase "an equivocation received while waiting for certified closures prevents voting" $ do
+        let Outcome{down, notVoted} =
+              runVoting
+                voting
+                  { certifications = [(3, nextAnnouncingBlock)]
+                  , endorserBlocks = [(2, someAnnouncingBlock, validTxs), (6, nextAnnouncingBlock, validTxs)]
+                  , ups = [[announce someAnnouncingBlock, announceAt 5 equivocation]]
+                  }
+        votes down @?= []
+        assertBool
+          "equivocation detected while waiting for certified closures"
+          (Equivocated `elem` notVoted)
     , testCase "a slow validation stops once the tip announces another endorser block" $ do
         let Outcome{down, notVoted, validated} =
               runVoting
@@ -229,6 +308,11 @@ data Voting = Voting
   , ups :: [[(DiffTime, Notification)]]
   , adopts :: [(DiffTime, LeiosTestBlock)]
   , endorserBlocks :: [(DiffTime, LeiosTestBlock, [BS.ByteString])]
+  , certifications :: [(DiffTime, LeiosTestBlock)]
+  -- ^ When the certificate focuser receives a verified claim for each block's
+  -- announcement. These claims exercise the same boundary ChainSel uses.
+  , prunings :: [(DiffTime, SlotNo)]
+  -- ^ When the fetch state is pruned to each slot.
   , validating :: SlotNo -> DiffTime
   -- ^ Beyond what validating a transaction takes in the simulation, by the
   -- slot of the endorser block.
@@ -245,6 +329,8 @@ voting =
     , ups = [[announce someAnnouncingBlock]]
     , adopts = [(1.5, someAnnouncingBlock)]
     , endorserBlocks = [(2, someAnnouncingBlock, validTxs)]
+    , certifications = []
+    , prunings = []
     , validating = const 0
     , validatedBefore = Map.empty
     }
@@ -264,8 +350,9 @@ data Outcome = Outcome
 
 -- | Run the node with the given credentials for 20 s.
 runVoting :: Voting -> Outcome
-runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validatedBefore} = runSimOrThrow $ do
+runVoting scenario = runSimOrThrow $ do
   traced <- newTVarIO []
+  pendingCertifications <- newTVarIO certifications
   nodeDBs <- emptyNodeDBs
   leiosDB <- newLeiosDBInMemory
   let tracers =
@@ -279,34 +366,56 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
           }
   withNodeUnderTest (defaultNodeUnderTestConfig k ledgerConfig) tracers nodeDBs leiosDB $ \node -> do
     setBlockForging (nodeKernel node) [MkBlockForging (pure (votingOnly keys)) | keys <- credentials]
-    withAsync (adopt node) $ \_ -> withAsync (acquire node) $ \_ -> do
-      outcomes <-
-        forConcurrently (zip [1 ..] (map (PeerSpec 0 []) ups <> [PeerSpec 0 [] []])) $ \(i, spec) ->
-          runPeer node 20 (PeerAddr i) spec
-      certified <-
-        atomically $
-          getCertificate (getLeiosVoteState (nodeKernel node)) (rbHashOf (ltbHeader someAnnouncingBlock))
-      evs <- readTVarIO traced
-      validatedAfter <-
-        withLookupTx (txCacheOf node) $ \lookupTx -> do
-          found <-
-            for [txHashOf i | (_at, _blk, txs) <- endorserBlocks, i <- [0 .. length txs - 1]] $ \txHash ->
-              (,) txHash <$> lookupTx txHash
-          pure $
-            Map.fromList [(txHash, protocolVersion) | (txHash, SJust (TxValidated protocolVersion)) <- found]
-      pure
-        Outcome
-          { down = last outcomes
-          , notVoted = reverse [reason | TraceLeiosNotVoted _ reason <- evs]
-          , certified
-          , validated =
-              reverse
-                [ (summaryReapplied summary, IntMap.size (summaryApplied summary))
-                | TraceLeiosEbValidated _ summary _ <- evs
-                ]
-          , validatedAfter
-          }
+    let nextCertification = do
+          (at, blk) <- atomically $ do
+            pending <- readTVar pendingCertifications
+            case pending of
+              [] -> retry
+              x : xs -> writeTVar pendingCertifications xs >> pure x
+          waitUntil at
+          case getLeiosAnnouncement (Proxy @LeiosTestProtocol) (getHeader blk) of
+            Nothing -> error "nextCertification: the block announces nothing"
+            Just ann -> pure ((LeiosClaim (blockSlot blk) (rbHashOf (ltbHeader blk)), ann) :| [])
+    withAsync (leiosFetchCertificateFocuser nextCertification (getLeiosFetchKernel (nodeKernel node))) $ \_ ->
+      withAsync (prune node) $ \_ -> withAsync (adopt node) $ \_ -> withAsync (acquire node) $ \_ -> do
+        outcomes <-
+          forConcurrently (zip [1 ..] (map (PeerSpec 0 []) ups <> [PeerSpec 0 [] []])) $ \(i, spec) ->
+            runPeer node 20 (PeerAddr i) spec
+        certified <-
+          atomically $
+            getCertificate (getLeiosVoteState (nodeKernel node)) (rbHashOf (ltbHeader someAnnouncingBlock))
+        evs <- readTVarIO traced
+        validatedAfter <-
+          withLookupTx (txCacheOf node) $ \lookupTx -> do
+            found <-
+              for [txHashOf i | (_at, _blk, txs) <- endorserBlocks, i <- [0 .. length txs - 1]] $ \txHash ->
+                (,) txHash <$> lookupTx txHash
+            pure $
+              Map.fromList [(txHash, protocolVersion) | (txHash, SJust (TxValidated protocolVersion)) <- found]
+        pure
+          Outcome
+            { down = last outcomes
+            , notVoted = reverse [reason | TraceLeiosNotVoted _ reason <- evs]
+            , certified
+            , validated =
+                reverse
+                  [ (summaryReapplied summary, IntMap.size (summaryApplied summary))
+                  | TraceLeiosEbValidated _ summary _ <- evs
+                  ]
+            , validatedAfter
+            }
  where
+  Voting
+    { credentials
+    , ups
+    , adopts
+    , endorserBlocks
+    , certifications
+    , prunings
+    , validating
+    , validatedBefore
+    } = scenario
+
   -- Each block extends the one adopted before it.
   adopt node = for_ (zip (Origin : map (NotOrigin . snd) adopts) adopts) $
     \(predecessor, (at, blk)) -> do
@@ -331,7 +440,14 @@ runVoting Voting{credentials, ups, adopts, endorserBlocks, validating, validated
             maybe (TxInserted ()) TxValidated (Map.lookup (txHashOf off) validatedBefore)
         | (off, tx) <- zip [0 ..] txs
         ]
-    atomically $ emitLeiosAcquisition (nodeLeiosAcquisitions node) (AcquiredEbTxs point)
+    let context = lfkContext (getLeiosFetchKernel (nodeKernel node))
+    modifyMVarMasked_ (lfcOutstanding context) $ \outstanding -> do
+      atomically $ lfcNotify context (AcquiredEbTxs point)
+      pure $ acquireEbBody point Jobs.emptyJobPool $ recordReferencedPoint point SNothing outstanding
+
+  prune node = for_ prunings $ \(at, slot) -> do
+    waitUntil at
+    pruneLeiosFetchToImmTip (getLeiosFetchKernel (nodeKernel node)) slot
 
   txCacheOf node = lfcTxCache (lfkContext (getLeiosFetchKernel (nodeKernel node)))
 
@@ -355,6 +471,9 @@ votingOnly keys =
 -- | Announces an endorser block in slot 2, extending 'someAnnouncingBlock'.
 nextAnnouncingBlock :: LeiosTestBlock
 nextAnnouncingBlock = setAnnouncement (UnsafeHash (SBS.replicate 32 5)) 1000 (successorLeiosBlock someAnnouncingBlock)
+
+laterAnnouncingBlock :: LeiosTestBlock
+laterAnnouncingBlock = setAnnouncement (UnsafeHash (SBS.replicate 32 6)) 1000 (successorLeiosBlock nextAnnouncingBlock)
 
 ebHashOf :: LeiosTestBlock -> EndorserBlockHash
 ebHashOf blk = case lthAnnouncement (ltbHeader blk) of
