@@ -35,6 +35,7 @@ import Ouroboros.Consensus.Block.SupportsSanityCheck (SanityCheckIssue)
 import Ouroboros.Consensus.BlockchainTime.WallClock.Util (TraceBlockchainTimeEvent)
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock)
 import Ouroboros.Consensus.Genesis.Governor (TraceGDDEvent)
+import Ouroboros.Consensus.Leios.AdaptiveEndorsements (TraceLeiosAdaptiveEb)
 import Ouroboros.Consensus.Leios.Types (EndorserBlock, LeiosPoint, LeiosTx, LeiosVote)
 import Ouroboros.Consensus.Leios.VoteState (TraceLeiosVoteState)
 import Ouroboros.Consensus.Leios.Voting (TraceLeiosVoting)
@@ -154,6 +155,7 @@ tests =
         , metaTrace @TraceLeiosDb "TraceLeiosDb"
         , metaTrace @TraceLeiosVoting "TraceLeiosVoting"
         , metaTrace @TraceLeiosVoteState "TraceLeiosVoteState"
+        , metaTrace @TraceLeiosAdaptiveEb "TraceLeiosAdaptiveEb"
         , metaTrace @(AnyMessage (LeiosNotify LeiosPoint (Header Blk) LeiosVote))
             "AnyMessage LeiosNotify"
         , metaTrace @(AnyMessage (LeiosFetch LeiosPoint (Serialised EndorserBlock) LeiosTx))
