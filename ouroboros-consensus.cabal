@@ -2175,7 +2175,7 @@ test-suite cardano-test
     microlens,
     mtl,
     nonempty-containers,
-    ouroboros-consensus:{cardano, ouroboros-consensus, protocol, unstable-cardano-testlib, unstable-consensus-testlib, unstable-diffusion-testlib, unstable-mempool-test-utils},
+    ouroboros-consensus:{cardano, diffusion, ouroboros-consensus, protocol, unstable-cardano-testlib, unstable-consensus-testlib, unstable-diffusion-testlib, unstable-mempool-test-utils},
     ouroboros-network:{api, api-tests-lib, protocols, protocols-tests-lib},
     pretty-simple,
     process-extras,

@@ -58,6 +58,9 @@ data OracularClock m = OracularClock
   -- 'EndOfDaysException'.
   , getCurrentSlot :: m SlotNo
   -- ^ The current slot
+  , getCurrentSlotUntilDone :: m (Maybe SlotNo)
+  -- ^ The current slot, or 'Nothing' once the clock is exhausted, which it
+  -- does not throw for.
   , forkEachSlot_ ::
       HasCallStack =>
       ResourceRegistry m ->
@@ -132,6 +135,12 @@ mkOracularClock BTime.SystemTime{..} numSlots future =
     , getCurrentSlot = do
         (slot, _leftInSlot, _slotLength) <- getPresent
         pure slot
+    , getCurrentSlotUntilDone = do
+        BTime.RelativeTime now <- systemTimeCurrent
+        pure $
+          if now >= endOfDays
+            then Nothing
+            else let (slot, _leftInSlot, _slotLength) = futureTimeToSlot future now in Just slot
     , forkEachSlot_ = \rr label action ->
         fmap cancelThread $
           forkLinkedThread rr label $
