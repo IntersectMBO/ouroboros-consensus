@@ -130,8 +130,11 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck
   ( ClockSkew
   , SomeHeaderInFutureCheck
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (defaultLeiosFetchStaticEnv)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
+  ( LeiosFetchClientContext (..)
+  , newBodyQueue
+  )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (LeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   ( LeiosFetchKernel
   , LeiosPeerLifetimeId (..)
@@ -142,6 +145,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   , onForgedLeiosEb
   , pruneLeiosFetchToImmTip
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as LeiosFetch
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , ValidAnnouncement (..)
@@ -151,7 +155,6 @@ import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.State
   ( LeiosNotifyPeerState
   , pruneLeiosNotifyPeerVotes
   )
-import Ouroboros.Consensus.Network.LeiosFetch (maxLeiosFetchIngressBytes)
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify (pruneLeiosNotifyToImmTip)
 import Ouroboros.Consensus.Node.GSM (GsmNodeKernelArgs (..))
 import qualified Ouroboros.Consensus.Node.GSM as GSM
@@ -321,6 +324,8 @@ data NodeKernelArgs m addrNTN addrNTC blk = NodeKernelArgs
   -- The node kernel is its only consumer.
   , leiosFetchRng :: StdGen
   -- ^ Seeds the LeiosFetch decision loop's PRNG.
+  , leiosFetchConfig :: LeiosFetchStaticEnv
+  -- ^ LeiosFetch credit and timing settings, checked when the kernel starts.
   , leiosTxCacheSalt :: (Word64, Word64)
   -- ^ Secret salt for the cache's SipHash, independent of the decision-loop
   -- PRNG. The standard IO node arguments obtain it from OS entropy; tests
@@ -377,6 +382,7 @@ initNodeKernel
     , leiosAcquisitions
     , nextNewLeiosValidClaims
     , leiosFetchRng
+    , leiosFetchConfig
     , leiosTxCacheSalt
     , leiosAnnouncementAgeLimits
     , initChainDB
@@ -559,19 +565,26 @@ initNodeKernel
             , votingSubscribeAcquiredEbTxs = subscribeAcquiredEbTxs leiosAcquisitions
             }
     leiosWriter <- allocateWriter registry leiosDB
+    leiosFetchRuntime <- LeiosFetch.newRuntime leiosFetchConfig
+    (submitBody, bodyWorker) <- newBodyQueue leiosFetchRuntime
+    replicateM_ 2 $ forkLinkedThread registry "NodeKernel.leiosFetchBody" bodyWorker
     leiosFetchKernel <-
-      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ready ->
+      newLeiosFetchKernel chainDB leiosDB leiosFetchPrng $ \outstanding ->
         MkLeiosFetchClientContext
-          { lfcStaticEnv = defaultLeiosFetchStaticEnv (fromIntegral maxLeiosFetchIngressBytes)
+          { lfcRuntime = leiosFetchRuntime
+          , lfcSubmitBody = submitBody
           , lfcOutstanding = outstanding
-          , lfcReady = ready
           , lfcTxCache = leiosTxCache
           , lfcWriter = leiosWriter
           , lfcNotify = emitLeiosAcquisition leiosAcquisitions
           , lfcSystemTime = systemTime
           , lfcMempoolTxs = leiosTxsInMempool mempool
-          , -- Each trace names the connection, not which of its registrations.
-            lfcTracer =
+          , -- Keep the invocation number in the event when projecting the connection.
+            lfcDetailTracer =
+              contramap
+                (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
+                (leiosFetchDetailTracer tracers)
+          , lfcTracer =
               contramap
                 (fmap (\(MkLeiosPeerLifetimeId connection _registration) -> connection))
                 (leiosFetchClientTracer tracers)

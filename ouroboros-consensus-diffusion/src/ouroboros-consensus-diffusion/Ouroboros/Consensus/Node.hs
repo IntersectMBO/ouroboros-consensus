@@ -133,6 +133,10 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck
   )
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck as HistoricityCheck
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config
+  ( LeiosFetchStaticEnv
+  , defaultLeiosFetchStaticEnv
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( LeiosAnnouncementAgeLimits
   , defaultLeiosAnnouncementAgeLimits
@@ -432,6 +436,8 @@ data StdRunNodeArgs m blk
   -- ^ Determine whether to use the system default mempool capacity or explicitly set
   -- capacity of the mempool.
   , srnChainSyncIdleTimeout :: ChainSyncIdleTimeout
+  , srnLeiosFetchConfig :: Maybe LeiosFetchStaticEnv
+  -- ^ Override 'defaultLeiosFetchStaticEnv' for this node.
   , srnLeiosAnnouncementAgeLimits :: Maybe LeiosAnnouncementAgeLimits
   -- ^ Overrides 'defaultLeiosAnnouncementAgeLimits', how old an announcement
   -- the node relays or accepts. A network whose immutable tip is only minutes
@@ -1187,6 +1193,7 @@ mkNodeKernelArgs
           , leiosAcquisitions
           , nextNewLeiosValidClaims
           , leiosFetchRng = lfRng
+          , leiosFetchConfig = defaultLeiosFetchStaticEnv
           , leiosTxCacheSalt
           , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits
           , publicPeerSelectionStateVar
@@ -1387,6 +1394,7 @@ stdLowLevelRunNodeArgsIO
       overBlockFetchConfiguration modifyBlockFetchConfiguration
         . modifyMempoolCapacityOverride
         . modifyLeiosAnnouncementAgeLimits
+        . maybe id (\config nka -> nka{leiosFetchConfig = config}) srnLeiosFetchConfig
      where
       modifyBlockFetchConfiguration =
         maybe

@@ -54,7 +54,7 @@ import Cardano.Network.NodeToNode
     , eicExtraFlags
     , eicIsBigLedgerPeer
     )
-  , IsBigLedgerPeer
+  , IsBigLedgerPeer (..)
   , MiniProtocolParameters
     ( chainSyncPipeliningHighMark
     , chainSyncPipeliningLowMark
@@ -86,7 +86,6 @@ import qualified Codec.CBOR.Decoding as CBOR
 import Codec.CBOR.Encoding (Encoding)
 import qualified Codec.CBOR.Encoding as CBOR
 import Codec.CBOR.Read (DeserialiseFailure)
-import qualified Control.Concurrent.Class.MonadSTM.Strict.TVar as TVar.Unchecked
 import Control.DeepSeq (NFData)
 import Control.Monad.Class.MonadTime.SI (MonadTime)
 import qualified Control.Monad.Class.MonadTime.SI as Time
@@ -98,7 +97,6 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Foldable (for_)
 import Data.Hashable (Hashable)
 import Data.Int (Int64)
-import Data.Map.Strict (Map)
 import Data.Set (Set)
 import Data.Void (Void)
 import Data.Word (Word16)
@@ -140,8 +138,12 @@ import Ouroboros.Consensus.MiniProtocol.ChainSync.Server
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client
   ( LeiosFetchClientPeerPipelined
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies
+  ( LeiosFetchClientContext (lfcRuntime)
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
-  ( LeiosFetchPeer
+  ( LeiosFetchKernel (lfkContext)
+  , LeiosFetchPeer (lfpIsBigLedgerPeer)
   , LeiosPeerLifetimeId
   , enqueueLeiosAnnouncement
   , recordLeiosCertOffer
@@ -149,9 +151,11 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel
   , recordLeiosOffer
   , withLeiosFetchPeer
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Runtime as R
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Server
   ( LeiosFetchServerPeer
   )
+import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Timing as FT
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace (TraceLeiosFetchServerEvent (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   ( LeiosFetch
@@ -189,6 +193,7 @@ import Ouroboros.Consensus.Network.NodeToNode.LeiosFetch
   , leiosFetchClient
   , leiosFetchMiniProtocol
   , leiosFetchServer
+  , runLeiosFetchClient
   )
 import Ouroboros.Consensus.Network.NodeToNode.LeiosNotify
   ( leiosNotifyClient
@@ -217,7 +222,6 @@ import Ouroboros.Network.BlockFetch.Client
   , blockFetchClient
   )
 import Ouroboros.Network.Channel
-import Ouroboros.Network.DeltaQ
 import Ouroboros.Network.Driver
 import Ouroboros.Network.Driver.Limits
 import Ouroboros.Network.KeepAlive
@@ -374,9 +378,7 @@ data Handlers m addr blk = Handlers
       PerasVoteDiffusionOutbound blk m ()
   , hKeepAliveClient ::
       NodeToNodeVersion ->
-      ControlMessageSTM m ->
-      ConnectionId addr ->
-      TVar.Unchecked.StrictTVar m (Map (ConnectionId addr) PeerGSV) ->
+      KeepAliveClientContext (ConnectionId addr) m ->
       KeepAliveInterval ->
       KeepAliveClient m ()
   , hKeepAliveServer ::
@@ -407,8 +409,7 @@ data Handlers m addr blk = Handlers
   , hLeiosFetchClient ::
       NodeToNodeVersion ->
       ControlMessageSTM m ->
-      LeiosPeerLifetimeId (ConnectionId addr) ->
-      LeiosFetchPeer m blk ->
+      R.Client m (LeiosPeerLifetimeId (ConnectionId addr)) ->
       LeiosFetchClientPeerPipelined LeiosPoint (Serialised EndorserBlock) LeiosTx m ()
   , hLeiosFetchServer ::
       NodeToNodeVersion ->
@@ -570,7 +571,7 @@ mkHandlers
             objectDiffusionIdleTimeout
             (makePerasVotePoolReaderFromChainDB $ getChainDB)
             version
-      , hKeepAliveClient = \_version -> keepAliveClient (Node.keepAliveClientTracer tracers) keepAliveRng
+      , hKeepAliveClient = \_version -> keepAliveClientWithRtt (Node.keepAliveClientTracer tracers) keepAliveRng
       , hKeepAliveServer = \_version _peer -> keepAliveServer
       , hPeerSharingClient = \_version controlMessageSTM _peer -> peerSharingClient controlMessageSTM
       , hPeerSharingServer = \_version _peer -> peerSharingServer getPeerSharingAPI
@@ -588,8 +589,7 @@ mkHandlers
             (recordLeiosOffer getLeiosFetchKernel peerVars)
             controlMessageSTM
       , hLeiosNotifyServer = \_version _peer -> leiosNotifyServer getLeiosNotifyLog
-      , hLeiosFetchClient = \_version controlMessageSTM peer ->
-          leiosFetchClient getLeiosFetchKernel controlMessageSTM peer
+      , hLeiosFetchClient = \_version -> leiosFetchClient getLeiosFetchKernel
       , hLeiosFetchServer = \_version peer reader ->
           leiosFetchServer
             (contramap (TraceLabelPeer peer) (Node.leiosFetchServerTracer tracers))
@@ -1377,7 +1377,7 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
       }
     channel = do
       labelThisThread "KeepAliveClient"
-      let kacApp = \dqCtx ->
+      let kacApp = \context ->
             runPeerWithLimits
               (TraceLabelPeer them `contramap` tKeepAliveTracer)
               (cKeepAliveCodec (mkCodecs version))
@@ -1387,13 +1387,11 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
               $ keepAliveClientPeer
               $ hKeepAliveClient
                 version
-                controlMessageSTM
-                them
-                dqCtx
+                context
                 (KeepAliveInterval 10)
 
       ((), trailing) <-
-        bracketKeepAliveClient (getKeepAliveRegistry kernel) them kacApp
+        bracketKeepAliveClientWithRtt (getKeepAliveRegistry kernel) them controlMessageSTM kacApp
       return (NoInitiatorResult, trailing)
 
   aKeepAliveServer ::
@@ -1513,14 +1511,25 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
     channel = do
       labelThisThread "LeiosFetchClient"
       ((), trailing) <-
-        withLeiosFetchPeer (getLeiosFetchKernel kernel) them isBigLedgerPeer $ \lifetimeId peerVars ->
-          runPipelinedPeerWithLimits
+        withLeiosFetchPeer (getLeiosFetchKernel kernel) them isBigLedgerPeer $ \lifetimeId peerVars -> do
+          -- Read samples from this connection only. A retired KeepAlive
+          -- reader cannot start returning samples from a later registration.
+          reader <- atomically (lookupKeepAliveRtt (getKeepAliveRegistry kernel) them)
+          let sample = case reader of
+                Nothing -> pure Nothing
+                Just r -> fmap (\x -> FT.RttObservation (rttDuration x) (rttCompletedAt x)) <$> readKeepAliveRtt r
+              context = lfkContext (getLeiosFetchKernel kernel)
+              runtime = lfcRuntime context
+          client <-
+            atomically $ R.openClient runtime lifetimeId (lfpIsBigLedgerPeer peerVars == IsBigLedgerPeer) sample
+          runLeiosFetchClient
             (TraceLabelPeer them `contramap` tLeiosFetchTracer)
             (cLeiosFetchCodec (mkCodecs version))
             blLeiosFetch
-            timeLimitsLeiosFetch
+            context
+            client
+            (hLeiosFetchClient version controlMessageSTM client)
             channel
-            (hLeiosFetchClient version controlMessageSTM lifetimeId peerVars)
       return (NoInitiatorResult, trailing)
 
   aLeiosFetchServer ::

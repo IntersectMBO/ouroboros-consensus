@@ -20,6 +20,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   , byteLimitsLeiosFetch
   , codecLeiosFetch
   , codecLeiosFetchId
+  , leiosBlockMessageOverhead
   , maxLeiosTxsRequestBytesSize
   , timeLimitsLeiosFetch
 
@@ -218,6 +219,10 @@ deriving instance
 maxLeiosTxsRequestBytesSize :: Word32
 maxLeiosTxsRequestBytesSize = 500 * 1000
 
+-- | Maximum outer CBOR framing of a serialized EB. See 'byteLimitsLeiosFetch'.
+leiosBlockMessageOverhead :: Word32
+leiosBlockMessageOverhead = 10
+
 -- | The limits assume that peers write the parts of a message that are not
 -- hashed, such as the framing around its payloads, in tight CBOR: each
 -- integer and length in its fewest bytes. The decoders accept wider ones too,
@@ -231,7 +236,7 @@ byteLimitsLeiosFetch = ProtocolSizeLimits $ \case
   -- of a list of two items, the tag 2, and the closing marker if the list is
   -- indefinite-length; then the CBOR-in-CBOR tag (two bytes) and the header of
   -- the byte string (five bytes).
-  SingBlock -> fromIntegral $ maxEndorserBlockBytesSize + 10
+  SingBlock -> fromIntegral $ maxEndorserBlockBytesSize + leiosBlockMessageOverhead
   SingBlockTxs -> withMargin maxLeiosTxsRequestBytesSize
   st@SingDone -> notActiveState st
  where

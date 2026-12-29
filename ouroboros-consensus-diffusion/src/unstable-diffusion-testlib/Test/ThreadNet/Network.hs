@@ -99,6 +99,7 @@ import Ouroboros.Consensus.Mempool
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client as CSClient
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.HistoricityCheck as HistoricityCheck
 import qualified Ouroboros.Consensus.MiniProtocol.ChainSync.Client.InFutureCheck as InFutureCheck
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Config (defaultLeiosFetchStaticEnv)
 import Ouroboros.Consensus.MiniProtocol.LeiosNotify.Client.Announcements.Validation
   ( defaultLeiosAnnouncementAgeLimits
   )
@@ -1103,6 +1104,7 @@ runThreadNetwork
               , leiosAcquisitions
               , nextNewLeiosValidClaims = consumeNewLeiosValidClaims newLeiosValidClaims
               , leiosFetchRng = lfRng
+              , leiosFetchConfig = defaultLeiosFetchStaticEnv
               , txTierRng = ttRng
               , leiosTxCacheSalt = (0, 1) -- Deterministic simulation fixture.
               , leiosAnnouncementAgeLimits = defaultLeiosAnnouncementAgeLimits

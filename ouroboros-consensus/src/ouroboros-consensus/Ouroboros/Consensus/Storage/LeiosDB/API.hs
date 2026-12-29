@@ -136,6 +136,9 @@ lookupEndorserBlock reader point = do
 data LeiosDbWriter m = LeiosDbWriter
   { closeWriter :: m ()
   -- ^ Close writer and flush all remaining writes.
+  , writerPromotedSlot :: m SlotNo
+  -- ^ Writes for earlier points can finish without storing anything.
+  -- Read this in-memory watermark when reporting closure payload origins.
   , writeEbBody ::
       HasCallStack =>
       LeiosPoint ->
