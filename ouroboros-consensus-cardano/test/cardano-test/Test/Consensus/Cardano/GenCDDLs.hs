@@ -3,6 +3,7 @@
 
 module Test.Consensus.Cardano.GenCDDLs (withCDDLs) where
 
+import qualified Control.Concurrent.Async as Async
 import qualified Control.Monad as Monad
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -44,33 +45,38 @@ withCDDLs f =
             probeTools
             setupCDDLCEnv
 
-            ntnBlock <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/blockfetch/block.cddl"
-            ntnBlock' <- fixupLedgerCDDL ntnBlock
-            BS.writeFile "ntnblock.cddl" . cddlSpec $ ntnBlock'
-
-            ntnHeader <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/chainsync/header.cddl"
-            BS.writeFile "ntnheader.cddl" . cddlSpec $ ntnHeader
-
-            ntnTx <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/tx.cddl"
-            ntnTx' <- fixupLedgerCDDL ntnTx
-            BS.writeFile "ntntx.cddl" . cddlSpec $ ntnTx'
-
-            ntnTxId <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/txId.cddl"
-            BS.writeFile "ntntxid.cddl" . cddlSpec $ ntnTxId
-
-            ntnLeiosNotify <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/leiosnotify/leiosNotify.cddl"
-            BS.writeFile "ntnleiosnotify.cddl" . cddlSpec $ ntnLeiosNotify
-
-            ntnLeiosFetch <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/leiosfetch/leiosFetch.cddl"
-            BS.writeFile "ntnleiosfetch.cddl" . cddlSpec $ ntnLeiosFetch
-
-            ntcLocalTxMonitorTx <-
-              cddlc "ouroboros-consensus-cardano/cddl/node-to-client/localtxmonitor/tx.cddl"
-            ntcLocalTxMonitorTx' <- fixupLedgerCDDL ntcLocalTxMonitorTx
-            BS.writeFile "ntclocaltxmonitortx.cddl" . cddlSpec $ ntcLocalTxMonitorTx'
-
-            diskState <- cddlc "ouroboros-consensus-cardano/cddl/disk/ledger/stateFile.cddl"
-            BS.writeFile "diskstate.cddl" . cddlSpec $ diskState
+            -- Each cddlc run takes seconds, and they are independent.
+            Async.mapConcurrently_
+              id
+              [ do
+                  ntnBlock <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/blockfetch/block.cddl"
+                  ntnBlock' <- fixupLedgerCDDL ntnBlock
+                  BS.writeFile "ntnblock.cddl" . cddlSpec $ ntnBlock'
+              , do
+                  ntnHeader <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/chainsync/header.cddl"
+                  BS.writeFile "ntnheader.cddl" . cddlSpec $ ntnHeader
+              , do
+                  ntnTx <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/tx.cddl"
+                  ntnTx' <- fixupLedgerCDDL ntnTx
+                  BS.writeFile "ntntx.cddl" . cddlSpec $ ntnTx'
+              , do
+                  ntnTxId <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/txId.cddl"
+                  BS.writeFile "ntntxid.cddl" . cddlSpec $ ntnTxId
+              , do
+                  ntnLeiosNotify <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/leiosnotify/leiosNotify.cddl"
+                  BS.writeFile "ntnleiosnotify.cddl" . cddlSpec $ ntnLeiosNotify
+              , do
+                  ntnLeiosFetch <- cddlc "ouroboros-consensus-cardano/cddl/node-to-node/leiosfetch/leiosFetch.cddl"
+                  BS.writeFile "ntnleiosfetch.cddl" . cddlSpec $ ntnLeiosFetch
+              , do
+                  ntcLocalTxMonitorTx <-
+                    cddlc "ouroboros-consensus-cardano/cddl/node-to-client/localtxmonitor/tx.cddl"
+                  ntcLocalTxMonitorTx' <- fixupLedgerCDDL ntcLocalTxMonitorTx
+                  BS.writeFile "ntclocaltxmonitortx.cddl" . cddlSpec $ ntcLocalTxMonitorTx'
+              , do
+                  diskState <- cddlc "ouroboros-consensus-cardano/cddl/disk/ledger/stateFile.cddl"
+                  BS.writeFile "diskstate.cddl" . cddlSpec $ diskState
+              ]
         )
         ( \() -> do
             D.removeFile "ntnblock.cddl"
