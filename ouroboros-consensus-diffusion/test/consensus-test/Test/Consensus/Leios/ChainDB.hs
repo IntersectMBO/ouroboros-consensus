@@ -16,6 +16,8 @@ import qualified Data.ByteString.Short as SBS
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
+import Data.Maybe.Strict (StrictMaybe (..))
+import qualified Data.Set as Set
 import Ouroboros.Consensus.Block
   ( Point
   , Proxy (..)
@@ -35,7 +37,11 @@ import Ouroboros.Consensus.Leios.Cert (LeiosCertRejection (..), LeiosClaim (..))
 import Ouroboros.Consensus.Leios.Protocol (LeiosAnnouncement (..))
 import Ouroboros.Consensus.Leios.Types
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client.Replies (LeiosFetchClientContext (..))
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision (isFocusedPoint)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
+  ( ElectionFocus (..)
+  , isFocusedPoint
+  , pointFocus
+  )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Kernel (LeiosFetchKernel (..))
 import Ouroboros.Consensus.NodeKernel (NodeKernel (..))
 import qualified Ouroboros.Consensus.Storage.ChainDB.API as ChainDB
@@ -48,7 +54,7 @@ import Ouroboros.Consensus.Storage.LeiosDB.API
   , withReader
   , withWriter
   )
-import Ouroboros.Consensus.Util.IOLike (readMVar)
+import Ouroboros.Consensus.Util.IOLike (readMVar, readTVarIO)
 import Ouroboros.Consensus.Util.STM (forgetFingerprint)
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import Test.Consensus.Leios.Committee (certOf)
@@ -101,26 +107,40 @@ tests =
         "after losing an endorser block's row, the LeiosDB drops the later ones and takes it again"
         $ runSimOrThrow lostRowBeforeAnother @?= (blockPoint announcingA, False, True)
     , testCase "a verified certificate has LeiosFetch fetch the endorser block it certifies" $
-        runSimOrThrow certifiedIsFetched @?= ([(blockSlot announcingA, pointEbHash pointA)], True)
+        runSimOrThrow (certifiedIsFetched certifyingA)
+          @?= ( [(blockSlot announcingA, pointEbHash pointA)]
+              , True
+              , SJust (CertifiedFocus (pointEbHash pointA))
+              , Set.singleton pointA
+              )
+    , testCase "an invalid certificate neither promotes its endorser block nor pauses voting" $
+        runSimOrThrow (certifiedIsFetched minorityCertifyingA)
+          @?= ([], False, SNothing, Set.empty)
     ]
 
 -- | The node adds 'announcingA' and 'certifyingA', whose certificate ChainSel
 -- verifies. For each new valid claim the ChainDB then passes on, its slot and
 -- the endorser block its announcement names; and whether LeiosFetch is
--- fetching A.
-certifiedIsFetched :: IOSim s ([(SlotNo, EndorserBlockHash)], Bool)
-certifiedIsFetched = withNode $ \node -> do
+-- fetching A, prioritizes it as certified, and pauses voting until it arrives.
+certifiedIsFetched ::
+  LeiosTestBlock ->
+  IOSim s ([(SlotNo, EndorserBlockHash)], Bool, StrictMaybe ElectionFocus, Set.Set LeiosPoint)
+certifiedIsFetched certifying = withNode $ \node -> do
   -- Let the slots of the chain's blocks pass, so none is from the future.
   threadDelay 20
-  addBlocks node [announcingA, certifyingA]
+  addBlocks node [announcingA, certifying]
   threadDelay 1
   validClaims <- atomically $ nodeNewLeiosValidClaims node
-  outstanding <- readMVar (lfcOutstanding (lfkContext (getLeiosFetchKernel (nodeKernel node))))
+  let kernel = getLeiosFetchKernel (nodeKernel node)
+  outstanding <- readMVar (lfcOutstanding (lfkContext kernel))
+  missing <- readTVarIO (lfkUnacquiredCertifiedEbs kernel)
   pure
     ( [ (leiosClaimSlot claim, announcementEbHash ann)
       | (claim, ann) <- Map.toList validClaims
       ]
     , isFocusedPoint pointA outstanding
+    , pointFocus pointA outstanding
+    , missing
     )
 
 -- | The node holds endorser blocks A and B, with their transactions. The
