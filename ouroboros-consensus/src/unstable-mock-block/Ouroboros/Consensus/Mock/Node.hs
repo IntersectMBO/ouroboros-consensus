@@ -107,6 +107,7 @@ simpleBlockForging ::
 simpleBlockForging aCanBeLeader aForgeExt =
   BlockForging
     { forgeLabel = "simpleBlockForging"
+    , forgeEbCapacityScale = maxBound
     , canBeLeader = aCanBeLeader
     , updateForgeState = \_ _ _ -> return $ ForgeStateUpdated ()
     , checkCanForge = \_ _ _ _ _ -> return ()

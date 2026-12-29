@@ -136,6 +136,7 @@ byronBlockForging ::
 byronBlockForging creds =
   BlockForging
     { forgeLabel = blcLabel creds
+    , forgeEbCapacityScale = maxBound
     , canBeLeader
     , updateForgeState = \_ _ _ -> return $ ForgeStateUpdated ()
     , checkCanForge = \cfg slot tickedPBftState _isLeader () ->

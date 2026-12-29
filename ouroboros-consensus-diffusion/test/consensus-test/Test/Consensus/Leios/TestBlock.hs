@@ -946,8 +946,10 @@ instance TxLimits LeiosTestBlock where
   txMeasurePhase2 _cfg _st _tx = pure TrivialTxMeasurePhase2
   type TxEbMeasure LeiosTestBlock = TxMeasure LeiosTestBlock
   txEbMeasure _ = id
-  ebCapacityTxMeasure _cfg _st =
-    TxMeasure (IgnoringOverflow (ByteSize32 (100 * 1024))) TrivialTxMeasurePhase2
+  ebCapacityTxMeasure factor _cfg _st =
+    TxMeasure
+      (IgnoringOverflow (ByteSize32 (floor (unboundRational factor * (100 * 1024)))))
+      TrivialTxMeasurePhase2
   mempoolEbReservation _ = id
 
 {-------------------------------------------------------------------------------

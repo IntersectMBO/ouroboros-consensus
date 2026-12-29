@@ -791,8 +791,8 @@ instance Bridge m a => TxLimits (DualBlock m a) where
 
   txEbMeasure _ (TxMeasure p1 p2) = txEbMeasure (Proxy @m) (TxMeasure p1 p2)
 
-  ebCapacityTxMeasure DualLedgerConfig{..} TickedDualLedgerState{..} =
-    ebCapacityTxMeasure dualLedgerConfigMain tickedDualLedgerStateMain
+  ebCapacityTxMeasure scale DualLedgerConfig{..} TickedDualLedgerState{..} =
+    ebCapacityTxMeasure scale dualLedgerConfigMain tickedDualLedgerStateMain
 
   mempoolEbReservation _ eb =
     let TxMeasure a b = mempoolEbReservation (Proxy @m) eb
