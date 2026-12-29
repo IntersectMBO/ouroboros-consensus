@@ -59,11 +59,13 @@ import Data.Sequence.Strict ((|>))
 import qualified Data.Set as Set
 import Data.Word (Word64)
 import Lens.Micro ((%~), (^.))
-import Ouroboros.Consensus.Block (GetHeader (..))
+import Ouroboros.Consensus.Block (GetHeader (..), blockSlot)
 import Ouroboros.Consensus.Cardano.Block (CardanoBlock, pattern BlockDijkstra)
 import Ouroboros.Consensus.Cardano.Condense ()
 import Ouroboros.Consensus.Config (SecurityParam (..))
+import Ouroboros.Consensus.Mempool (TransactionsToForge (..))
 import Ouroboros.Consensus.Node.ProtocolInfo (NumCoreNodes (..))
+import Ouroboros.Consensus.Node.Tracers (TraceForgeEvent (..))
 import Ouroboros.Consensus.NodeId (CoreNodeId (..))
 import Ouroboros.Consensus.Protocol.PBFT (PBftSignatureThreshold (..))
 import Ouroboros.Consensus.Shelley.HFEras ()
@@ -109,7 +111,8 @@ import Test.ThreadNet.Infra.Shelley
   , signTx
   )
 import Test.ThreadNet.Network
-  ( NodeOutput (..)
+  ( NodeEvent (..)
+  , NodeOutput (..)
   , TestNodeInitialization (..)
   )
 import Test.ThreadNet.TxGen.Cardano (CardanoTxGenExtra (..))
@@ -136,7 +139,8 @@ tests =
 --
 -- No node holds enough stake to certify alone, so a certificate on the chain
 -- means votes of several nodes diffused. Every node must end on the same
--- chain, and accept every block of it.
+-- chain, and accept every block of it. Every forged block announces an
+-- endorser block exactly when its leader selected transactions for one.
 propLeiosCertify :: Seed -> Property
 propLeiosCertify seed =
   -- A leader schedule too thin to forge 'minBlocks' leaves too few blocks to
@@ -156,10 +160,23 @@ propLeiosCertify seed =
           & counterexample "no block certifies an endorser block"
       , any (\blk -> certifies blk && announces blk) chain
           & counterexample "no certifying block announces an endorser block"
+          & counterexample
+            ( "transactions that certifying blocks selected for an endorser block: "
+                <> show [length . endorserBlockTxs <$> txs | (blk, txs) <- forged, certifies blk]
+            )
+      , all announcesSelected forged
+          & counterexample
+            ( "forged blocks that announce other than what they selected for an endorser block: "
+                <> show [blockSlot blk | b@(blk, _) <- forged, not (announcesSelected b)]
+            )
       ]
       & counterexample ("transactions per block: " <> show (length . extractTxs <$> chain))
  where
   nodeOutputs = Map.elems (testOutputNodes testOutput)
+
+  forged = concatMap (forgedBlocks . nodeOutputEvents) nodeOutputs
+
+  announcesSelected (blk, txs) = (not . null . endorserBlockTxs <$> txs) == Just (announces blk)
 
   nodeChain = Chain.toOldestFirst . nodeOutputFinalChain
 
@@ -168,6 +185,19 @@ propLeiosCertify seed =
     [] -> []
 
   testOutput = runThreadNet seed (NumCoreNodes 3) (NumSlots 200)
+
+-- | Every block that a node forged, with the transactions that it selected for
+-- the block and for the endorser block it announces.
+forgedBlocks ::
+  [(SlotNo, NodeEvent (CardanoBlock StandardCrypto))] ->
+  [(CardanoBlock StandardCrypto, Maybe (TransactionsToForge (CardanoBlock StandardCrypto)))]
+forgedBlocks = go Map.empty
+ where
+  go _ [] = []
+  go selected ((_, ev) : evs) = case ev of
+    NodeEventForge (TracePreparedTxs slot txs) -> go (Map.insert slot txs selected) evs
+    NodeEventForge (TraceForgedBlock slot _ blk _ _) -> (blk, Map.lookup slot selected) : go selected evs
+    _ -> go selected evs
 
 -- | Whether a Dijkstra block's header announces an endorser block.
 announces :: CardanoBlock StandardCrypto -> Bool
@@ -216,7 +246,7 @@ runThreadNet initSeed numCoreNodes numSlots =
                 -- the run would never be forged.
                 if not (isDijkstraOrLater pparams) || unSlotNo slot > unNumSlots numSlots - 20
                   then pure []
-                  else pure $ constantLoadTxs numCoreNodes slot coreNode utxo
+                  else pure $ constantLoadTxs coreNode utxo
             }
       , version = newestVersion (Proxy @(CardanoBlock StandardCrypto))
       }
@@ -294,28 +324,19 @@ maxLovelaceSupply = 100_000_000_000_000
 isDijkstraOrLater :: forall era. Ledger.Era era => PParams era -> Bool
 isDijkstraOrLater _ = eraProtVerLow @era >= eraProtVerLow @DijkstraEra
 
--- | Every expected block interval, submit more transactions than a ranking
--- block holds, so that the rest is left for an endorser block. The nodes
--- share the load.
+-- | Every slot, top the node's transactions beyond the tip up to about what a
+-- ranking block holds. Together, the nodes leave the rest for an endorser
+-- block, also right after a block that certified one.
 --
--- The generator runs every slot, but the UTxO it sees only changes when a
--- block is adopted, so submitting every slot would only repeat transactions.
+-- The UTxO only changes when a block is adopted, so the mempool rejects most of
+-- these as repeats.
 constantLoadTxs ::
   EraTx era =>
-  NumCoreNodes ->
-  SlotNo ->
   CoreNode StandardCrypto ->
   Map TxIn (TxOut era) ->
   [Tx TopTx era]
-constantLoadTxs (NumCoreNodes n) slot coreNode utxo
-  | unSlotNo slot `mod` expectedBlockInterval == 0 =
-      take (fromIntegral $ txsPerSlot * expectedBlockInterval) $
-        infiniteRespendTxs coreNode utxo
-  | otherwise = []
- where
-  expectedBlockInterval = truncate $ 1 / activeSlotCoeff
-
-  txsPerSlot = 100 `div` n :: Word64
+constantLoadTxs coreNode utxo =
+  take 40 $ infiniteRespendTxs coreNode utxo
 
 -- | An infinite chain of transactions, each spending the output of the one
 -- before, starting from the first output the core node owns. The delegate key
