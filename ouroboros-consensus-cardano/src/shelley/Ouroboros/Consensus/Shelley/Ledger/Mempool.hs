@@ -928,10 +928,8 @@ leiosEndorserBlockCapacity factor st =
           )
     , -- Transactions are charged 'Leios.sizeEndorserBlockReference' for their
       -- reference and nothing else, so the framing 'Leios.encodeEndorserBlock' writes
-      -- ahead of them comes off the capacity here.
-      --
-      -- Nothing checks that an endorser block of this size fits one LeiosFetch
-      -- message. That check must come with the LeiosFetch protocol.
+      -- ahead of them comes off the capacity here. 'Leios.referencesCapacity'
+      -- also caps this at 'Leios.maxEndorserBlockBytesSize'.
       txReferencesSize =
         IgnoringOverflow . ByteSize32 . scale . Leios.referencesCapacity $
           pparams ^. ppMaxEndorserBlockReferencesSizeL

@@ -24,9 +24,11 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosTx (..)
   , TxHash
   , encodeEndorserBlock
+  , encodeEndorserBlockSize
   , endorserBlockFromTxBytes
   , endorserBlockReferences
   , hashLeiosTx
+  , maxEndorserBlockBytesSize
   , mkEndorserBlock
   , referencesCapacity
   , sizeEndorserBlockReference
@@ -36,6 +38,7 @@ import Ouroboros.Consensus.Shelley.Ledger.Mempool (txByteSizeWithOverhead)
 import Test.Cardano.Ledger.Dijkstra.Arbitrary ()
 import Test.Consensus.Shelley.MempoolTx (mkTestShelleyTx)
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertBool, testCase, (@?=))
 import Test.Tasty.QuickCheck
 
 tests :: TestTree
@@ -51,6 +54,9 @@ tests =
     , testProperty
         "referencesCapacity floors at zero instead of wrapping"
         prop_referencesCapacityFloorsAtZero
+    , testCase
+        "a maxEndorserBlockReferencesSize too big clamps to the ceiling, and still never yields an oversized endorser block"
+        maxEndorserBlockReferencesSizeTooBigClamps
     , testProperty
         "the tx size a forged endorser block records does not exceed the tx size the mempool records"
         -- Few runs: the generator of Dijkstra transactions is slow.
@@ -126,11 +132,12 @@ prop_ebFramingBounded =
           (property $ actualSize >= itemsSize && framing <= maxFraming)
 
 -- | The framing 'referencesCapacity' subtracts from a parameter. That amount is
--- monotonic in the parameter, so 'maxBound' gives the most.
+-- monotonic in the parameter up to 'maxEndorserBlockBytesSize', where
+-- 'referencesCapacity' clamps the parameter, so that point gives the most.
 maxFraming :: BytesSize
 maxFraming = capacity - referencesCapacity capacity
  where
-  capacity = maxBound
+  capacity = maxEndorserBlockBytesSize
 
 -- | A @maxEndorserBlockReferencesSize@ at or below the framing yields a zero
 -- references capacity, so nothing fits. It never wraps around to \"no limit\",
@@ -154,6 +161,37 @@ prop_referencesCapacityFloorsAtZero =
       [ (4, chooseEnum (0, maxFraming))
       , (1, chooseEnum (maxFraming + 1, maxBound))
       ]
+
+-- | Any @maxEndorserBlockReferencesSize@ at or above 'maxEndorserBlockBytesSize'
+-- -- however a protocol-parameter update set it -- clamps to the exact same
+-- capacity: 'referencesCapacity' buys no more room past the ceiling no matter
+-- how far past it the parameter goes, so the boundary value is already the
+-- worst case. The densest endorser block that capacity could ever fill -- the
+-- most references, each the cheapest possible size -- still comes in under
+-- the limit.
+--
+-- Mirrors how 'maxTxsPerEndorserBlock' derives the most references
+-- 'maxEndorserBlockBytesSize' admits.
+maxEndorserBlockReferencesSizeTooBigClamps :: Assertion
+maxEndorserBlockReferencesSizeTooBigClamps = do
+  let atCeiling = referencesCapacity maxEndorserBlockBytesSize
+  referencesCapacity (maxEndorserBlockBytesSize + 1) @?= atCeiling
+  referencesCapacity maxBound @?= atCeiling
+
+  let ByteSize32 minItemSize = sizeEndorserBlockReference (ByteSize32 0)
+      numReferences = fromIntegral atCeiling `div` fromIntegral minItemSize :: Int
+  txHashes <- generate (vectorOf numReferences genTxHash)
+  let eb = mkEndorserBlock [(txHash, 0) | txHash <- txHashes]
+      actualSize = encodeEndorserBlockSize eb
+  assertBool
+    ( "capacity: "
+        <> show atCeiling
+        <> ", references: "
+        <> show numReferences
+        <> ", actual size: "
+        <> show actualSize
+    )
+    (actualSize <= maxEndorserBlockBytesSize)
 
 -- | The length of the 'originalBytes' of a Dijkstra transaction
 -- never exceeds its 'txByteSizeWithOverhead', which 'txEbMeasureDijkstra'
