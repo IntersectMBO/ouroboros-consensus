@@ -22,6 +22,7 @@ import Control.Tracer (nullTracer)
 import Data.Containers.NonEmpty (HasNonEmpty (..))
 import Data.Function ((&))
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
@@ -41,6 +42,9 @@ import Ouroboros.Consensus.Storage.PerasCertDB.API
 import Ouroboros.Consensus.Util.IOLike
 import Ouroboros.Consensus.Util.Orphans ()
 import Ouroboros.Consensus.Util.STM
+import System.FS.API (SomeHasFS (..))
+import qualified System.FS.Sim.MockFS as MockFS
+import System.FS.Sim.STM (simHasFS')
 import Test.Ouroboros.Storage.Orphans ()
 import qualified Test.Ouroboros.Storage.PerasCertDB.Model as Model
 import Test.QuickCheck hiding (Some (..))
@@ -48,7 +52,7 @@ import qualified Test.QuickCheck.Monadic as QC
 import Test.QuickCheck.StateModel
 import Test.Tasty
 import Test.Tasty.QuickCheck hiding (Some (..))
-import Test.Util.TestBlock (TestBlock, TestHash (..))
+import Test.Util.TestBlock (CodecConfig (TestBlockCodecConfig), TestBlock, TestHash (..))
 import Test.Util.TestEnv (adjustQuickCheckTests)
 
 tests :: TestTree
@@ -64,14 +68,26 @@ perasTestParams = defaultPerasParams
 prop_qd :: Actions Model -> Property
 prop_qd actions = QC.monadic f $ property () <$ runActions actions
  where
-  f :: StateT (PerasCertDB IO TestBlock) IO Property -> Property
-  f = ioProperty . flip evalStateT (error "unreachable")
+  f :: StateT SUT IO Property -> Property
+  f m = ioProperty $ do
+    -- The file system outlives the database instances of a run, so that
+    -- certificates persisted by one instance are restored by the next one.
+    hasFS <- simHasFS' MockFS.empty
+    evalStateT m SUT{sutHasFS = SomeHasFS hasFS, sutDB = error "unreachable"}
+
+-- | The state of the system under test.
+data SUT = SUT
+  { sutHasFS :: SomeHasFS IO
+  , sutDB :: PerasCertDB IO TestBlock
+  -- ^ Only available when the database is open.
+  }
 
 newtype Model = Model (Model.Model TestBlock) deriving (Show, Generic)
 
 instance StateModel Model where
   data Action Model a where
     OpenDB :: Action Model ()
+    CloseDB :: Action Model ()
     AddCert :: WithArrivalTime (ValidatedPerasCert TestBlock) -> Action Model AddPerasCertResult
     GetWeightSnapshot :: Action Model (PerasWeightSnapshot TestBlock)
     GetLatestCertSeen ::
@@ -85,6 +101,7 @@ instance StateModel Model where
           , (20, pure $ Some GetWeightSnapshot)
           , (10, pure $ Some GetLatestCertSeen)
           , (5, Some . GarbageCollect . SlotNo <$> arbitrary)
+          , (2, pure $ Some CloseDB)
           ]
     | otherwise = pure $ Some OpenDB
    where
@@ -136,6 +153,7 @@ instance StateModel Model where
 
   nextState (Model model) action _ = Model $ case action of
     OpenDB -> Model.openDB model
+    CloseDB -> Model.closeDB model
     AddCert cert -> snd $ Model.addCert model cert
     GetWeightSnapshot -> model
     GetLatestCertSeen -> model
@@ -145,15 +163,20 @@ instance StateModel Model where
     OpenDB -> not model.open
     action ->
       model.open && case action of
-        -- Do not add equivocating certificates.
-        AddCert cert -> all p model.certs
-         where
-          -- We should reject equivocating certificates, that is, certificates
-          -- for the same round but boosting different blocks.
-          -- So we should enforce: round = round' => boostedBlock = boostedBlock'
-          p cert' =
-            getPerasCertRound cert /= getPerasCertRound cert'
-              || getPerasCertPoint cert == getPerasCertPoint cert'
+        -- A certificate for a round that has already been stored must not be
+        -- equivocating, i.e. it must boost the same block, as the Peras
+        -- protocol guarantees that all certificates for a round do so.
+        --
+        -- Moreover, the round must still be in memory: re-adding a
+        -- certificate for a garbage-collected round is not considered, as the
+        -- ChainDB never does so (it ignores certificates boosting blocks older
+        -- than its immutable tip).
+        AddCert cert -> case Map.lookup (getPerasCertRound cert) model.persisted of
+          Nothing -> True
+          Just stored ->
+            model.certs `Model.hasRoundNo` cert
+              && getPerasCertPoint stored == getPerasCertPoint cert
+        CloseDB -> True
         GetWeightSnapshot -> True
         GetLatestCertSeen -> True
         GarbageCollect _slotNo -> True
@@ -164,23 +187,30 @@ deriving stock instance Eq (Action Model a)
 instance HasVariables (Action Model a) where
   getAllVariables _ = mempty
 
-instance RunModel Model (StateT (PerasCertDB IO TestBlock) IO) where
+instance RunModel Model (StateT SUT IO) where
   perform _ action _ = case action of
     OpenDB -> do
-      perasCertDB <- lift $ PerasCertDB.createDB (PerasCertDB.PerasCertDbArgs nullTracer)
-      put perasCertDB
+      hasFS <- gets sutHasFS
+      perasCertDB <-
+        lift $
+          PerasCertDB.createDB $
+            PerasCertDB.PerasCertDbArgs nullTracer TestBlockCodecConfig hasFS
+      modify $ \sut -> sut{sutDB = perasCertDB}
+    -- The database holds no resources, so closing it amounts to forgetting it.
+    CloseDB ->
+      modify $ \sut -> sut{sutDB = error "unreachable"}
     AddCert cert -> do
-      perasCertDB <- get
+      perasCertDB <- gets sutDB
       res <- lift $ join $ atomically $ PerasCertDB.addCert perasCertDB cert
       pure res
     GetWeightSnapshot -> do
-      perasCertDB <- get
+      perasCertDB <- gets sutDB
       lift $ atomically $ forgetFingerprint <$> PerasCertDB.getWeightSnapshot perasCertDB
     GetLatestCertSeen -> do
-      perasCertDB <- get
+      perasCertDB <- gets sutDB
       lift $ atomically $ PerasCertDB.getLatestCertSeen perasCertDB
     GarbageCollect slotNo -> do
-      perasCertDB <- get
+      perasCertDB <- gets sutDB
       lift $ join $ atomically $ PerasCertDB.garbageCollect perasCertDB slotNo
 
   postcondition (Model model, _) (AddCert cert) _ actual = do

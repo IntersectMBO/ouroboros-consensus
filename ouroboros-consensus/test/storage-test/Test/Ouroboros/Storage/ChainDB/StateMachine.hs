@@ -977,7 +977,7 @@ deriving instance (TestConstraints blk, Show1 r) => Show (Model blk m r)
 
 -- | Initial model
 initModel ::
-  HasHeader blk =>
+  (HasHeader blk, Ord (PerasCert blk)) =>
   LoE () ->
   TopLevelConfig blk ->
   ExtLedgerState blk EmptyMK ->

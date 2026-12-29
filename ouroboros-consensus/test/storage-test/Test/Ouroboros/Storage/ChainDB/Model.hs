@@ -443,7 +443,7 @@ roundNoOfLatestCertSeen m =
 -------------------------------------------------------------------------------}
 
 empty ::
-  HasHeader blk =>
+  (HasHeader blk, Ord (PerasCert blk)) =>
   LoE () ->
   ExtLedgerState blk EmptyMK ->
   Model blk
@@ -1252,19 +1252,26 @@ closeDB m@Model{..} =
     { isOpen = False
     , cps = cps{CPS.chainFollowers = Map.empty}
     , iterators = Map.empty
+    , perasCertModel = PerasCertDBModel.closeDB perasCertModel
     }
 
-reopen :: Model blk -> Model blk
-reopen m = m{isOpen = True}
+-- | Reopen the database. The certificates persisted by the PerasCertDB are
+-- restored, including those that had been garbage-collected.
+reopen :: Ord (PerasCert blk) => Model blk -> Model blk
+reopen m = m{isOpen = True, perasCertModel = PerasCertDBModel.openDB (perasCertModel m)}
 
--- TODO: update to account for persisted Peras certificates.
--- see https://github.com/tweag/cardano-peras/issues/122
+-- | Wipe the VolatileDB, and reopen the database.
+--
+-- Only the blocks in the VolatileDB are lost: the PerasCertDB has its own
+-- storage, so its persisted certificates are restored on reopening (see
+-- 'reopen'). The PerasVoteDB is not persisted, so its votes are lost.
 wipeVolatileDB ::
   forall blk.
   ( LedgerSupportsProtocol blk
   , LedgerTablesAreTrivial ExtLedgerState blk
   , BlockSupportsPeras blk
   , StateSupportsPerasEpochContext blk
+  , Ord (PerasCert blk)
   ) =>
   TopLevelConfig blk ->
   Model blk ->
@@ -1275,7 +1282,6 @@ wipeVolatileDB cfg m =
   m' =
     (closeDB m)
       { volatileDbBlocks = Map.empty
-      , perasCertModel = PerasCertDBModel.openDB PerasCertDBModel.initModel
       , perasVoteModel = PerasVoteDBModel.openDB (PerasVoteDBModel.initModel defaultPerasParams)
       , cps = CPS.switchFork newChain (cps m)
       , currentLedger = newLedger
