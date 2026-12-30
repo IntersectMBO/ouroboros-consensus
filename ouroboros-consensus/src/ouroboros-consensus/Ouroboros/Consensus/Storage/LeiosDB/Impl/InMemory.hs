@@ -121,6 +121,7 @@ newLeiosDBInMemoryWith stateVar =
       , -- The in-memory implementation does not track stats.
         leiosDbSampleStats = pure (LeiosDbStats 0 0 0)
       , openReader = openInMemoryReader stateVar
+      , openPooledReader = openInMemoryReader stateVar
       , openWriter = openInMemoryWriter stateVar
       }
 

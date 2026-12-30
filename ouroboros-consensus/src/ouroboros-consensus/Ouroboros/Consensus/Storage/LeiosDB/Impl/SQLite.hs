@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite
@@ -44,6 +45,7 @@ import Control.ResourceRegistry
   )
 import Control.Tracer (Tracer, traceWith)
 import Data.IORef (newIORef, readIORef, writeIORef)
+import qualified Data.Pool as Pool
 import qualified Data.Set as Set
 import qualified Database.SQLite3.Direct as DB
 import qualified GHC.Stack
@@ -91,15 +93,14 @@ newLeiosDBSQLiteFromEnv registry tracer = do
 
 -- | Create a new Leios database using the SQLite implementation.
 --
--- Each call to 'openReader' on the returned handle creates new SQLite
--- connection; readers are not thread-safe and should not be shared across
--- threads. All writers submit to the one write connection created here, on
--- its own worker thread.
+-- 'openReader' opens a dedicated pair of connections. 'openPooledReader'
+-- borrows a pair for each operation, so idle LeiosFetch peers hold none
+-- and serving peers cannot exhaust the readers used by consensus.
+-- All writers submit to the one write connection on its own worker thread.
 --
--- The registry owns the background threads (writer and a thread that samples
--- the database's size) and the promoter's connection: 'closeLeiosDbHandle'
--- stops and closes them in order, and closing the registry releases whatever
--- is still open.
+-- The registry owns the writer and sampler threads, the reader pool and
+-- the promoter's connection. Both 'closeLeiosDbHandle' and registry
+-- cleanup release idle pairs without waiting for outstanding lookups.
 --
 -- Creates both files with their schemas before returning, so call it only
 -- once their directories may be non-empty (after the ChainDB marker check).
@@ -128,10 +129,18 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
       promotedSlotVar
       volLeiosDbPath
       immLeiosDbPath
+  let openConn = do
+        volDb <- openRawConnection volLeiosDbPath
+        immDb <- orCloseOnError volDb $ openRawConnection immLeiosDbPath
+        pure $ mkConn tracer statsVar promotedSlotVar volDb immDb
+  (poolKey, pool) <- allocate registry (\_ -> newReaderPool openConn) Pool.destroyAllResources
   pure
     LeiosDbHandle
-      { closeLeiosDbHandle = close samplerThread promoterKey writeQueue
-      , openReader = implOpenReader statsVar promotedSlotVar
+      { closeLeiosDbHandle = close poolKey samplerThread promoterKey writeQueue
+      , openReader = do
+          conn <- openConn
+          pure $ mkReader (closeConn conn) ($ conn)
+      , openPooledReader = pure $ mkReader (pure ()) (Pool.withResource pool)
       , openWriter = implOpenWriter writeQueue
       , garbageCollect = sqlGarbageCollect writeQueue
       , leiosDbPromoteToImmutable = sqlPromoteToImmutable tracer statsVar promoterVar promotedSlotVar
@@ -139,8 +148,9 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
       , leiosDbSampleStats = readTVarIO statsVar
       }
  where
-  close :: Thread IO () -> ResourceKey IO -> WriteQueue -> IO ()
-  close samplerThread promoterKey writeQueue = do
+  close :: ResourceKey IO -> Thread IO () -> ResourceKey IO -> WriteQueue -> IO ()
+  close poolKey samplerThread promoterKey writeQueue = do
+    _ <- release poolKey
     -- The sampler holds no connection -- it only reads counters -- so
     -- cancelling it is safe at any point.
     cancelThread samplerThread
@@ -160,19 +170,16 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
       Left (_writerGone :: LeiosDbException) -> pure ()
       Right promise -> await promise
 
-  implOpenReader statsVar promotedSlotVar = do
-    volDb <- openRawConnection volLeiosDbPath
-    immDb <- orCloseOnError volDb $ openRawConnection immLeiosDbPath
-    let conn = mkConn tracer statsVar promotedSlotVar volDb immDb
-    pure
-      LeiosDbReader
-        { closeReader = closeConn conn
-        , scanCompleteEbClosuresNotOlderThanSlot = sqlScanCompleteEbPointsSince conn
-        , lookupEbBody = sqlLookupEbBody conn
-        , batchRetrieveTxs = sqlBatchRetrieveTxs conn
-        , lookupEbClosure = sqlLookupEbClosure conn
-        , isImmutable = sqlIsImmutable conn
-        }
+  mkReader :: IO () -> (forall a. (Conn -> IO a) -> IO a) -> LeiosDbReader IO
+  mkReader closeAction withConn =
+    LeiosDbReader
+      { closeReader = closeAction
+      , scanCompleteEbClosuresNotOlderThanSlot = \slot -> withConn (`sqlScanCompleteEbPointsSince` slot)
+      , lookupEbBody = \point -> withConn (`sqlLookupEbBody` point)
+      , batchRetrieveTxs = \point offsets -> withConn $ \conn -> sqlBatchRetrieveTxs conn point offsets
+      , lookupEbClosure = \point -> withConn (`sqlLookupEbClosure` point)
+      , isImmutable = \point -> withConn (`sqlIsImmutable` point)
+      }
 
   implOpenWriter writeQueue =
     pure
@@ -183,9 +190,8 @@ newLeiosDBSQLite registry tracer volLeiosDbPath immLeiosDbPath = do
         , writeTxs = \point txs -> submitJob writeQueue (WriteTxs point txs)
         }
 
--- | 'newLeiosDBSQLite' bracketed with its 'closeLeiosDbHandle': on release
--- every pending write has landed, the background threads are gone and the
--- connections are closed, so e.g. the database files can be deleted.
+-- | 'newLeiosDBSQLite' bracketed with 'closeLeiosDbHandle'. Finish using
+-- all readers and writers within the scope of the callback.
 withLeiosDBSQLite ::
   Tracer IO TraceLeiosDb -> FilePath -> FilePath -> (LeiosDbHandle IO -> IO a) -> IO a
 withLeiosDBSQLite tracer volLeiosDbPath immLeiosDbPath k =

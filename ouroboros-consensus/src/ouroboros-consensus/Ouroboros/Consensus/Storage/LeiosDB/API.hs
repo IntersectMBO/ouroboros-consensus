@@ -14,6 +14,7 @@ module Ouroboros.Consensus.Storage.LeiosDB.API
   , lookupEndorserBlock
   , withReader
   , allocateReader
+  , allocatePooledReader
 
     -- * Writing
   , LeiosDbWriter (..)
@@ -48,11 +49,14 @@ import Ouroboros.Consensus.Util.IOLike (IOLike, MonadThrow, NoThunks (..), brack
 -- | The Leios database. Hands out readers and writers.
 data LeiosDbHandle m = LeiosDbHandle
   { closeLeiosDbHandle :: m ()
-  -- ^ Close the database: flush what is in flight, stop whatever it runs
-  -- behind the scenes, release its connections. Readers and writers handed
-  -- out earlier are not usable afterwards.
+  -- ^ Flush pending writes and release the database's resources. Finish
+  -- using all readers and writers before closing the handle.
   , openReader :: HasCallStack => m (LeiosDbReader m)
-  -- ^ Get a new reader. No interaction between readers or writers.
+  -- ^ Get a dedicated reader. Independent of the pool used by LeiosFetch.
+  , openPooledReader :: HasCallStack => m (LeiosDbReader m)
+  -- ^ Get a reader for a LeiosFetch server. In SQLite each operation borrows
+  -- a pair of connections from the handle's bounded pool, waiting if all are
+  -- in use. Keeping the reader between requests holds no connection.
   , openWriter :: HasCallStack => m (LeiosDbWriter m)
   -- ^ Get a new writer. All writes of all writers are serialised.
   , garbageCollect :: HasCallStack => m ()
@@ -209,6 +213,10 @@ withWriter db = bracket (openWriter db) closeWriter
 
 allocateReader :: IOLike m => ResourceRegistry m -> LeiosDbHandle m -> m (LeiosDbReader m)
 allocateReader registry db = snd <$> allocate registry (\_ -> openReader db) closeReader
+
+-- | Like 'allocateReader', but use 'openPooledReader' for LeiosFetch.
+allocatePooledReader :: IOLike m => ResourceRegistry m -> LeiosDbHandle m -> m (LeiosDbReader m)
+allocatePooledReader registry db = snd <$> allocate registry (\_ -> openPooledReader db) closeReader
 
 allocateWriter :: IOLike m => ResourceRegistry m -> LeiosDbHandle m -> m (LeiosDbWriter m)
 allocateWriter registry db = snd <$> allocate registry (\_ -> openWriter db) closeWriter

@@ -11,18 +11,23 @@ module Test.Ouroboros.Storage.LeiosDB (tests) where
 
 import Cardano.Crypto.Hash (Hash (UnsafeHash), hashToStringAsHex)
 import Cardano.Slotting.Slot (SlotNo (..))
+import Control.Concurrent (getNumCapabilities)
+import Control.Concurrent.Async (cancel, mapConcurrently_, withAsync)
 import Control.Concurrent.Class.MonadSTM.Strict (atomically, newTVarIO, writeTVar)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.DeepSeq (force)
 import Control.Exception (bracket, try)
-import Control.Monad (forM, forM_, replicateM, void)
+import Control.Monad (forM, forM_, replicateM, replicateM_, void, when)
 import Control.Monad.Class.MonadTime.SI (diffTime, getMonotonicTime)
 import Control.Tracer (nullTracer)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Short as SBS
 import Data.Function ((&))
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
+import qualified Data.Pool as Pool
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import Data.Time.Clock (DiffTime)
@@ -54,17 +59,21 @@ import Ouroboros.Consensus.Storage.LeiosDB
   , withReader
   , withWriter
   )
-import Ouroboros.Consensus.Storage.LeiosDB.Exception (LeiosDbException)
+import Ouroboros.Consensus.Storage.LeiosDB.Exception (LeiosDbException, throwLeiosDbException)
 import Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Connection
-  ( closeChecked
+  ( Conn
+  , closeChecked
   , mkConn
+  , newReaderPool
   , openRawConnection
+  , readerPoolSizeFor
   )
 import Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Maintenance
   ( deleteEbsFrom
   , gcBatchSize
   , initialStats
   )
+import Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Primitives (orCloseOnError)
 import Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Read (lookupBlob, readPartition)
 import Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Tooling (withExistingLeiosDbFile)
 import System.Directory (doesFileExist, removeDirectoryRecursive)
@@ -89,7 +98,7 @@ import Test.QuickCheck
   , vector
   , (===)
   )
-import Test.Tasty (TestTree, testGroup)
+import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 
@@ -119,6 +128,18 @@ tests =
              [ testCase "a read a promotion overtook reads the immutable partition" $
                  withFreshSQLiteFile test_readOvertakenByCollection
              ]
+         , localOption (mkTimeout 10_000_000) $
+             testGroup
+               "reader pool (SQLite)"
+               [ testCase "one slot per capability through four, then one per additional pair" $
+                   map readerPoolSizeFor [1 .. 8] @?= [1, 2, 3, 4, 4, 5, 5, 6]
+               , testCase "the pool reaches its limit of 16 slots at 28 capabilities" $
+                   map readerPoolSizeFor [27, 28, 29, 30, 128] @?= [15, 16, 16, 16, 16]
+               , testCase "peers read bodies and transactions before and after promotion" $
+                   withFreshSQLiteDb test_pooledReaders
+               , testCase "reuses connections and recovers capacity after failed opens and cancellation" $
+                   withTestConnections test_poolCapacity
+               ]
          , testGroup
              "promotion (SQLite)"
              [ testCase "promotes an EB again after a crash lost the volatile txs that completed it" $
@@ -845,6 +866,65 @@ test_readOvertakenByCollection volDbPath immDbPath db = do
             atomically $ writeTVar promotedSlotVar 6
             lookupBlob readDb point
       readPartition conn point overtaken >>= (@?= Just (endorserBlockBytes eb))
+
+-- | Keep many readers open concurrently, as the servers do.
+-- The same readers must follow the promoted slot after GC removes the row.
+test_pooledReaders :: LeiosDbHandle IO -> IO ()
+test_pooledReaders db = do
+  let eb = mkTestEb 3
+      point = mkTestPoint 5 1
+      serve reader = do
+        lookupEbBody reader point >>= (@?= Just (serialiseEndorserBlock eb))
+        batchRetrieveTxs reader point (Set.fromList [0, 2])
+          >>= (@?= Map.fromList [(i, txBytesFor eb i) | i <- [0, 2]])
+  withRW db $ \con -> writeWholeEb con [point] eb
+  bracket (replicateM 100 (openPooledReader db)) (mapM_ closeReader) $ \readers -> do
+    mapConcurrently_ serve readers
+    leiosDbPromoteToImmutable db 6 [point]
+    garbageCollect db
+    mapConcurrently_ serve readers
+
+-- | Supply real connections so the pool owns the same cleanup as in the node.
+withTestConnections :: (IO Conn -> IO ()) -> IO ()
+withTestConnections k = withFreshSQLiteFile $ \volPath immPath _ -> do
+  stats <- newTVarIO =<< initialStats volPath immPath
+  promoted <- newTVarIO 0
+  k $ do
+    vol <- openRawConnection volPath
+    imm <- orCloseOnError vol $ openRawConnection immPath
+    pure $ mkConn nullTracer stats promoted vol imm
+
+test_poolCapacity :: IO Conn -> IO ()
+test_poolCapacity open = do
+  attempts <- newIORef (0 :: Int)
+  let acquire = do
+        modifyIORef' attempts (+ 1)
+        n <- readIORef attempts
+        when (n == 1) $ throwLeiosDbException "failed to open"
+        open
+  bracket (newReaderPool acquire) Pool.destroyAllResources $ \pool -> do
+    size <- readerPoolSizeFor <$> getNumCapabilities
+    let borrow = Pool.withResource pool (const (pure ()))
+        -- Hold every slot while checking the limit.
+        fill 0 = Pool.tryWithResource pool (const (pure ())) >>= (@?= Nothing)
+        fill n = Pool.withResource pool $ \_ -> fill (n - 1)
+    assertPoolFailure borrow
+    replicateM_ 100 borrow
+    readIORef attempts >>= (@?= 2)
+    -- Cancel the borrower while it has the one open pair.
+    started <- newEmptyMVar
+    block <- newEmptyMVar
+    let hold = Pool.withResource pool $ \_ -> putMVar started () >> takeMVar block
+    withAsync hold $ \worker -> takeMVar started >> cancel worker
+    -- Neither failure cost a slot. The cancelled pair was discarded.
+    fill size
+    readIORef attempts >>= (@?= 2 + size)
+
+assertPoolFailure :: IO () -> Assertion
+assertPoolFailure action =
+  (try action :: IO (Either LeiosDbException ())) >>= \case
+    Left _ -> pure ()
+    Right () -> assertFailure "unexpectedly acquired a pooled connection"
 
 -- | Whether the reader sees the EB's whole closure.
 holdsClosure :: RW -> LeiosPoint -> IO Bool

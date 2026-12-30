@@ -450,6 +450,7 @@ library
     quiet ^>=0.2,
     random,
     rawlock ^>=0.1.1,
+    resource-pool ^>=0.5,
     resource-registry ^>=0.4,
     semialign >=1.1,
     serialise ^>=0.2,
@@ -1057,6 +1058,7 @@ test-suite leios-storage-test
     Test.Ouroboros.Storage.LeiosDB
 
   build-depends:
+    async,
     base,
     bytestring,
     cardano-crypto-class,
@@ -1069,6 +1071,7 @@ test-suite leios-storage-test
     io-classes:{si-timers, strict-stm},
     ouroboros-consensus,
     QuickCheck,
+    resource-pool,
     tasty,
     tasty-hunit,
     tasty-quickcheck,

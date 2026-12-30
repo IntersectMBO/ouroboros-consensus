@@ -8,6 +8,46 @@ Its SQLite backend keeps them in two files, called partitions:
 
 The EBs and their closures are copied from the volatile to the immutable partition when the blocks certifying them become older than [`k`](../references/glossary.md#security-parameter) (the Praos security parameter). See also the [ImmutableDB](../references/glossary.md#chaindb) glossary entry.
 
+## LeiosFetch readers
+
+Each LeiosFetch server opens its own reader for the session because the `LeiosDbReader` API forbids concurrent use of a reader.
+The server borrows SQLite connections only while reading an EB body or a batch of transactions.
+The SQLite backend opens pairs of connections on demand, one connection per partition.
+All LeiosFetch servers using the same LeiosDB handle share a pool.
+We use the default single stripe in `resource-pool` so any server can borrow any idle pair.
+Borrowing both connections lets a lookup retry a volatile miss in the immutable partition if promotion overtakes it.
+The server returns the pair before sending the reply, so a slow peer cannot hold it while waiting on the network.
+
+### Safe reuse across threads
+
+Different server threads can use the same SQLite connection pair in succession. Safe reuse depends on three guarantees.
+
+1. **Exclusive checkout.** `Data.Pool.withResource` gives one lookup exclusive use of the pair for the entire operation. This prevents another lookup from interleaving SQL statements with an open transaction.
+2. **Complete reads.** The `direct-sqlite` functions `columnBlob` and `blobRead` already return `ByteString`s backed by Haskell-managed memory. The bytes remain valid after the pair returns to the pool, so pooling requires no extra copy. The reader finalizes its statements, closes its blob handles and commits each read transaction before returning successfully. The `LeiosDbReader` API exposes no transaction or cursor to the caller.
+3. **Failure isolation.** If an exception escapes a lookup while it holds a pair, the pool discards both connections and frees the slot. This covers cancellation and failures of `COMMIT` or `ROLLBACK`, so the next borrower cannot inherit an unfinished transaction. The pool opens a replacement pair on demand.
+
+### Pool size
+
+LeiosDB sets the pool limit when the database opens, allowing one pair for each of the first four RTS capabilities and one more for every two additional capabilities.
+For example, `-N4` allows four pairs and `-N8` allows six.
+At `-N28` and above, the limit stays at 16 pairs (32 SQLite connections) to bound the pool's file descriptor and page cache costs even on large nodes.
+
+- Each connection typically uses one file descriptor for the database and one for its write-ahead log (WAL). That gives a budget of about 64 additional file descriptors for the pool.
+- Each connection has a private page cache. SQLite's [default suggested cache limit](https://www.sqlite.org/pragma.html#pragma_cache_size) of 2,000 KiB per connection gives a total of 62.5 MiB across 32 connections. SQLite allocates cache pages on demand. Other SQLite memory use is outside this budget.
+
+When all pairs are busy and the pool has reached its limit, further LeiosFetch lookups wait.
+Chain selection, voting, forging and local ChainSync use dedicated readers and never wait for a pair from this pool.
+
+### Idle connections and shutdown
+
+Pairs become eligible for cleanup after five minutes of inactivity.
+This lets servers reuse connections across gaps between EBs while freeing descriptors and page caches on nodes that rarely serve peers.
+
+Callers should finish using readers and writers before closing LeiosDB.
+Closing the handle or releasing its resource registry calls `destroyAllResources`, which closes idle pairs on a best-effort basis and ignores synchronous close errors.
+It neither waits for active lookups nor prevents further checkouts.
+A pair returned after cleanup is subject to the usual idle timeout.
+
 ## Database schema
 
 Both partitions have one table, `ebs`, with one row for each pair of slot and EB hash that an announcement named.

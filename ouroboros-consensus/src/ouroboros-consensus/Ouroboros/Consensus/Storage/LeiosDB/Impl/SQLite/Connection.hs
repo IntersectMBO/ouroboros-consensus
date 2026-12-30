@@ -16,16 +16,20 @@ module Ouroboros.Consensus.Storage.LeiosDB.Impl.SQLite.Connection
   , Conn (..)
   , mkConn
   , closeConn
+  , newReaderPool
+  , readerPoolSizeFor
   , dbWithWriteTransaction
   ) where
 
 import Cardano.Slotting.Slot (SlotNo)
+import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Class.MonadSTM.Strict (StrictTVar)
-import Control.Exception (throwIO)
+import Control.Exception (finally, throwIO)
 import Control.Monad (void)
 import Control.Monad.Class.MonadThrow (bracket)
 import Control.Tracer (Tracer)
 import Data.Foldable (traverse_)
+import qualified Data.Pool as Pool
 import Data.String (fromString)
 import Database.SQLite3
   ( SQLOpenFlag (..)
@@ -163,9 +167,24 @@ mkConn tracer statsVar promotedSlotVar volDb immDb =
 
 -- | Close both connections of a 'Conn'.
 closeConn :: Conn -> IO ()
-closeConn conn = do
-  closeChecked (conImmDb conn)
-  closeChecked (conVolDb conn)
+closeConn conn =
+  closeChecked (conImmDb conn) `finally` closeChecked (conVolDb conn)
+
+-- | Keep the default single stripe so any LeiosFetch server can borrow
+-- any idle pair. Keep pairs across short gaps between EBs, then release
+-- their descriptors and page caches after five minutes of inactivity.
+newReaderPool :: IO Conn -> IO (Pool.Pool Conn)
+newReaderPool openConn = do
+  size <- readerPoolSizeFor <$> getNumCapabilities
+  Pool.newPool $ Pool.defaultPoolConfig openConn closeConn (5 * 60) size
+
+-- | Allow one lookup per capability for the first four, then one per
+-- additional pair of capabilities. Cap descriptor and page cache costs
+-- on large nodes. Each slot holds one connection per partition.
+readerPoolSizeFor :: Int -> Int
+readerPoolSizeFor caps
+  | caps <= 4 = caps
+  | otherwise = min 16 (4 + (caps - 4) `div` 2)
 
 -- | @sqlite3_close@ refuses -- and would silently leak the connection -- if
 -- statements are still open; a caller that failed to finalize must hear it.

@@ -1533,9 +1533,12 @@ mkApps kernel rng Tracers{..} mkCodecs ByteLimits{..} chainSyncTimeouts lopBucke
     ResponderContext{rcConnectionId = them}
     channel = do
       labelThisThread "LeiosFetchServer"
-      -- A reader of its own, since one must not be shared across threads.
+      -- Each server needs its own reader. The 'LeiosDbReader' API forbids
+      -- concurrent use of a reader. The servers share a pool, but each
+      -- lookup borrows a connection pair exclusively and returns it before
+      -- the server waits on the peer.
       bracket
-        (catchAndRethrow tracer TraceLeiosFetchServerOpenReaderDbFailure (openReader getLeiosDB))
+        (catchAndRethrow tracer TraceLeiosFetchServerOpenReaderDbFailure (openPooledReader getLeiosDB))
         closeReader
         $ \reader ->
           runPeerWithLimits

@@ -89,6 +89,7 @@ import Ouroboros.Consensus.Storage.LeiosDB
   , LeiosDbReader (..)
   , LeiosDbWriter (..)
   , Promise (..)
+  , allocatePooledReader
   , allocateReader
   , newLeiosDBSQLite
   , withWriter
@@ -440,7 +441,7 @@ setupBenchEnv registry tmpDir = do
   putStrLn "done"
   BenchEnv db
     <$> allocateReader registry db
-    <*> replicateM numDownstreamPeers (allocateReader registry db)
+    <*> replicateM numDownstreamPeers (allocatePooledReader registry db)
     <*> allocateReader registry db
  where
   progressStep = max 1 (numVolatileEbs `div` 10)
