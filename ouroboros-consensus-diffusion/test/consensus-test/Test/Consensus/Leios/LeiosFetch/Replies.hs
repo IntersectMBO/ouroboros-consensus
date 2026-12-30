@@ -99,6 +99,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , fetchArrivalExtra
   , fetchArrivalGood
   )
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (minLeiosTxBytesSize)
 import Ouroboros.Consensus.Storage.LeiosDB
   ( LeiosDbHandle (..)
   , newLeiosDBInMemory
@@ -156,6 +157,9 @@ tests =
         "the client accepts a body referencing a transaction exactly at the size bound"
         test_txAtBound
     , testCase
+        "the client rejects a body referencing a transaction smaller than any valid one"
+        test_txTooSmall
+    , testCase
         "the client disconnects a peer whose body has the requested hash but does not decode, without writing it"
         test_undecodable
     , testCase "the client disconnects a peer that sends fewer transactions than requested" $
@@ -212,9 +216,17 @@ fixture = (MkLeiosPoint (SlotNo 5) (endorserBlockHash eb), eb, toList fixtureTxs
  where
   eb = endorserBlockFromTxBytes (fmap leiosTxBytes fixtureTxs)
 
--- | The 'fixture''s transactions.
+-- | The 'fixture''s transactions: the first exactly at the least declared
+-- size the client accepts ('minLeiosTxBytesSize'), the second one byte past
+-- it, so their sizes differ.
 fixtureTxs :: NonEmpty LeiosTx
-fixtureTxs = MkLeiosTx (BS8.pack "tx zero") :| [MkLeiosTx (BS8.pack "tx one")]
+fixtureTxs = padTx 0 "tx zero" :| [padTx 1 "tx one"]
+
+-- | A transaction of 'minLeiosTxBytesSize' plus the given bytes: the label,
+-- padded.
+padTx :: Int -> String -> LeiosTx
+padTx extra label =
+  MkLeiosTx $ BS8.pack $ take (fromIntegral minLeiosTxBytesSize + extra) $ label <> repeat '.'
 
 peer :: Int
 peer = 0
@@ -384,10 +396,15 @@ closureRequest ctx point = do
 -- out. Its third transaction is too big to share their job.
 test_wrongSizedTxs :: Assertion
 test_wrongSizedTxs = do
-  let tx0 = MkLeiosTx (BS8.pack "tx zero")
-      tx1 = MkLeiosTx (BS8.pack "tx one")
+  let tx0 = padTx 0 "tx zero"
+      tx1 = padTx 1 "tx one"
       tx2 = MkLeiosTx (BS8.replicate (64 * 1024) 'x')
-      eb = mkEndorserBlock [(hashLeiosTx tx0, 6), (hashLeiosTx tx1, 7), (hashLeiosTx tx2, 64 * 1024)]
+      eb =
+        mkEndorserBlock
+          [ (hashLeiosTx tx0, minLeiosTxBytesSize + 1)
+          , (hashLeiosTx tx1, minLeiosTxBytesSize)
+          , (hashLeiosTx tx2, 64 * 1024)
+          ]
       point = MkLeiosPoint (SlotNo 5) (endorserBlockHash eb)
   (ctx, notes) <- newContextAt point (pure ())
   processLeiosBlock
@@ -639,6 +656,34 @@ test_txAtBound = do
   awaitNotes notes 1 >>= (@?= [AcquiredBody point])
   void $ closureRequest ctx point
 
+-- | The client rejects a body declaring a transaction smaller than any valid
+-- one, before writing or caching it.
+test_txTooSmall :: Assertion
+test_txTooSmall = do
+  let smallest = minLeiosTxBytesSize - 1
+      eb = mkEndorserBlock [(hashLeiosTx (padTx 0 "tx zero"), smallest)]
+      point = MkLeiosPoint (SlotNo 5) (endorserBlockHash eb)
+  (ctx, notes) <- newContextAt point (pure ())
+  result <-
+    try $
+      processLeiosBlock
+        ctx
+          { lfcTxCache =
+              (lfcTxCache ctx){insertBody = \_ _ -> error "cached an invalid body"}
+          , lfcWriter =
+              (lfcWriter ctx){writeEbBody = \_ _ _ _ -> error "wrote an invalid body"}
+          }
+        peer
+        (MkLeiosBlockRequest point (encodeEndorserBlockSize eb) maxBound)
+        (serialiseEndorserBlock eb)
+  case result of
+    Left (ExnLeiosTxDefinitelyTooSmall p actual least) ->
+      (p, actual, least) @?= (point, fromIntegral smallest, fromIntegral minLeiosTxBytesSize)
+    Left exn -> assertFailure $ "unexpected exception: " <> show exn
+    Right () -> assertFailure "the client took a body referencing a too-small transaction"
+  readTVarIO notes >>= (@?= [])
+  readMVar (lfcOutstanding ctx) >>= assertNoJobLeft point
+
 test_undecodable :: Assertion
 test_undecodable = do
   let bytes = Serialised (BSL8.pack "not an endorser block")
@@ -677,7 +722,7 @@ test_jobBytesSizeMismatch = do
 test_jobCommitmentMismatch :: Assertion
 test_jobCommitmentMismatch = do
   let (point, _eb, txs) = fixture
-  replyToClosure (take 1 txs <> [MkLeiosTx (BS8.pack "tx onf")]) >>= \case
+  replyToClosure (take 1 txs <> [padTx 1 "tx onf"]) >>= \case
     Left (ExnLeiosBlockTxsJobMismatch p _job JobCommitmentMismatch) -> p @?= point
     Left exn -> assertFailure $ "unexpected exception: " <> show exn
     Right () -> assertFailure "the client took transactions other than the endorser block's"
@@ -840,8 +885,8 @@ test_txsForPrunedPoint = do
 sharing :: (LeiosPoint, EndorserBlock, LeiosTx, LeiosTx)
 sharing = (MkLeiosPoint (SlotNo 6) (endorserBlockHash eb), eb, shared, own)
  where
-  shared = MkLeiosTx (BS8.pack "tx one")
-  own = MkLeiosTx (BS8.pack "tx two")
+  shared = padTx 1 "tx one"
+  own = padTx 0 "tx two"
   eb = endorserBlockFromTxBytes (fmap leiosTxBytes (shared :| [own]))
 
 -- | The client acquires the 'fixture''s closure, then this runs, then the

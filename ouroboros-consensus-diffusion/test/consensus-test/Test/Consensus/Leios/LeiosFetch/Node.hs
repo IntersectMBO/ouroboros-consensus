@@ -46,7 +46,7 @@ import Data.Maybe.Strict (StrictMaybe (SNothing))
 import Data.Proxy (Proxy (..))
 import Data.Time (NominalDiffTime, addUTCTime)
 import qualified Data.Vector.Strict as V
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Network.TypedProtocol.Codec (PeerRole (..))
 import Network.TypedProtocol.Core (IsPipelined (..), ReflRelativeAgency (..))
 import Network.TypedProtocol.Peer (Peer (..))
@@ -812,11 +812,16 @@ expectedBounded eb
       ([], Just (show (ExnLeiosBlockTooBig point bodySize maxEbBodySize)))
   | closureSize > fromIntegral maxEbBodySize =
       ([], Just (show (ExnLeiosClosureTooBig point closureSize (fromIntegral maxEbBodySize))))
+  | smallestRef < fromIntegral minLeiosTxBytesSize =
+      ( []
+      , Just (show (ExnLeiosTxDefinitelyTooSmall point smallestRef (fromIntegral minLeiosTxBytesSize)))
+      )
   | otherwise = ([AcquiredBody point, AcquiredClosure point], Nothing)
  where
   point = evenEbPoint eb
   bodySize = encodeEndorserBlockSize eb
   closureSize = sum [fromIntegral size | (_txHash, size) <- endorserBlockReferences eb]
+  smallestRef = minimum [fromIntegral size :: Word64 | (_txHash, size) <- endorserBlockReferences eb]
 
 -- | A peer announces the endorser block, offers its body and its closure,
 -- offering the body at its size or the most the ledger admits, whichever is
@@ -1010,9 +1015,10 @@ sharedTx = MkLeiosTx (BS.replicate 50 4)
 honestEb :: EndorserBlock
 honestEb = mkEndorserBlock [(hashLeiosTx sharedTx, 50)]
 
--- | Names 'sharedTx' at one byte.
+-- | Names 'sharedTx' at a wrong size: the least the client admits, so the lie
+-- passes admission but fails the fill.
 lyingEb :: EndorserBlock
-lyingEb = mkEndorserBlock [(hashLeiosTx sharedTx, 1)]
+lyingEb = mkEndorserBlock [(hashLeiosTx sharedTx, minLeiosTxBytesSize)]
 
 -- | What the node relays of 'honestEb': its announcement, and offers of its body
 -- and its closure.

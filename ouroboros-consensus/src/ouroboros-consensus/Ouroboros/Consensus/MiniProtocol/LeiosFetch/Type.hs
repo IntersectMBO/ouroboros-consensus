@@ -21,6 +21,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   , codecLeiosFetch
   , codecLeiosFetchId
   , maxLeiosTxsRequestBytesSize
+  , minLeiosTxBytesSize
   , timeLimitsLeiosFetch
 
     -- * Txs bitmap
@@ -217,6 +218,14 @@ deriving instance
 -- Its value is a design choice; no protocol parameter bounds it.
 maxLeiosTxsRequestBytesSize :: Word32
 maxLeiosTxsRequestBytesSize = 500 * 1000
+
+-- | The fewest bytes a valid transaction can serialize to: it spends at least
+-- one input, so it takes at least 47 bytes. An endorser block that declares a
+-- smaller transaction references one that must fail validation, so honest
+-- voters can never certify it, and the client refuses to fetch its closure
+-- (see @ExnLeiosTxDefinitelyTooSmall@).
+minLeiosTxBytesSize :: Word32
+minLeiosTxBytesSize = 47
 
 -- | The limits assume that peers write the parts of a message that are not
 -- hashed, such as the framing around its payloads, in tight CBOR: each
