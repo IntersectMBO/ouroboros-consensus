@@ -274,6 +274,8 @@ mkTestGroups impl =
           withFreshDb impl test_completion
       , testCase "a tx whose bytes are zeroes counts once written" $
           withFreshDb impl test_completionZeroTx
+      , testCase "a tx declared at size zero with empty bytes counts once written" $
+          withFreshDb impl test_completionEmptyTx
       , testCase "a scan finds each point of an EB whose closure is complete" $
           withFreshDb impl test_multipleSlotsSameHash
       , testCase "a scan finds a point written after another completed, once complete itself" $
@@ -530,6 +532,23 @@ test_completionZeroTx db = do
     rwInsertTxs con point [(0, zero)]
     rwScanComplete con 0 >>= (@?= [point])
     rwLookupEbClosure con point >>= (@?= Just [zero])
+
+-- | A tx the body declares at size zero, with empty bytes, as the CDDL
+-- permits. Writing its (empty) bytes must complete the closure, and reads
+-- must report the tx as present rather than missing: again its marker, not
+-- its bytes, tells.
+test_completionEmptyTx :: LeiosDbHandle IO -> IO ()
+test_completionEmptyTx db = do
+  let point = mkTestPoint (SlotNo 1) 1
+      eb = mkEndorserBlock [(hashLeiosTx (MkLeiosTx BS.empty), 0)]
+  withRW db $ \con -> do
+    rwInsertEbBody con point eb
+    rwScanComplete con 0 >>= (@?= [])
+    rwLookupEbClosure con point >>= (@?= Nothing)
+    rwInsertTxs con point [(0, BS.empty)]
+    rwScanComplete con 0 >>= (@?= [point])
+    rwLookupEbClosure con point >>= (@?= Just [BS.empty])
+    rwBatchRetrieveTxs con point [0] >>= (@?= Map.singleton 0 BS.empty)
 
 -- | The same EB content can be announced at several slots; the DB keeps each
 -- 'LeiosPoint' on its own, and the scan finds each whose closure is complete.
