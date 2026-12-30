@@ -207,10 +207,10 @@ import Test.Tasty.QuickCheck
   , suchThat
   , tabulate
   , testProperty
-  , withNumTests
   , (===)
   )
 import Test.Util.ChainDB (emptyNodeDBs)
+import Test.Util.QuickCheck (withNumTests)
 
 tests :: TestTree
 tests =
