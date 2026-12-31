@@ -17,7 +17,12 @@
 --
 -- * __Serve__: once fetched, every downstream peer reads the body with
 --   'lookupEbBody', then the Txs in 'batchRetrieveTxs' chunks like the fetched
---   ones, in its own random order.
+--   ones, in its own random order. Serve starts at fetch completion. Split
+--   it into the time until we enqueue for this peer, time still serving
+--   earlier EBs, time from then until the peer starts this EB, and time
+--   serving this EB (including pool checkout). There is no network I/O.
+--   Fanout ends just before 'writeChan', so dispatch can include the
+--   enqueue itself as well as the time until the peer runs.
 --
 -- * __Apply read__: once served, one 'lookupEbClosure'.
 --
@@ -56,7 +61,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.QSemN (newQSemN, signalQSemN, waitQSemN)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (forM, forM_, forever, replicateM, void, when)
+import Control.Monad (forM, forM_, forever, replicateM, unless, void, when)
 import Control.Monad.Class.MonadTime.SI (Time, addTime, diffTime, getMonotonicTime)
 import Control.Monad.Class.MonadTimer.SI (threadDelay)
 import Control.ResourceRegistry (ResourceRegistry, withRegistry)
@@ -69,7 +74,7 @@ import Data.Functor ((<&>))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (sort, sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (catMaybes, isNothing)
 import qualified Data.Set as Set
 import Data.Time.Clock (DiffTime)
 import GHC.RTS.Flags (GCFlags (..), getGCFlags)
@@ -223,6 +228,10 @@ data Metric
   | FetchBody
   | FetchTxs
   | ServeTotal
+  | ServeFanout
+  | ServeBacklog
+  | ServeDispatch
+  | ServeActive
   | ServeBody
   | ServeTxs
   | VoteRead
@@ -249,11 +258,22 @@ runBench mLoad BenchEnv{beDb, beVoter, bePeers, beApplier} = do
     async $ withWriter beDb $ \w -> drainWith q $ \(point, batch, done) -> do
       writeChunk w point batch
       putMVar done ()
-  voter <- async $ drainWith voteQ $ \(point, eb, _, onDone) ->
+  voter <- async $ drainWith voteQ $ \(point, eb, _, _, onDone) ->
     closureRead beVoter point eb VoteRead record missing >> onDone
   peers <- forM (zip3 [1 ..] bePeers peerQs) $ \(seed, r, q) ->
-    async $ drainWith q $ \(point, eb, completed, onDone) ->
-      servePeer seed r point eb completed record missing >> onDone
+    async $ do
+      -- Keep samples local to the peer. Updating a common IORef between
+      -- requests makes the measurement itself a source of contention.
+      let go previous samples =
+            readChan q >>= \case
+              Nothing -> pure samples
+              Just (point, eb, completed, enqueued, onDone) -> do
+                let ready = maybe enqueued (max enqueued) previous
+                (done, sample) <- servePeer seed r point eb completed enqueued ready missing
+                onDone
+                -- Background EBs contribute to the next EB's backlog too.
+                go (Just done) $! if beMeasured eb then sample : samples else samples
+      go Nothing []
   let
     -- Fetch an EB as the fetch logic does, in the next slot: its point and
     -- body, then its Tx chunks from the upstream peers. Then hand it to the
@@ -277,7 +297,9 @@ runBench mLoad BenchEnv{beDb, beVoter, bePeers, beApplier} = do
       when (beMeasured eb) $ do
         record FetchTotal (diffTime completed started)
         record FetchTxs (diffTime completed bodyDone)
-      forM_ (voteQ : peerQs) $ \q -> writeChan q (Just (point, eb, completed, onDone))
+      forM_ (voteQ : peerQs) $ \q -> do
+        enqueued <- getMonotonicTime
+        writeChan q (Just (point, eb, completed, enqueued, onDone))
       pure point
   fetchedVar <- newIORef (0 :: Int)
   stopVar <- newIORef False
@@ -308,10 +330,11 @@ runBench mLoad BenchEnv{beDb, beVoter, bePeers, beApplier} = do
   mapM_ wait bursts
   forM_ upstreamQs $ \q -> writeChan q Nothing
   forM_ (voteQ : peerQs) $ \q -> writeChan q Nothing
-  mapM_ wait upstreams >> wait voter >> mapM_ wait peers
+  mapM_ wait upstreams >> wait voter
+  served <- concat <$> mapM wait peers
   cancel progress
   putStrLn ""
-  report samplesVar missingVar
+  report samplesVar missingVar served
  where
   signalIdx i = 1_000_000 + i
 
@@ -372,25 +395,57 @@ closureRead r point BenchEb{beMeasured} metric record missing = do
     Nothing -> missing
     Just _ -> when beMeasured $ record metric (diffTime t' t)
 
--- | A downstream peer fetching a completed EB in full, one request at a time:
--- its body, then its TX chunks in the order of its seed.
-servePeer :: Int -> LeiosDbReader IO -> LeiosPoint -> BenchEb -> Time -> Record -> IO () -> IO ()
-servePeer seed r point BenchEb{beIdx, beMeasured} completed record missing = do
+-- | Keep the components together so we can examine the same responses
+-- in the tail. Independent percentiles need not refer to the same EB or peer.
+data ServeSample = ServeSample
+  { serveTotal :: !DiffTime
+  , fanout :: !DiffTime
+  , backlog :: !DiffTime
+  , dispatch :: !DiffTime
+  , active :: !DiffTime
+  , bodyRead :: !(Maybe DiffTime)
+  , chunkReads :: ![DiffTime]
+  }
+
+-- | A downstream peer fetching a completed EB in full, one request at a time.
+-- The peer is ready when this EB is enqueued and its previous EB has finished.
+servePeer ::
+  Int ->
+  LeiosDbReader IO ->
+  LeiosPoint ->
+  BenchEb ->
+  Time -> -- fetch completion
+  Time -> -- start of enqueue for this peer
+  Time -> -- later of enqueue and previous response completion
+  IO () ->
+  IO (Time, ServeSample)
+servePeer seed r point BenchEb{beIdx} completed enqueued ready missing = do
   t <- getMonotonicTime
   body <- evaluate . force . fmap unSerialised =<< lookupEbBody r point
   t' <- getMonotonicTime
-  if isNothing body
-    then missing
-    else when beMeasured $ record ServeBody (diffTime t' t)
-  forM_ (requests seed beIdx) $ \offsets -> do
+  bodyTime <-
+    if isNothing body
+      then missing >> pure Nothing
+      else pure $ Just $! diffTime t' t
+  chunks <- forM (requests seed beIdx) $ \offsets -> do
     u <- getMonotonicTime
     txs <- evaluate . force =<< batchRetrieveTxs r point (Set.fromList offsets)
     u' <- getMonotonicTime
     if Map.size txs /= length offsets
-      then missing
-      else when beMeasured $ record ServeTxs (diffTime u' u)
+      then missing >> pure Nothing
+      else pure $ Just $! diffTime u' u
   done <- getMonotonicTime
-  when beMeasured $ record ServeTotal (diffTime done completed)
+  let sample =
+        ServeSample
+          { serveTotal = diffTime done completed
+          , fanout = diffTime enqueued completed
+          , backlog = diffTime ready enqueued
+          , dispatch = diffTime t ready
+          , active = diffTime done t
+          , bodyRead = bodyTime
+          , chunkReads = catMaybes chunks
+          }
+  sample `seq` pure (done, sample)
 
 -- * Requests
 
@@ -448,9 +503,22 @@ setupBenchEnv registry tmpDir = do
 
 -- * Reporting
 
-report :: IORef (Map.Map Metric [DiffTime]) -> IORef Int -> IO ()
-report samplesVar missingVar = do
-  samples <- readIORef samplesVar
+report :: IORef (Map.Map Metric [DiffTime]) -> IORef Int -> [ServeSample] -> IO ()
+report samplesVar missingVar served = do
+  other <- readIORef samplesVar
+  let phases =
+        [ (ServeTotal, serveTotal)
+        , (ServeFanout, fanout)
+        , (ServeBacklog, backlog)
+        , (ServeDispatch, dispatch)
+        , (ServeActive, active)
+        ]
+      samples =
+        Map.union other $
+          Map.fromList $
+            (ServeBody, catMaybes $ map bodyRead served)
+              : (ServeTxs, concatMap chunkReads served)
+              : [(metric, map phase served) | (metric, phase) <- phases]
   putStrLn ""
   putStrLn $ padRight 18 "Latency" <> concatMap (padLeft 11) ["p50", "p99", "Max", "Count"]
   forM_ [minBound .. maxBound] $ \metric -> do
@@ -459,6 +527,12 @@ report samplesVar missingVar = do
       padRight 18 (label metric)
         <> concatMap (padLeft 11) [percentile 0.5 ts, percentile 0.99 ts, percentile 1 ts]
         <> padLeft 11 (show (length ts))
+  let slowest = take ((length served + 99) `div` 100) $ reverse $ sortOn serveTotal served
+      mean f = sum (map f slowest) / fromIntegral (length slowest)
+  unless (null slowest) $ do
+    putStrLn "\nMean for the slowest 1% of Serve responses"
+    forM_ phases $ \(metric, phase) ->
+      putStrLn $ padRight 18 (label metric) <> padLeft 11 (showTime (mean phase))
   missingReads <- readIORef missingVar
   when (missingReads > 0) $
     putStrLn $
@@ -469,6 +543,10 @@ report samplesVar missingVar = do
     FetchBody -> "  Body"
     FetchTxs -> "  Txs"
     ServeTotal -> "Serve"
+    ServeFanout -> "  Fanout"
+    ServeBacklog -> "  Prior EBs"
+    ServeDispatch -> "  Dispatch"
+    ServeActive -> "  Serving"
     ServeBody -> "  Body"
     ServeTxs -> "  Txs chunk"
     VoteRead -> "Vote read"
