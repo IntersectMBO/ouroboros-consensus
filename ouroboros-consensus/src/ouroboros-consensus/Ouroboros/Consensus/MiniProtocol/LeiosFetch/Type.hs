@@ -21,6 +21,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
   , codecLeiosFetch
   , codecLeiosFetchId
   , maxLeiosTxsRequestBytesSize
+  , minLeiosTxBytesSize
   , timeLimitsLeiosFetch
 
     -- * Txs bitmap
@@ -70,7 +71,10 @@ import Network.TypedProtocol.Core
   , Protocol (..)
   , StateAgency
   )
-import Ouroboros.Consensus.Leios.Types (maxEndorserBlockBytesSize)
+import Ouroboros.Consensus.Leios.Types
+  ( maxEndorserBlockBytesSize
+  , minCborInCborFramingBytesSize
+  )
 import Ouroboros.Consensus.Util.CBOR (decodeListUpTo)
 import Ouroboros.Consensus.Util.SparseBitmap (SparseBitmap)
 import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
@@ -218,6 +222,23 @@ deriving instance
 maxLeiosTxsRequestBytesSize :: Word32
 maxLeiosTxsRequestBytesSize = 500 * 1000
 
+-- | The fewest bytes a valid transaction can serialize to in Dijkstra,
+-- currently the only era with endorser blocks: the ledger's UTXO rule rejects
+-- an empty input set (@InputSetEmptyUTxO@), and the smallest well-formed
+-- @block_transaction@ around that one input takes 47 bytes. The elaboration,
+-- and the proof that the ledger accepts a transaction of exactly this size,
+-- is @test_minimalDijkstraTx@ in "Test.Consensus.Cardano.LeiosFetch".
+--
+-- The ledger defines no such constant: this counts its CDDL. An era that
+-- changes the transaction format must revisit this constant: a smaller
+-- minimum would make the client reject valid transactions.
+--
+-- An endorser block that declares a smaller transaction references one that
+-- must fail validation, so honest voters can never certify it, and the client
+-- refuses to fetch its closure (see @ExnLeiosTxDefinitelyTooSmall@).
+minLeiosTxBytesSize :: Word32
+minLeiosTxBytesSize = 47
+
 -- | The limits assume that peers write the parts of a message that are not
 -- hashed, such as the framing around its payloads, in tight CBOR: each
 -- integer and length in its fewest bytes. The decoders accept wider ones too,
@@ -232,17 +253,43 @@ byteLimitsLeiosFetch = ProtocolSizeLimits $ \case
   -- indefinite-length; then the CBOR-in-CBOR tag (two bytes) and the header of
   -- the byte string (five bytes).
   SingBlock -> fromIntegral $ maxEndorserBlockBytesSize + 10
-  SingBlockTxs -> withMargin maxLeiosTxsRequestBytesSize
+  SingBlockTxs -> withTxsFraming maxLeiosTxsRequestBytesSize
   st@SingDone -> notActiveState st
  where
-  -- The margin covers what a 'MsgLeiosBlockTxs' writes around its payload: at
-  -- most seven bytes, plus a CBOR-in-CBOR tag and byte-string header per
-  -- transaction: four bytes while the transaction is under 256 bytes, five under
-  -- 64 KiB, seven beyond. A valid transaction spends at least one input, so it
-  -- takes at least 47 bytes, and the headers add under 9% of
-  -- 'maxLeiosTxsRequestBytesSize'.
-  withMargin :: Word32 -> Word
-  withMargin x = fromIntegral $ x + x `div` 10
+  -- A reply of payload x holds at most @N = x `div` minLeiosTxBytesSize@
+  -- transactions, since the client rejects a body declaring a smaller
+  -- reference.
+  --
+  -- The maximum accepted message size is the maximum payload-per-request size
+  -- plus some framing. While our decoders do accept the maximally wasteful
+  -- framing (ie 9 bytes for the @tag 24@ plus 9 bytes for the @bytestring of
+  -- length L@, /per tx!/), our buffer sizing does not. It seems fair to
+  -- require that honest peers will use tight framing, at least for the
+  -- framing that scales with the number of txs. So that's what we do: we
+  -- assume the message's total framing overhead is
+  -- @N * minCborInCborFramingBytesSize minLeiosTxBytesSize@ (which is
+  -- @4 * N@ bytes).
+  --
+  -- So for N txs in the message, we require there can't be more than @4 * N@
+  -- bytes of total framing. Note in particular that that's true even if some
+  -- of the txs are so big---ie L > 255 bytes---that they must use more than 4
+  -- bytes of framing: the extra bytes of framing are more than compensated
+  -- for by the fact that there must now be at least 1 fewer txs in the
+  -- message, since 255 > 2*47.
+  --
+  -- Generously allow maximal framing outside the per-tx encoder:
+  --
+  -- >   outer list header:       9 bytes
+  -- >   message discriminator 4: 9 bytes
+  -- >   transaction list header: 9 bytes
+  --
+  -- Indefinite lists, including their breaks, fit these allowances.
+  withTxsFraming :: Word32 -> Word
+  withTxsFraming payload =
+    x + fromIntegral (minCborInCborFramingBytesSize minLeiosTxBytesSize) * (x `div` minTx) + 27
+   where
+    x = fromIntegral payload :: Word
+    minTx = fromIntegral minLeiosTxBytesSize :: Word
 
 timeLimitsLeiosFetch ::
   ProtocolTimeLimits (LeiosFetch point eb tx)

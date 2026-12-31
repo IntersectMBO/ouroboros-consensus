@@ -67,10 +67,12 @@ module Ouroboros.Consensus.Leios.Types
   , decodeSerialisedEndorserBlock
   , sizeEndorserBlockReference
   , encodeEndorserBlockSize
+  , minCborInCborFramingBytesSize
   , LeiosEbByteSizes (..)
   , SizeRole (..)
   , leiosEbByteSizes
   , idLeiosEbByteSizesLimit
+  , smallestReferencedTxSize
   , referencesCapacity
   , maxEndorserBlockBytesSize
   , maxTxsPerEndorserBlock
@@ -573,6 +575,16 @@ leiosEbByteSizes eb =
 idLeiosEbByteSizesLimit :: LeiosEbByteSizes SizeLimit -> LeiosEbByteSizes SizeLimit
 idLeiosEbByteSizesLimit = id
 
+-- | The smallest transaction size the endorser block declares, or maxBound
+-- for an empty body: vacuously above any lower bound, as the empty body's
+-- zero 'lebMaxSizeOfReferencedTx' is vacuously below any upper one.
+smallestReferencedTxSize :: EndorserBlock -> Word64
+smallestReferencedTxSize eb =
+  Foldable.foldl'
+    (\smallest (_txHash, size) -> min smallest (fromIntegral size))
+    maxBound
+    (endorserBlockReferences eb)
+
 -- | Length of a unsigned integer if it were encoded in a "flattened format".
 -- See 'encodeInteger'.
 cborIntBytesSize :: Integral i => i -> BytesSize
@@ -581,6 +593,16 @@ cborIntBytesSize n
   | n < 0x100 = 2
   | n < 0x10000 = 3
   | otherwise = 5
+
+-- | The conservative /minimal/ framing that wrapping a payload of this size
+-- in CBOR-in-CBOR adds: two bytes for the tag 24, one byte for the byte
+-- string's herald, and the minimal number of bytes for its /definite/ length
+-- -- none below 24 bytes, one below 256, and so on ('cborIntBytesSize'
+-- counts the herald and the length bytes together). All CBOR byte strings in
+-- the Consensus layer are definite-length. An encoder may lawfully write
+-- wider heads; whoever uses this function assumes it does not.
+minCborInCborFramingBytesSize :: BytesSize -> BytesSize
+minCborInCborFramingBytesSize size = 2 + cborIntBytesSize size
 
 -- * Header checks
 

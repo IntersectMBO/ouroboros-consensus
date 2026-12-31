@@ -84,6 +84,7 @@ import Ouroboros.Consensus.Leios.Types
   , hashSerialisedEndorserBlock
   , leiosEbByteSizes
   , maxTxsPerEndorserBlock
+  , smallestReferencedTxSize
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client (SomeLeiosFetchJob (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
@@ -113,7 +114,11 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Trace
   , fetchArrivalGood
   , fetchArrivalInvalid
   )
-import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type (Message (..), txsBitmapFromTxIndices)
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
+  ( Message (..)
+  , minLeiosTxBytesSize
+  , txsBitmapFromTxIndices
+  )
 import Ouroboros.Consensus.Storage.LeiosDB.API
   ( LeiosDbWriter (..)
   , LocalFills
@@ -210,6 +215,16 @@ data ExnLeiosFetchInvalidReply
       !Word64
       -- | the slot's maxTxSize multiplied by 1.01, rounded down
       !Word64
+  | -- | The referenced transaction definitely fails validation: a valid
+    -- transaction spends at least one input, so it serializes to at least
+    -- 'minLeiosTxBytesSize' bytes. An endorser block declaring a smaller one
+    -- can never be certified by honest voters, so its closure is not fetched.
+    ExnLeiosTxDefinitelyTooSmall
+      !LeiosPoint
+      -- | the smallest referenced transaction
+      !Word64
+      -- | the fewest bytes a valid transaction takes
+      !Word64
   | -- | Not as many transactions arrived as were requested.
     ExnLeiosBlockTxsWrongCount
       !LeiosPoint
@@ -298,8 +313,9 @@ nextLeiosFetchJob ctx peer reqsVar =
 -- the right block but not the size the peer offered still cost the peer its
 -- connection. Bytes larger than the ledger allows, referencing more
 -- transaction bytes than it allows, referencing a transaction that must fail
--- its slot's maxTxSize check, or failing to decode, are never written, so the
--- node never offers them onward.
+-- its slot's maxTxSize check or be too small to be a valid transaction at
+-- all, or failing to decode, are never written, so the node never offers them
+-- onward.
 --
 -- The hash is checked before the bytes are decoded. They decode at Dijkstra's
 -- ledger version, the only era with endorser blocks.
@@ -387,9 +403,13 @@ processLeiosBlock ctx peer req bytes = do
           | lebMaxSizeOfReferencedTx sizes > lebMaxSizeOfReferencedTx limits ->
               Left $
                 ExnLeiosTxDefinitelyTooBig point (lebMaxSizeOfReferencedTx sizes) (lebMaxSizeOfReferencedTx limits)
+          | smallestReferencedTx < fromIntegral minLeiosTxBytesSize ->
+              Left $
+                ExnLeiosTxDefinitelyTooSmall point smallestReferencedTx (fromIntegral minLeiosTxBytesSize)
           | otherwise -> Right eb
          where
           sizes = leiosEbByteSizes eb
+          smallestReferencedTx = smallestReferencedTxSize eb
 
 -- | What 'processLeiosBlock' does with a body, decided under the lock.
 data BodyDisposition
