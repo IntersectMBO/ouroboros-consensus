@@ -67,7 +67,7 @@ module Ouroboros.Consensus.Leios.Types
   , decodeSerialisedEndorserBlock
   , sizeEndorserBlockReference
   , encodeEndorserBlockSize
-  , cborInCborFramingBytesSize
+  , minCborInCborFramingBytesSize
   , LeiosEbByteSizes (..)
   , SizeRole (..)
   , leiosEbByteSizes
@@ -594,11 +594,15 @@ cborIntBytesSize n
   | n < 0x10000 = 3
   | otherwise = 5
 
--- | What wrapping a payload of this size in CBOR-in-CBOR adds: the tag 24
--- (two bytes) and the byte string's header, whose argument is the length
--- ('cborIntBytesSize').
-cborInCborFramingBytesSize :: BytesSize -> BytesSize
-cborInCborFramingBytesSize size = 2 + cborIntBytesSize size
+-- | The conservative /minimal/ framing that wrapping a payload of this size
+-- in CBOR-in-CBOR adds: two bytes for the tag 24, one byte for the byte
+-- string's herald, and the minimal number of bytes for its /definite/ length
+-- -- none below 24 bytes, one below 256, and so on ('cborIntBytesSize'
+-- counts the herald and the length bytes together). All CBOR byte strings in
+-- the Consensus layer are definite-length. An encoder may lawfully write
+-- wider heads; whoever uses this function assumes it does not.
+minCborInCborFramingBytesSize :: BytesSize -> BytesSize
+minCborInCborFramingBytesSize size = 2 + cborIntBytesSize size
 
 -- * Header checks
 

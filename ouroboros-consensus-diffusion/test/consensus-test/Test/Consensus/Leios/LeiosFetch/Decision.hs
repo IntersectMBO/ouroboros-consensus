@@ -35,8 +35,8 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosPoint (..)
   , SizeRole (..)
   , TxHash
-  , cborInCborFramingBytesSize
   , idLeiosEbByteSizesLimit
+  , minCborInCborFramingBytesSize
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   ( EbFetchState (..)
@@ -860,7 +860,7 @@ prop_repliesWithinCodecLimit =
         replySize req =
           (7 :: Word)
             + sum
-              [ fromIntegral size + fromIntegral (cborInCborFramingBytesSize size)
+              [ fromIntegral size + fromIntegral (minCborInCborFramingBytesSize size)
               | off <- IntSet.toList (txOffsets req)
               , Just (_txHash, size) <- [IntMap.lookup off misses]
               ]
