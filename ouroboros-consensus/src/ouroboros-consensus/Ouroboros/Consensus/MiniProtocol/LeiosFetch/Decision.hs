@@ -46,6 +46,7 @@ module Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , LeiosFetchStaticEnv (..)
   , defaultLeiosFetchStaticEnv
   , leiosFetchLogicIteration
+  , batchTxsRequests
   , fetchPriorityTiers
   , peerBudget
   ) where

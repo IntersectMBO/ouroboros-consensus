@@ -34,7 +34,7 @@ import Control.Tracer (Tracer, traceWith)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Foldable (fold, foldl', for_, toList)
+import Data.Foldable (fold, for_, toList)
 import qualified Data.IntMap.NonEmpty as NEIntMap
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
@@ -84,6 +84,7 @@ import Ouroboros.Consensus.Leios.Types
   , hashSerialisedEndorserBlock
   , leiosEbByteSizes
   , maxTxsPerEndorserBlock
+  , smallestReferencedTxSize
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Client (SomeLeiosFetchJob (..))
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
@@ -408,11 +409,7 @@ processLeiosBlock ctx peer req bytes = do
           | otherwise -> Right eb
          where
           sizes = leiosEbByteSizes eb
-          smallestReferencedTx =
-            foldl'
-              (\acc (_txHash, size) -> min acc (fromIntegral size))
-              (maxBound :: Word64)
-              (endorserBlockReferences eb)
+          smallestReferencedTx = smallestReferencedTxSize eb
 
 -- | What 'processLeiosBlock' does with a body, decided under the lock.
 data BodyDisposition

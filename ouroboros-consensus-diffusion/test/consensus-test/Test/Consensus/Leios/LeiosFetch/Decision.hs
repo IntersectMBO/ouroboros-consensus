@@ -17,6 +17,7 @@ import qualified Data.IntMap.NonEmpty as NEIntMap
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import qualified Data.IntSet.NonEmpty as NEIntSet
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.NonEmpty as NEMap
 import qualified Data.Map.Strict as Map
 import Data.Maybe.Strict (StrictMaybe (..))
@@ -25,6 +26,7 @@ import qualified Data.Set as Set
 import qualified Data.Set.NonEmpty as NESet
 import Data.Word (Word64)
 import Ouroboros.Consensus.Forecast (OutsideForecastRange (..))
+import Ouroboros.Consensus.Leios.Protocol (leiosReferencedTxSizeBound)
 import Ouroboros.Consensus.Leios.Types
   ( BytesSize
   , ElectionId (..)
@@ -33,6 +35,7 @@ import Ouroboros.Consensus.Leios.Types
   , LeiosPoint (..)
   , SizeRole (..)
   , TxHash
+  , cborInCborFramingBytesSize
   , idLeiosEbByteSizesLimit
   )
 import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
@@ -47,6 +50,7 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , OfferedHalves (..)
   , PeerOffer (MkPeerOffer)
   , acquireEbBody
+  , batchTxsRequests
   , completeTxRequest
   , defaultLeiosFetchStaticEnv
   , emptyLeiosOutstanding
@@ -66,13 +70,21 @@ import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Decision
   , removePeerFromOutstanding
   )
 import qualified Ouroboros.Consensus.MiniProtocol.LeiosFetch.Jobs as Jobs
+import Ouroboros.Consensus.MiniProtocol.LeiosFetch.Type
+  ( LeiosFetch
+  , SingLeiosFetch (..)
+  , byteLimitsLeiosFetch
+  , minLeiosTxBytesSize
+  )
 import Ouroboros.Network.PeerSelection.LedgerPeers.Type (IsBigLedgerPeer (..))
+import Ouroboros.Network.Protocol.Limits (ProtocolSizeLimits (..))
 import System.Random (mkStdGen)
 import Test.QuickCheck
   ( Gen
   , Property
   , arbitrary
   , choose
+  , conjoin
   , counterexample
   , forAll
   , frequency
@@ -148,6 +160,12 @@ tests =
         [ testProperty
             "the outstanding state agrees with the requests in flight, whatever settles them"
             prop_bookkeeping
+        ]
+    , testGroup
+        "request packing"
+        [ testProperty
+            "every request's conforming reply fits the codec's byte limit"
+            prop_repliesWithinCodecLimit
         ]
     , testGroup
         "fetch priority"
@@ -826,6 +844,66 @@ isBodyRequest :: LeiosFetchRequest -> Bool
 isBodyRequest = \case
   LeiosBlockRequest{} -> True
   LeiosBlockTxsRequest{} -> False
+
+-- | Any declared sizes the client admits ('genAdmittedSizes') yield requests
+-- whose conforming replies fit the codec's byte limit: a reply is the
+-- message's own seven bytes plus each tx's payload and its framing.
+prop_repliesWithinCodecLimit :: Property
+prop_repliesWithinCodecLimit =
+  forAll genAdmittedSizes $ \sizes ->
+    let misses =
+          IntMap.fromList
+            [(off, (txHashOf off, size)) | (off, size) <- zip [0 ..] sizes]
+        reqs = case drain (mkStdGen 0) (newLeiosJobPool env misses) [] of
+          [] -> []
+          j : js -> batchTxsRequests env (point 1 'a') (j NE.:| js)
+        replySize req =
+          (7 :: Word)
+            + sum
+              [ fromIntegral size + fromIntegral (cborInCborFramingBytesSize size)
+              | off <- IntSet.toList (txOffsets req)
+              , Just (_txHash, size) <- [IntMap.lookup off misses]
+              ]
+        txOffsets = \case
+          LeiosBlockRequest{} -> IntSet.empty
+          LeiosBlockTxsRequest (MkLeiosBlockTxsRequest _p jobs) ->
+            foldMap (\(Jobs.MkLeiosJob offs _ _) -> offs) jobs
+        limit =
+          sizeLimitForState
+            (byteLimitsLeiosFetch (const 0) :: ProtocolSizeLimits (LeiosFetch () () ()) ())
+            SingBlockTxs
+     in conjoin
+          [ counterexample
+              ("a reply of " <> show (replySize req) <> " bytes exceeds the codec's " <> show limit)
+              (property (replySize req <= limit))
+          | req <- reqs
+          ]
+ where
+  drain prng pool acc =
+    case Jobs.pickLeastRequestedJobExcept prng IntSet.empty pool of
+      Nothing -> reverse acc
+      Just (jid, job, pool', prng') ->
+        drain prng' (Jobs.completeJob jid pool') ((jid, job) : acc)
+
+-- | The constitution's MTS-01 guardrail: the most the ledger's maxTxSize can
+-- be set to, in Dijkstra as in Conway. The client trusts the guardrail rather
+-- than enforcing a bound of its own.
+guardrailMaxTxSize :: BytesSize
+guardrailMaxTxSize = 32768
+
+-- | Declared tx sizes a body the client admits can carry: at least
+-- 'minLeiosTxBytesSize', at most what 'leiosReferencedTxSizeBound' allows
+-- above 'guardrailMaxTxSize'. Biased toward the tiny sizes whose framing is
+-- proportionally largest.
+genAdmittedSizes :: Gen [BytesSize]
+genAdmittedSizes = do
+  n <- choose (1, 300)
+  vectorOf n $
+    frequency
+      [ (3, choose (minLeiosTxBytesSize, 100))
+      , (2, choose (100, 10 * 1000))
+      , (1, choose (10 * 1000, fromIntegral (leiosReferencedTxSizeBound guardrailMaxTxSize)))
+      ]
 
 -- | The bytes a request was charged to its peer's budget.
 requestBytes :: LeiosFetchRequest -> BytesSize

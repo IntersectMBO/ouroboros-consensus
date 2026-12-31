@@ -14,6 +14,7 @@ module Ouroboros.Consensus.Leios.Protocol
   , encodeLeiosAnnouncement
   , LeiosLedgerView (..)
   , leiosEbByteSizeBounds
+  , leiosReferencedTxSizeBound
   , CertRbInfo (..)
   , LeiosProtocol (..)
   , NotCertifiable (..)
@@ -161,16 +162,34 @@ data CertRbInfo = MkCertRbInfo
   deriving stock (Eq, Show, Generic)
   deriving anyclass NoThunks
 
--- Allow one percent above ledger maxTxSize to bound the serialized sizes
--- in EB references. This is an early lumpiness check: maxTxSize is assumed
--- to be at least 1 kB, so the margin covers the small CBOR size differences.
--- The ledger still applies its exact sizeTxF check during validation.
--- Widen before multiplying, since maxTxSize itself can technically fill a Word32.
+-- | What bounds the serialized size an endorser block may declare for a
+-- reference to a transaction, given the ledger's maxTxSize: one percent
+-- above it. This is an early lumpiness check: maxTxSize is assumed to be at
+-- least 1 kB, so the margin covers the small CBOR size differences between
+-- the declared serialized size and what the ledger measures. The ledger
+-- still applies its exact sizeTxF check during validation.
+--
+-- Widen before multiplying, since maxTxSize itself can technically fill a
+-- Word32.
+leiosReferencedTxSizeBound :: Word32 -> Word64
+leiosReferencedTxSizeBound maxTxSize =
+  (fromIntegral :: Word32 -> Word64) maxTxSize * 101 `div` 100
+
+-- TODO(bladyjoker): consider clamping each of these bounds to the
+-- implementation's hardcoded limits: the design ceiling
+-- 'Ouroboros.Consensus.Leios.Types.maxEndorserBlockBytesSize' for the body,
+-- and, for a transaction, the most one LeiosFetch reply can carry
+-- ('maxLeiosTxsRequestBytesSize' less its framing). The ledger enacting
+-- parameters above those limits is treated as impossible, but a clamp would
+-- make that event degrade gracefully -- endorser blocks held to what the
+-- implementation can actually diffuse -- instead of overflowing buffers sized
+-- off the ceilings or making clients emit requests no conforming reply can
+-- answer.
 leiosEbByteSizeBounds :: LeiosLedgerView -> LeiosEbByteSizes SizeLimit
 leiosEbByteSizeBounds llv =
   MkLeiosEbByteSizes
     (llvMaxEbBodySize llv)
-    ((fromIntegral :: Word32 -> Word64) (llvMaxTxSize llv) * 101 `div` 100)
+    (leiosReferencedTxSizeBound (llvMaxTxSize llv))
     ((fromIntegral :: Word32 -> Word64) (llvMaxEbTxsSize llv))
 
 -- | Whether an announcement's operational certificate issue number (OCIN) is

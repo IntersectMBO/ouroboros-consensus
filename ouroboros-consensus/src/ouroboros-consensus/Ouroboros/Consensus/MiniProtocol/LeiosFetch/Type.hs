@@ -71,7 +71,10 @@ import Network.TypedProtocol.Core
   , Protocol (..)
   , StateAgency
   )
-import Ouroboros.Consensus.Leios.Types (maxEndorserBlockBytesSize)
+import Ouroboros.Consensus.Leios.Types
+  ( cborInCborFramingBytesSize
+  , maxEndorserBlockBytesSize
+  )
 import Ouroboros.Consensus.Util.CBOR (decodeListUpTo)
 import Ouroboros.Consensus.Util.SparseBitmap (SparseBitmap)
 import qualified Ouroboros.Consensus.Util.SparseBitmap as SparseBitmap
@@ -241,17 +244,21 @@ byteLimitsLeiosFetch = ProtocolSizeLimits $ \case
   -- indefinite-length; then the CBOR-in-CBOR tag (two bytes) and the header of
   -- the byte string (five bytes).
   SingBlock -> fromIntegral $ maxEndorserBlockBytesSize + 10
-  SingBlockTxs -> withMargin maxLeiosTxsRequestBytesSize
+  SingBlockTxs -> withTxsFraming maxLeiosTxsRequestBytesSize
   st@SingDone -> notActiveState st
  where
-  -- The margin covers what a 'MsgLeiosBlockTxs' writes around its payload: at
-  -- most seven bytes, plus a CBOR-in-CBOR tag and byte-string header per
-  -- transaction: four bytes while the transaction is under 256 bytes, five under
-  -- 64 KiB, seven beyond. A valid transaction spends at least one input, so it
-  -- takes at least 47 bytes, and the headers add under 9% of
-  -- 'maxLeiosTxsRequestBytesSize'.
-  withMargin :: Word32 -> Word
-  withMargin x = fromIntegral $ x + x `div` 10
+  -- A reply of payload x holds at most @x `div` minLeiosTxBytesSize@
+  -- transactions, since the client rejects a body declaring a smaller one,
+  -- each wrapped in at most @cborInCborFramingBytesSize minLeiosTxBytesSize@
+  -- = 4 bytes: larger transactions have proportionally smaller wrappers
+  -- (5/256, 7/65536). The constant covers the message's own three heads,
+  -- charged at the nine-byte CBOR ceiling.
+  withTxsFraming :: Word32 -> Word
+  withTxsFraming payload =
+    x + fromIntegral (cborInCborFramingBytesSize minLeiosTxBytesSize) * (x `div` minTx) + 27
+   where
+    x = fromIntegral payload :: Word
+    minTx = fromIntegral minLeiosTxBytesSize :: Word
 
 timeLimitsLeiosFetch ::
   ProtocolTimeLimits (LeiosFetch point eb tx)
