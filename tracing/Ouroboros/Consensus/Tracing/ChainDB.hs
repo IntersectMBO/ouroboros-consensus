@@ -74,6 +74,7 @@ import qualified Ouroboros.Consensus.Storage.VolatileDB as VolDB
 import Ouroboros.Consensus.Tracing.Formatting ()
 import Ouroboros.Consensus.Tracing.HasIssuer
 import Ouroboros.Consensus.Tracing.Render
+import Ouroboros.Consensus.Tracing.TipParent (tipParentHash)
 import Ouroboros.Consensus.TypeFamilyWrappers
 import Ouroboros.Consensus.Util.Condense (condense)
 import Ouroboros.Consensus.Util.Enclose
@@ -3559,7 +3560,8 @@ chainInformation selChangedInfo oldFrag frag blocksUncoupledDelta =
     , blocksUncoupledDelta = blocksUncoupledDelta
     , tipBlockHash = renderHeaderHash (Proxy @blk) $ realPointHash (ChainDB.newTipPoint selChangedInfo)
     , tipBlockParentHash =
-        renderChainHash (Text.decodeLatin1 . B16.encode . toRawHash (Proxy @blk)) $ AF.headHash oldFrag
+        renderChainHash (Text.decodeLatin1 . B16.encode . toRawHash (Proxy @blk)) $
+          tipParentHash oldFrag frag
     , tipBlockIssuerVerificationKeyHash = tipIssuerVkHash
     }
  where

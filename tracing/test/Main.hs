@@ -1,5 +1,6 @@
 module Main (main) where
 
+import qualified Test.Consensus.Tracing.ChainDB as ChainDB
 import qualified Test.Consensus.Tracing.Dijkstra as Dijkstra
 import qualified Test.Consensus.Tracing.Golden as Golden
 import qualified Test.Consensus.Tracing.MetaTrace as MetaTrace
@@ -12,7 +13,8 @@ tests :: TestTree
 tests =
   testGroup
     "tracing"
-    [ MetaTrace.tests
+    [ ChainDB.tests
+    , MetaTrace.tests
     , Golden.tests
     , Dijkstra.tests
     ]
